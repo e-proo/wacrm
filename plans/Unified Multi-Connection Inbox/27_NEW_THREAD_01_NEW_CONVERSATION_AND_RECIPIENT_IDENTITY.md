@@ -351,3 +351,7 @@ All issues are in the WACRM Unified Multi-Connection Inbox project. SOF-92 is Ba
 - Full source-level evidence and the precise closure gate: [SOF-93 audit report](28_SOF_93_OPENWA_REVERSE_LID_GATEWAY_AUDIT.md).
 
 SOF-93's source review is complete, but its deployed-runtime DoD is not. Keep SOF-94 and SOF-95 behind the existing Linear dependency until the deployment/key gate is satisfied. FIX-07 / SOF-91 remains independent.
+
+### SOF-93 runtime follow-up — 2026-12-01
+
+The TEST dashboard currently reports OpenWA v0.32.1, and the ready WACRM connection/session is \`67ca97ea-60c8-448d-98dc-72a50f6a87dc\` / \`b4a4cc8e-c441-4ce3-bdf4-43bbd3b3e5c8\`. v0.32.1 already has the reverse phone-to-LID route and its handler requires OPERATOR or ADMIN; unlike the later v0.34.0 source, this deployed-version handler has no \`CONTACTS_READ\` decorator. See [runtime follow-up](29_SOF_93_TEST_RUNTIME_FOLLOWUP.md). Container digest and effective key role/scope remain unverified; one authorized provider query has not yet been executed. SOF-93 stays In Progress.

@@ -286,3 +286,12 @@ This file is the canonical place for important findings that are **outside the s
 - Reuse the existing Gateway route; do not create a second endpoint. Do not reuse the admin-only deferred reconciliation route or \`openwa_deferred_events\` for generic CRM proof. A typed server-side helper in \`OpenWAClient\` is required for SOF-95 to preserve the response schema and error distinctions.
 - TEST read-only evidence: migrations 179 and 180 are applied; \`openwa_deferred_events\` RLS is enabled and anon/authenticated SELECT is denied; the current two non-archived OpenWA connections are \`disconnected\` and \`logged_out\`; there are zero \`unresolved_identity\` events. No TEST OpenWA session is ready for live proof.
 - No live provider lookup or DB write was performed. The actual TEST deployed Gateway image/version and effective API key role/capability/session scope remain unverified. SOF-93 is In Progress, not closed; see the audit report for the exact closure gate.
+
+### SOF-93 TEST runtime follow-up — 2026-12-01
+
+- Fresh TEST evidence is in [29_SOF_93_TEST_RUNTIME_FOLLOWUP.md](plans/Unified%20Multi-Connection%20Inbox/29_SOF_93_TEST_RUNTIME_FOLLOWUP.md).
+- The authenticated OpenWA dashboard reports runtime version \`v0.32.1\` (upstream tag commit \`0bf6740b7c51f29a2389739e9cc7a8da0cfd0b2b\)); the exact Docker image digest remains unverified.
+- Important correction: v0.32.1 already implements \`GET /api/sessions/:sessionId/contacts/:number/lid\` and requires OPERATOR or ADMIN. This handler does not require \`CONTACTS_READ\` in v0.32.1. A key with \`allowedChats\` is denied; \`allowedSessions\` must include the exact session.
+- TEST connection \`67ca97ea-60c8-448d-98dc-72a50f6a87dc\` is now \`ready\`, engine \`whatsapp-web.js\`, session \`b4a4cc8e-c441-4ce3-bdf4-43bbd3b3e5c8\`; OpenWA dashboard independently shows it connected. This supersedes the earlier disconnected/logged_out snapshot.
+- The credential record exists and its API key is encrypted; no secret was read or exposed. Effective key role/scope and the single live LID query are still unverified because the current chat browser surface is read-only and no Hostinger SSH/MCP operation is connected.
+- User has explicitly authorized the bounded TEST query. Do not claim it ran until the authenticated one-number request is executed and its redacted result captured. No DB writes, container restarts, session changes, messages or Production operations occurred.

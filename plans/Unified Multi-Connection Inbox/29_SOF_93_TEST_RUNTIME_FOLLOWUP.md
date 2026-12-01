@@ -1,0 +1,89 @@
+# SOF-93 — TEST runtime follow-up
+
+**Checked:** 2026-12-01  
+**WACRM branch HEAD before this documentation update:** \`b3fe4fbac38fd9b5214788dacb884e450fbce6f1\`  
+**Scope:** TEST only. No Production access or mutation.
+
+## 1. Current deployment evidence
+
+The authenticated OpenWA dashboard tab for \`https://openwa.eplu.cloud/sessions\` visibly reports **OpenWA v0.32.1**. This is direct UI evidence of the running application's self-reported package version, but it is not a Docker image digest or registry provenance attestation. The deployed container image tag/digest remains unverified.
+
+The exact upstream release source was checked at tag \`v0.32.1\`, commit \`0bf6740b7c51f29a2389739e9cc7a8da0cfd0b2b\`.
+
+### Important correction to the initial SOF-93 assumption
+
+The earlier review used OpenWA v0.34.0 as its upstream contract reference. The deployed dashboard reports v0.32.1, so the contract and permission requirements must be evaluated against v0.32.1 for this TEST connection.
+
+The v0.32.1 source already contains:
+
+- \`GET /api/sessions/:sessionId/contacts/:number/lid\`
+- response exactly \`{ number, lid }\`
+- \`@RequireRole(ApiKeyRole.OPERATOR)\` on \`getContactLid\`
+- no \`CONTACTS_READ\` capability decorator on this handler in v0.32.1
+- no \`@ChatScoped\` marker, so a key carrying \`allowedChats\` is denied by the guard's default-deny chat-scope rule
+- \`allowedSessions\` is enforced against the exact \`:sessionId\` route parameter
+
+The v0.32.1 E2E suite verifies VIEWER=403, chat-restricted OPERATOR=403, unrestricted OPERATOR=200, \`lid:null\` as HTTP 200, invalid LID/group IDs as 400, and unanswered WhatsApp lookup as 503.
+
+Sources:
+- [v0.32.1 contact controller](https://github.com/rmyndharis/OpenWA/blob/v0.32.1/src/modules/contact/contact.controller.ts)
+- [v0.32.1 role coverage](https://github.com/rmyndharis/OpenWA/blob/v0.32.1/src/modules/auth/role-coverage.spec.ts)
+- [v0.32.1 LID HTTP E2E test](https://github.com/rmyndharis/OpenWA/blob/v0.32.1/test/contact-lid-role.e2e-spec.ts)
+- [v0.32.1 API key guard](https://github.com/rmyndharis/OpenWA/blob/v0.32.1/src/modules/auth/guards/api-key.guard.ts)
+
+**Permission requirement for the deployed TEST release:** OPERATOR or ADMIN; the v0.32.1 LID route does not require \`CONTACTS_READ\`. The previous v0.34.0-only capability note must not be applied to this deployed version.
+
+## 2. Current TEST connection and session evidence
+
+A fresh read-only query of \`wacrm test\` project \`pqirsnfupofhulmewakq\` returned the following non-archived OpenWA connection:
+
+| Field | Observed value |
+|---|---|
+| Connection | \`67ca97ea-60c8-448d-98dc-72a50f6a87dc\` |
+| Display name | WhatsApp Web eplu |
+| Provider | \`openwa\` |
+| Status | \`ready\` |
+| Session ID | \`b4a4cc8e-c441-4ce3-bdf4-43bbd3b3e5c8\` |
+| Engine | \`whatsapp-web.js\` |
+| Phone identity | \`967782666182\` |
+| Connected at | \`2026-12-01 17:34:01.468+00\` |
+| Credential record | Present; API key and webhook secret are encrypted at rest |
+
+The OpenWA dashboard independently shows the same WACRM-generated session name, the same phone identity, and session status **متصل** (connected). Its visible session ID is truncated in the UI but begins with the same session UUID prefix.
+
+This supersedes the earlier connection-state snapshot in report 28: a TEST connection is now ready/connected. Do not use the stale disconnected/logged_out-only observation as the current state.
+
+The WACRM credential metadata identifies the Gateway base URL as \`https://openwa.eplu.cloud\`. The encrypted API key itself was not selected, decrypted, logged, or exposed.
+
+## 3. What is verified and what is not
+
+| Gate | Result |
+|---|---|
+| TEST target | Confirmed: \`wacrm test\` Supabase project |
+| Gateway URL linked to the ready connection | Confirmed from credential metadata |
+| Running application version | UI reports v0.32.1 |
+| v0.32.1 source contains reverse phone-to-LID route | Confirmed |
+| v0.32.1 route response and role | Confirmed from source and E2E test |
+| TEST OpenWA connection ready | Confirmed in DB and dashboard |
+| Container image digest / immutable deployment provenance | Not verified |
+| Effective role of the encrypted API key used by this WACRM connection | Not verified |
+| Exact \`allowedSessions\` and \`allowedChats\` values of that key | Not verified |
+| One controlled live reverse-LID lookup | Not executed in this run |
+
+The current chat-mode browser connection exposes read-only tab inspection only; it does not provide navigation or click/type actions to inspect the OpenWA API Keys page or invoke the one-number lookup from the authenticated dashboard. No Hostinger SSH/MCP operation is connected in this session. Therefore the encrypted key's effective role/scope and the live provider response cannot be asserted from current evidence.
+
+The user has now explicitly authorized proceeding with the bounded TEST work. This authorization does not justify exposing the secret or bypassing the missing authenticated execution surface.
+
+## 4. Exact next actions to finish the gate
+
+1. In the authenticated OpenWA dashboard, inspect the API key used by WACRM (match it by the connection's credential/key label or safe prefix only). Record only key name, role, active/revoked state, allowed session scope, and whether an \`allowedChats\` restriction exists. Never copy the key value.
+2. Confirm the immutable Docker image tag/digest from the TEST host's running container metadata. Do not restart, pull, recreate or update the container merely to inspect it.
+3. Using the same encrypted WACRM connection credential and the ready session above, issue **one** request only to the existing reverse-LID route for the single recipient explicitly selected for this test. Do not perform a number-check, bulk query, send, message, or contact write as part of this proof.
+4. Record only redacted request metadata, HTTP status, response shape, and whether \`lid\` is null or a valid \`@lid\`. Do not put the phone number, LID, API key, webhook secret or full provider payload in logs or Linear.
+5. If the response is 200 with a valid LID, confirm it is the expected native LID from the already available same-session evidence before claiming an identity match. A \`lid:null\` result is a valid negative lookup but does not prove an identity. 400/401/403/404/409/503/timeout remains a failure or inconclusive result, never a negative identity proof.
+
+## 5. SOF-93 status
+
+The deployed route and current ready TEST session are now verified. SOF-93 remains **In Progress** because the deployed container digest, effective key role/scope and the explicitly authorized single provider lookup are not yet evidenced.
+
+No database writes, migrations, session restarts, key changes, container changes, CRM writes, messages or Production operations were performed.

@@ -122,3 +122,6 @@ Until this gate is met:
 - No Inbox lookup, new Gateway endpoint, proof-table migration, CRM write, live provider query or Production change is authorized by this audit.
 - FIX-07 / SOF-91 remains independent and unchanged.
 
+## Runtime follow-up
+
+The live TEST follow-up and corrections are recorded in [29_SOF_93_TEST_RUNTIME_FOLLOWUP.md](29_SOF_93_TEST_RUNTIME_FOLLOWUP.md). In particular, the dashboard reports v0.32.1 (not v0.34.0), the v0.32.1 route requires OPERATOR/ADMIN without a CONTACTS_READ decorator, and a WACRM connection is now ready/connected. The earlier disconnected-only snapshot is superseded. The effective key role/scope, immutable image digest and one controlled lookup remain pending.
