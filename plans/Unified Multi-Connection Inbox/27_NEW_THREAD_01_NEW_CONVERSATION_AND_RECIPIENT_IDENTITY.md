@@ -338,3 +338,16 @@ Parent: [SOF-92 — NEW-THREAD-01](https://linear.app/eproo/issue/SOF-92/new-thr
 | NEW-THREAD-01.07 | [SOF-100](https://linear.app/eproo/issue/SOF-100/new-thread-0107-test-migration-ci-and-separate-ab-acceptance) | TEST/CI and separate A/B acceptance |
 
 All issues are in the WACRM Unified Multi-Connection Inbox project. SOF-92 is Backlog; child tasks are Todo with explicit dependency links. This is planning state, not implementation progress.
+
+## 15. SOF-93 Gateway audit result — 2026-12-01
+
+**Status:** source contract audited; deployed TEST Gateway/key verification blocked. SOF-93 remains In Progress and does not release SOF-94/SOF-95.
+
+- The audited upstream OpenWA v0.34.0 contract already exposes the reverse phone-to-LID route. Reuse it; no duplicate Gateway endpoint is needed.
+- The route requires OPERATOR or ADMIN, the \`contacts:read\` capability must not be blocked, any \`allowedSessions\` restriction must include the exact session, and a key with \`allowedChats\` is refused because the route is not chat-scoped.
+- The response is \`{ number, lid }\`; \`lid: null\` is distinct from 400/404/409/503/timeout and never proves a recipient identity.
+- Reuse the Gateway contract, not the event-specific reconciliation HTTP route or \`openwa_deferred_events\` for general CRM proof. Add a typed server-only helper to \`OpenWAClient\` in SOF-95 to preserve shape and upstream error distinctions.
+- TEST currently has one OpenWA connection disconnected and one logged out, and zero \`unresolved_identity\` jobs. The actual deployed image/digest and effective key permissions remain unverified; no live provider query or data mutation was performed.
+- Full source-level evidence and the precise closure gate: [SOF-93 audit report](28_SOF_93_OPENWA_REVERSE_LID_GATEWAY_AUDIT.md).
+
+SOF-93's source review is complete, but its deployed-runtime DoD is not. Keep SOF-94 and SOF-95 behind the existing Linear dependency until the deployment/key gate is satisfied. FIX-07 / SOF-91 remains independent.

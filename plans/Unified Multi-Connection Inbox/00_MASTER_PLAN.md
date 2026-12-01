@@ -66,3 +66,7 @@ SOF-76 + SOF-89 + SOF-83: implementation complete, CI verified, TEST verified (r
 
 ## Independent follow-on — NEW-THREAD-01 (2026-12-01)
 [NEW-THREAD-01 — New Conversation: International Phone Creation & OpenWA Recipient Identity](27_NEW_THREAD_01_NEW_CONVERSATION_AND_RECIPIENT_IDENTITY.md) is an owner-approved independent follow-on work package tracked in Linear under P-SOF-3. It supports new international phone creation and reusable current-session OpenWA LID proof. It does not extend or close FIX-07/SOF-91 and does not change the INBOX phase history. The first gate audits the deployed Gateway and reuses the existing NOTE-018 reverse phone-to-LID endpoint; no parallel Gateway endpoint is assumed. Implementation is not started by this planning approval. TEST-only implementation/acceptance and Production authorization remain separate gates.
+
+### SOF-93 checkpoint — 2026-12-01
+
+The source-level Gateway contract review is complete: reuse OpenWA v0.34.0's existing reverse phone-to-LID route; do not add a parallel endpoint or turn the deferred-event ledger into CRM proof storage. The TEST deployment image/key gate is still blocked because no OpenWA connection is ready/connected and the current ledger has no unresolved-identity job. See [SOF-93 audit evidence](28_SOF_93_OPENWA_REVERSE_LID_GATEWAY_AUDIT.md). No live provider lookup or Production change was performed; keep SOF-94/SOF-95 behind the existing dependency.
