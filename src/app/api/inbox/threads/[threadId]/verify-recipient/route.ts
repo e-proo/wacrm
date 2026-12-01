@@ -7,6 +7,7 @@ import { inboxRecipientPhoneFingerprint, INBOX_RECIPIENT_PROOF_FINGERPRINT_KEY_V
 import { resolveOpenWAClient, resolveOpenWACredentials } from '@/lib/whatsapp/transport/openwa/credentials'
 import { OpenWAReverseLookupError } from '@/lib/whatsapp/transport/openwa/client'
 import { isOpenWAOneToOneChatId } from '@/lib/whatsapp/transport/openwa/recipient'
+import { WhatsAppTransportError } from '@/lib/whatsapp/transport/types'
 
 type Context = { params: Promise<{ threadId: string }> }
 type Scope = {
@@ -88,6 +89,9 @@ function sameScope(a: Scope, b: Scope): boolean {
 }
 
 function lookupFailure(error: unknown): { status: number; code: string } {
+  if (error instanceof WhatsAppTransportError && error.code === 'connection_restricted') {
+    return { status: 409, code: 'membership_changed' }
+  }
   if (error instanceof OpenWAReverseLookupError) {
     switch (error.reason) {
       case 'unsupported_route': return { status: 501, code: 'identity_lookup_unsupported' }

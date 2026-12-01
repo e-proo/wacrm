@@ -47,9 +47,17 @@ function fixture(options: { inbound?: string | null } = {}) {
     whatsapp_connections: { id: CONNECTION, status: 'ready', session_id: 'session-1', phone_identity: 'linked-phone', instance_id: 'instance-1' },
     messages: options.inbound ? { provider_chat_id: options.inbound } : null,
   }
+  type Query = {
+    select: () => Query
+    eq: (key: string, value: unknown) => Query
+    is: (key: string, value: unknown) => Query
+    order: () => Query
+    limit: () => Query
+    maybeSingle: () => Promise<{ data: unknown; error: null }>
+  }
   const from = vi.fn((table: string) => {
     const filters: Record<string, unknown> = {}
-    const q: Record<string, any> = {
+    const q: Query = {
       select: () => q,
       eq: (key: string, value: unknown) => { filters[key] = value; return q },
       is: (key: string, value: unknown) => { filters[key] = value; return q },
@@ -63,7 +71,7 @@ function fixture(options: { inbound?: string | null } = {}) {
     return q
   })
   const db = { from, rpc: vi.fn(async () => ({ data: '77777777-7777-4777-8777-777777777777', error: null })) }
-  return { db, calls }
+  return { db, calls, rows }
 }
 
 let currentFixture: ReturnType<typeof fixture>
@@ -168,4 +176,36 @@ describe('Inbox current-session reverse LID verification', () => {
     expect(await response.json()).toEqual({ error: code })
     expect(currentFixture.db.rpc).not.toHaveBeenCalled()
   })
+
+  it('rejects a stale session epoch after the provider lookup', async () => {
+    h.resolveClient.mockResolvedValue({
+      credentials: { credentialVersion: 'cred-v1', baseUrl: 'https://gateway.test' },
+      client: { lookupContactLid: vi.fn(async () => {
+        const connection = currentFixture.rows.whatsapp_connections as { session_id: string }
+        connection.session_id = 'session-rotated'
+        return { number: PHONE, lid: LID }
+      }) },
+    })
+    const response = await POST(makeRequest(), context)
+    expect(response.status).toBe(409)
+    expect(await response.json()).toEqual({ error: 'membership_changed' })
+    expect(currentFixture.db.rpc).not.toHaveBeenCalled()
+  })
+
+  it('does not query OpenWA when the scoped verification rate limit is exhausted', async () => {
+    h.rate.mockReturnValueOnce({ success: false, remaining: 0, reset: Date.now() + 60000, limit: 3 })
+    const response = await POST(makeRequest(), context)
+    expect(response.status).toBe(429)
+    expect(h.resolveClient).not.toHaveBeenCalled()
+    expect(currentFixture.db.rpc).not.toHaveBeenCalled()
+  })
+
+  it('does not persist when the credential version changes during lookup', async () => {
+    h.resolveCredentials.mockResolvedValue({ credentialVersion: 'cred-v2', baseUrl: 'https://gateway.test' })
+    const response = await POST(makeRequest(), context)
+    expect(response.status).toBe(409)
+    expect(await response.json()).toEqual({ error: 'connection_credentials_changed' })
+    expect(currentFixture.db.rpc).not.toHaveBeenCalled()
+  })
+
 })
