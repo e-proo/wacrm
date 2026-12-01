@@ -98,3 +98,14 @@ No database writes, migrations, session restarts, key changes, container changes
 - The OpenWA dashboard navigation exposes an API Keys page, but this session cannot navigate to it. The effective key role, active/revoked state, `allowedSessions`, and `allowedChats` remain unverified. No credential ciphertext was selected or decrypted.
 - **No reverse-LID request was sent.** Because the current session's live connected state and the effective key scope could not be freshly established, the one-request preconditions are not met. No phone number was queried, no message was sent, and no database or session mutation occurred.
 - SOF-93 remains **In Progress**. The next action still requires interactive browser control (Work mode) to refresh the dashboard, inspect key metadata without revealing the value, and verify the live container image metadata without restarting it. Only after the session is freshly confirmed connected and the key is confirmed OPERATOR/ADMIN with the exact session allowed and no `allowedChats` restriction should the single explicitly authorized lookup run.
+
+
+## 7. Owner-provided runtime update — 2026-12-01
+
+- The owner reports that the TEST OpenWA session is currently connected, the API key is active with `ADMIN` role, and the running Gateway/container version is `v0.32.1`.
+- This owner-provided update supersedes the stale dashboard snapshot in §6 for operational coordination; it is recorded as user-reported evidence, not an independently refreshed dashboard capture in this tool session.
+- The exact API-key `allowedSessions` and `allowedChats` settings are still not evidenced. ADMIN satisfies the v0.32.1 role requirement, but it does not by itself prove the session/chat scope.
+- The immutable Docker image digest is still not evidenced; the reported application version is not a substitute for container image metadata.
+- The single LID lookup has not been executed. The prior authorization is bounded to one TEST lookup, but no explicit target recipient number was recorded in the available task context. Do not substitute the connection's own phone identity for the recipient under test.
+- Current execution surface still has no Hostinger shell/SSH and no interactive browser actions; do not claim to have inspected key scope, image digest, or called the provider.
+- SOF-93 remains **In Progress**. No LID request, message, DB write, key change, container restart, session mutation, or Production operation was performed.
