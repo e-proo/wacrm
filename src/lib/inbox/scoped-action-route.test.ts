@@ -20,11 +20,18 @@ beforeEach(()=>{
  h.role.mockResolvedValue({accountId:id(9),userId:id(10),supabase:{}})
  h.gate.mockReturnValue(true)
  h.readGate.mockReturnValue(true)
- const query={select:vi.fn().mockReturnThis(),eq:vi.fn().mockReturnThis(),is:vi.fn().mockReturnThis(),maybeSingle:vi.fn().mockResolvedValue({data:{id:scope.membershipId},error:null})}
- h.from.mockReturnValue(query)
- h.rpc.mockResolvedValue({data:id(14),error:null})
+ h.from.mockImplementation((table:string)=>{
+  const rows:Record<string,unknown>={
+   whatsapp_channel_memberships:{id:scope.membershipId,provider:'openwa'},
+   whatsapp_channels:{id:scope.channelId,provider:'openwa'},
+   whatsapp_connections:{id:scope.connectionId,provider:'openwa',status:'ready',archived_at:null},
+  }
+  const query={select:vi.fn().mockReturnThis(),eq:vi.fn().mockReturnThis(),is:vi.fn().mockReturnThis(),maybeSingle:vi.fn().mockResolvedValue({data:rows[table]??null,error:null})}
+  return query
+ })
+ h.rpc.mockResolvedValue({data:{contact_id:id(13),conversation_id:id(11),thread_id:id(14),contact_resolution:'reused'},error:null})
  h.limit.mockReturnValue({success:true})
- h.policy.mockResolvedValue({context:{conversation_id:id(11),membership_id:scope.membershipId,provider:'openwa',recipient:'15550000217@c.us'},capabilities:{may_send_text:true,may_reply:true,may_read:true}})
+ h.policy.mockResolvedValue({context:{conversation_id:id(11),membership_id:scope.membershipId,provider:'openwa',recipient:'15550000217@c.us'},capabilities:{may_send_text:true,may_reply:true,may_read:true,blocked_reason:null}})
  h.claim.mockResolvedValue({state:'claimed',intent_id:id(6)})
  h.send.mockResolvedValue({messageId:id(7),whatsappMessageId:'native'})
 })
@@ -83,7 +90,7 @@ describe('explicit new-thread and status-only recovery',()=>{
   expect(r.status).toBe(200)
   expect((await r.json()).thread_id).toBe(id(14))
   expect(h.from).toHaveBeenCalledWith('whatsapp_channel_memberships')
-  expect(h.rpc).toHaveBeenCalledExactlyOnceWith('inbox_open_explicit_thread',{p_account:id(9),p_actor:id(10),p_contact:id(13),p_channel:scope.channelId,p_connection:scope.connectionId,p_membership:scope.membershipId,p_provider:'openwa'})
+  expect(h.rpc).toHaveBeenCalledExactlyOnceWith('inbox_open_thread_for_recipient_result',{p_account:id(9),p_actor:id(10),p_contact:id(13),p_phone:null,p_name:null,p_channel:scope.channelId,p_connection:scope.connectionId,p_membership:scope.membershipId})
   expect(h.send).not.toHaveBeenCalled()
   expect(h.native).not.toHaveBeenCalled()
  })
@@ -103,4 +110,71 @@ describe('explicit new-thread and status-only recovery',()=>{
   expect((await response.json()).state).toBe('uncertain')
   expect(h.send).not.toHaveBeenCalled()
  })
+
+ it('supports the phone recipient union and returns created contact metadata without sending',async()=>{
+  h.rpc.mockResolvedValueOnce({data:{contact_id:id(13),conversation_id:id(11),thread_id:id(14),contact_resolution:'created'},error:null})
+  const req=open({recipient:{type:'phone',phone:'+967777777777',name:'New contact'},channelId:scope.channelId,connectionId:scope.connectionId})
+  const r=await openScopedThread(req)
+  expect(r.status).toBe(200)
+  expect(await r.json()).toMatchObject({contact_id:id(13),conversation_id:id(11),thread_id:id(14),contact_resolution:'created',send_ready:true,send_blocked_reason:null})
+  expect(h.rpc).toHaveBeenCalledWith('inbox_open_thread_for_recipient_result',expect.objectContaining({
+   p_contact:null,p_phone:'+967777777777',p_name:'New contact',p_channel:scope.channelId,p_connection:scope.connectionId,p_membership:scope.membershipId,
+  }))
+  expect(h.send).not.toHaveBeenCalled()
+  expect(h.native).not.toHaveBeenCalled()
+ })
+
+ it('normalizes plus and no-plus international numbers to the same E.164 key',async()=>{
+  await openScopedThread(open({recipient:{type:'phone',phone:'+967777777777'},channelId:scope.channelId,connectionId:scope.connectionId}))
+  await openScopedThread(open({recipient:{type:'phone',phone:'967777777777'},channelId:scope.channelId,connectionId:scope.connectionId}))
+  const calls=h.rpc.mock.calls.filter(call=>call[0]==='inbox_open_thread_for_recipient_result')
+  expect(calls).toHaveLength(2)
+  expect(calls[0][1].p_phone).toBe('+967777777777')
+  expect(calls[1][1].p_phone).toBe('+967777777777')
+ })
+
+ it('rejects local ambiguous phones and forged account/actor fields before database access',async()=>{
+  const invalid=await openScopedThread(open({recipient:{type:'phone',phone:'0777777777'},channelId:scope.channelId,connectionId:scope.connectionId}))
+  expect(invalid.status).toBe(400)
+  const forged=await openScopedThread(open({recipient:{type:'contact',contactId:id(13)},channelId:scope.channelId,connectionId:scope.connectionId,account_id:id(8)}))
+  expect(forged.status).toBe(400)
+  expect(h.rpc).not.toHaveBeenCalled()
+ })
+
+ it('rejects provider mismatch, missing membership and non-ready connections',async()=>{
+  h.from.mockImplementation((table:string)=>{
+   const rows:Record<string,unknown>={
+    whatsapp_channel_memberships:{id:scope.membershipId,provider:'openwa'},
+    whatsapp_channels:{id:scope.channelId,provider:'openwa'},
+    whatsapp_connections:{id:scope.connectionId,provider:'meta_cloud',status:'ready',archived_at:null},
+   }
+   const query={select:vi.fn().mockReturnThis(),eq:vi.fn().mockReturnThis(),is:vi.fn().mockReturnThis(),maybeSingle:vi.fn().mockResolvedValue({data:rows[table]??null,error:null})}
+   return query
+  })
+  expect((await openScopedThread(open())).status).toBe(409)
+  expect(h.rpc).not.toHaveBeenCalled()
+
+  h.from.mockImplementation((table:string)=>{
+   const rows:Record<string,unknown>={whatsapp_channels:{id:scope.channelId,provider:'openwa'},whatsapp_connections:{id:scope.connectionId,provider:'openwa',status:'ready',archived_at:null}}
+   const query={select:vi.fn().mockReturnThis(),eq:vi.fn().mockReturnThis(),is:vi.fn().mockReturnThis(),maybeSingle:vi.fn().mockResolvedValue({data:rows[table]??null,error:null})}
+   return query
+  })
+  expect((await openScopedThread(open())).status).toBe(409)
+  expect(h.rpc).not.toHaveBeenCalled()
+ })
+
+ it('reports blocked send readiness without failing thread creation',async()=>{
+  h.policy.mockResolvedValueOnce({context:{conversation_id:id(11),membership_id:scope.membershipId,provider:'openwa'},capabilities:{may_send_text:false,blocked_reason:'recipient_unverified'}})
+  const r=await openScopedThread(open())
+  expect(r.status).toBe(200)
+  expect(await r.json()).toMatchObject({send_ready:false,send_blocked_reason:'recipient_unverified'})
+ })
+
+ it('maps transactional RPC conflicts and membership failures',async()=>{
+  h.rpc.mockResolvedValueOnce({data:null,error:{message:'INBOX_RECIPIENT_CONTACT_CONFLICT'}})
+  expect((await openScopedThread(open())).status).toBe(409)
+  h.rpc.mockResolvedValueOnce({data:null,error:{message:'INBOX_RECIPIENT_MEMBERSHIP_SCOPE'}})
+  expect((await openScopedThread(open())).status).toBe(409)
+ })
+
 })

@@ -67,30 +67,184 @@ export async function getScopedAction(request:Request,threadId:string){
  }catch(e){return e instanceof UnauthorizedError?fail(401,'unauthorized'):e instanceof ForbiddenError?fail(403,'forbidden'):fail(503,'action_unavailable')}
 }
 
-export async function openScopedThread(request:Request){
- try{
-  const ctx=await requireRole('agent')
-  if(!scopedInboxActionsEnabled()||request.headers.get('x-wacrm-inbox-account')!==ctx.accountId||request.headers.get('x-wacrm-inbox-actor')!==ctx.userId)return fail(403,'context_changed')
-  const origin=request.headers.get('origin')
-  if(request.headers.get('sec-fetch-site')==='cross-site'||origin!==null&&origin!==new URL(request.url).origin)return fail(403,'forbidden_origin')
-  if(request.headers.get('content-type')?.split(';')[0]!=='application/json'||Number(request.headers.get('content-length')??0)>4096)return fail(400,'invalid_action')
-  const raw=await request.text()
-  if(raw.length>4096)return fail(400,'invalid_action')
-  let p:Record<string,unknown>
-  try{p=JSON.parse(raw)}catch{return fail(400,'invalid_action')}
-  if(!p||typeof p!=='object'||Array.isArray(p)||Object.keys(p).length!==4||![p.contactId,p.channelId,p.connectionId].every(validId)||(p.provider!=='meta_cloud'&&p.provider!=='openwa'))return fail(400,'invalid_action')
-  const limit=checkRateLimit('send:'+ctx.userId,RATE_LIMITS.send)
-  if(!limit.success)return rateLimitResponse(limit)
-  // The browser selects a specific verified session, never an epoch UUID.
-  // Bind the current membership on the server and let the SQL RPC recheck
-  // its active state transactionally; there is no implicit primary fallback.
-  const db=supabaseAdmin()
-  const {data:epoch,error:epochError}=await db.from('whatsapp_channel_memberships').select('id')
-   .eq('account_id',ctx.accountId).eq('channel_id',p.channelId).eq('connection_id',p.connectionId)
-   .eq('provider',p.provider).is('valid_until',null).maybeSingle()
-  if(epochError||!validId(epoch?.id))return fail(409,'scope_changed')
-  const {data,error}=await db.rpc('inbox_open_explicit_thread',{p_account:ctx.accountId,p_actor:ctx.userId,p_contact:p.contactId,p_channel:p.channelId,p_connection:p.connectionId,p_membership:epoch.id,p_provider:p.provider})
-  if(error||!validId(data))return fail(409,'scope_changed')
-  return reply({thread_id:data,channel_id:p.channelId})
- }catch(e){return e instanceof UnauthorizedError?fail(401,'unauthorized'):e instanceof ForbiddenError?fail(403,'forbidden'):fail(503,'action_unavailable')}
+type OpenThreadRecipient =
+  | { type: 'contact'; contactId: string }
+  | { type: 'phone'; phone: string; name: string | null }
+
+function exactKeys(value: Record<string, unknown>, expected: string[]): boolean {
+  const actual = Object.keys(value).sort()
+  const wanted = [...expected].sort()
+  return actual.length === wanted.length && actual.every((key, index) => key === wanted[index])
+}
+
+function parseOpenThreadInput(value: unknown): {
+  channelId: string
+  connectionId: string
+  recipient: OpenThreadRecipient
+  legacyProvider: string | null
+} | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const p = value as Record<string, unknown>
+
+  // Temporary compatibility contract: {contactId, channelId, connectionId, provider}.
+  if (exactKeys(p, ['contactId', 'channelId', 'connectionId', 'provider'])) {
+    if (!validId(p.contactId) || !validId(p.channelId) || !validId(p.connectionId)
+        || (p.provider !== 'meta_cloud' && p.provider !== 'openwa')) return null
+    return {
+      channelId: p.channelId,
+      connectionId: p.connectionId,
+      recipient: { type: 'contact', contactId: p.contactId },
+      legacyProvider: p.provider,
+    }
+  }
+
+  if (!exactKeys(p, ['recipient', 'channelId', 'connectionId'])
+      || !validId(p.channelId) || !validId(p.connectionId)
+      || !p.recipient || typeof p.recipient !== 'object' || Array.isArray(p.recipient)) return null
+
+  const recipient = p.recipient as Record<string, unknown>
+  if (recipient.type === 'contact' && exactKeys(recipient, ['type', 'contactId']) && validId(recipient.contactId)) {
+    return {
+      channelId: p.channelId,
+      connectionId: p.connectionId,
+      recipient: { type: 'contact', contactId: recipient.contactId },
+      legacyProvider: null,
+    }
+  }
+  if (recipient.type === 'phone'
+      && (exactKeys(recipient, ['type', 'phone']) || exactKeys(recipient, ['type', 'phone', 'name']))
+      && typeof recipient.phone === 'string') {
+    const digits = recipient.phone.startsWith('+') ? recipient.phone.slice(1) : recipient.phone
+    if (!/^[1-9][0-9]{6,14}$/.test(digits)) return null
+    let name: string | null = null
+    if (recipient.name !== undefined) {
+      if (typeof recipient.name !== 'string' || recipient.name.trim().length > 120
+          || /[\u0000-\u001f\u007f]/.test(recipient.name)) return null
+      name = recipient.name.trim() || null
+    }
+    return {
+      channelId: p.channelId,
+      connectionId: p.connectionId,
+      recipient: { type: 'phone', phone: '+' + digits, name },
+      legacyProvider: null,
+    }
+  }
+  return null
+}
+
+function mapOpenThreadError(error: unknown): { status: number; code: string } {
+  const message = typeof error === 'object' && error !== null && 'message' in error
+    && typeof error.message === 'string' ? error.message : ''
+  if (message.includes('INBOX_RECIPIENT_PHONE_INVALID')) return { status: 400, code: 'invalid_phone' }
+  if (message.includes('INBOX_RECIPIENT_CONTACT_SCOPE')) return { status: 404, code: 'contact_not_found' }
+  if (message.includes('INBOX_RECIPIENT_MEMBERSHIP_SCOPE')) return { status: 409, code: 'membership_changed' }
+  if (message.includes('INBOX_RECIPIENT_NOT_READY')) return { status: 409, code: 'connection_not_ready' }
+  if (message.includes('INBOX_RECIPIENT_ACTOR')) return { status: 403, code: 'forbidden' }
+  if (message.includes('INBOX_RECIPIENT_EXACTLY_ONE_TARGET')) return { status: 400, code: 'invalid_recipient' }
+  if (message.includes('INBOX_RECIPIENT_CONTACT_CONFLICT')) return { status: 409, code: 'contact_conflict' }
+  return { status: 503, code: 'action_unavailable' }
+}
+
+/**
+ * Opens or reuses one recipient thread under the current channel membership.
+ * It creates no message, send intent, or provider request.
+ */
+export async function openScopedThread(request: Request) {
+  try {
+    const ctx = await requireRole('agent')
+    if (!scopedInboxActionsEnabled()
+        || request.headers.get('x-wacrm-inbox-account') !== ctx.accountId
+        || request.headers.get('x-wacrm-inbox-actor') !== ctx.userId) return fail(403, 'context_changed')
+    const origin = request.headers.get('origin')
+    if (request.headers.get('sec-fetch-site') === 'cross-site'
+        || (origin !== null && origin !== new URL(request.url).origin)) return fail(403, 'forbidden_origin')
+    if (request.headers.get('content-type')?.split(';')[0] !== 'application/json'
+        || Number(request.headers.get('content-length') ?? 0) > 4096) return fail(400, 'invalid_action')
+    const raw = await request.text()
+    if (raw.length > 4096) return fail(400, 'invalid_action')
+    let payload: unknown
+    try { payload = JSON.parse(raw) } catch { return fail(400, 'invalid_action') }
+    const input = parseOpenThreadInput(payload)
+    if (!input) return fail(400, 'invalid_action')
+
+    const limit = checkRateLimit('inbox-thread-open:' + ctx.accountId + ':' + ctx.userId, { limit: 10, windowMs: 60_000 })
+    if (!limit.success) return rateLimitResponse(limit)
+
+    const db = supabaseAdmin()
+    const { data: membership, error: membershipError } = await db.from('whatsapp_channel_memberships')
+      .select('id,provider').eq('account_id', ctx.accountId)
+      .eq('channel_id', input.channelId).eq('connection_id', input.connectionId)
+      .is('valid_until', null).maybeSingle()
+    if (membershipError || !validId(membership?.id)) return fail(409, 'membership_changed')
+
+    const [
+      { data: channel, error: channelError },
+      { data: connection, error: connectionError },
+    ] = await Promise.all([
+      db.from('whatsapp_channels').select('id,provider')
+        .eq('account_id', ctx.accountId).eq('id', input.channelId).maybeSingle(),
+      db.from('whatsapp_connections').select('id,provider,status,archived_at')
+        .eq('account_id', ctx.accountId).eq('id', input.connectionId).maybeSingle(),
+    ])
+    if (channelError || connectionError) return fail(503, 'scope_unavailable')
+    if (!channel || !connection || channel.provider !== membership.provider
+        || connection.provider !== membership.provider) return fail(409, 'channel_not_active')
+    if (input.legacyProvider !== null && input.legacyProvider !== membership.provider) {
+      return fail(409, 'provider_mismatch')
+    }
+    if (connection.archived_at !== null || !['ready', 'connected'].includes(connection.status)) {
+      return fail(409, 'connection_not_ready')
+    }
+
+    const { data, error } = await db.rpc('inbox_open_thread_for_recipient_result', {
+      p_account: ctx.accountId,
+      p_actor: ctx.userId,
+      p_contact: input.recipient.type === 'contact' ? input.recipient.contactId : null,
+      p_phone: input.recipient.type === 'phone' ? input.recipient.phone : null,
+      p_name: input.recipient.type === 'phone' ? input.recipient.name : null,
+      p_channel: input.channelId,
+      p_connection: input.connectionId,
+      p_membership: membership.id,
+    })
+    if (error) {
+      const failure = mapOpenThreadError(error)
+      return fail(failure.status, failure.code)
+    }
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return fail(503, 'action_unavailable')
+    const result = data as Record<string, unknown>
+    if (!validId(result.contact_id) || !validId(result.conversation_id) || !validId(result.thread_id)
+        || (result.contact_resolution !== 'created' && result.contact_resolution !== 'reused')) {
+      return fail(503, 'action_unavailable')
+    }
+
+    let sendReady = false
+    let sendBlockedReason: string | null = 'policy_unavailable'
+    try {
+      const policy = await evaluateInboxPolicy(db, {
+        accountId: ctx.accountId, userId: ctx.userId,
+        threadId: result.thread_id, channelId: input.channelId, connectionId: input.connectionId,
+      })
+      if (policy && policy.context.membership_id === membership.id
+          && policy.context.provider === membership.provider) {
+        sendReady = policy.capabilities.blocked_reason === null
+        sendBlockedReason = policy.capabilities.blocked_reason
+      } else {
+        sendBlockedReason = 'membership_changed'
+      }
+    } catch {
+      // Thread creation is already committed; policy preview failure must not hide the new thread.
+    }
+
+    return reply({
+      contact_id: result.contact_id,
+      conversation_id: result.conversation_id,
+      thread_id: result.thread_id,
+      contact_resolution: result.contact_resolution,
+      send_ready: sendReady,
+      send_blocked_reason: sendBlockedReason,
+    })
+  } catch (error) {
+    return error instanceof UnauthorizedError ? fail(401, 'unauthorized')
+      : error instanceof ForbiddenError ? fail(403, 'forbidden') : fail(503, 'action_unavailable')
+  }
 }

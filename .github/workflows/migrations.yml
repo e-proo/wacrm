@@ -90,6 +90,8 @@ jobs:
       - name: Verify the resulting schema
         run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/verify-schema.sql
       - name: SOF-95 server-only proof recorder ACL smoke
+      - name: SOF-96 service-only recipient thread result RPC smoke
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/inbox-thread-recipient-result-smoke.sql
         run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/inbox-recipient-proof-record-smoke.sql
       - name: NOTE-001 anonymous SECURITY DEFINER / RLS safety smoke
         run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/anon-security-definer-smoke.sql
