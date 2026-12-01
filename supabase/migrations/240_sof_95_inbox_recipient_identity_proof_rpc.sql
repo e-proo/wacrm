@@ -18,7 +18,8 @@ DECLARE
 BEGIN
   IF p_account IS NULL OR p_actor IS NULL OR p_contact IS NULL
      OR p_channel IS NULL OR p_connection IS NULL OR p_membership IS NULL
-     OR p_native_lid IS NULL OR p_native_lid !~ '^[0-9]{5,20}@lid     OR p_phone_fingerprint IS NULL OR octet_length(p_phone_fingerprint) <> 32
+     OR p_native_lid IS NULL OR p_native_lid !~ '^[0-9]{5,20}@lid$'
+     OR p_phone_fingerprint IS NULL OR octet_length(p_phone_fingerprint) <> 32
      OR p_fingerprint_key_version IS NULL OR p_fingerprint_key_version <= 0 THEN
     RAISE EXCEPTION 'INBOX_RECIPIENT_PROOF_INVALID_INPUT' USING ERRCODE = '22023';
   END IF;
