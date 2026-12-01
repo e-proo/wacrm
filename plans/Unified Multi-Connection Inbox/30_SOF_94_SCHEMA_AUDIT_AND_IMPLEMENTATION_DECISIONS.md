@@ -167,7 +167,7 @@ The current TEST data has no active OpenWA membership for the tested connection;
 - Proof expiry, revocation, supersession and native-LID uniqueness are exercised with valid current membership fixtures.
 - No message, action-intent or deferred-event row is created by opening a thread.
 
-The single-session lifecycle smoke covers expiry and stale-membership denial. A two-session concurrency race has not been run; do not mark the full DoD complete until this evidence is recorded.
+The single-session lifecycle and scope-negative smokes cover expiry, stale-membership denial, wrong membership/connection and wrong actor rejection, with no orphan contact. In addition, two independent TEST SQL calls were executed concurrently against the active Meta channel using the same synthetic recipient, one as `+19995550123` and one as `19995550123`. Both returned the same thread UUID; post-checks found exactly one contact, one conversation and one thread, with zero messages and zero action intents. The temporary synthetic contact was deleted after verification and a follow-up query confirmed zero remaining contacts/conversations/threads for that phone. This verifies the atomic phone-open race and optional-plus normalization on Meta. It does not replace the positive OpenWA proof path, which remains pending because TEST has no current ready OpenWA membership.
 
 ## 7. Rollback and release
 
