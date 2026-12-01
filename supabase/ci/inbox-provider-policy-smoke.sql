@@ -1,6 +1,6 @@
 BEGIN;
 DO $mixed$
-DECLARE u uuid:='00000000-0000-4000-8000-000000002203';a uuid;co uuid;mt uuid;mc uuid;me uuid;ow uuid;oc uuid;oe uuid;unverified uuid;d timestamptz;cv timestamptz;p uuid;c uuid;m1 uuid;m2 uuid;m3 uuid;m4 uuid;m5 uuid;t uuid;ot uuid;v jsonb;z jsonb;k uuid;ts timestamptz; fresh uuid; legacy uuid; other uuid; known uuid; unresolved uuid;
+DECLARE u uuid:='00000000-0000-4000-8000-000000002203';a uuid;co uuid;mt uuid;mc uuid;me uuid;ow uuid;oc uuid;oe uuid;unverified uuid;d timestamptz;cv timestamptz;p uuid;c uuid;m1 uuid;m2 uuid;m3 uuid;m4 uuid;m5 uuid;t uuid;ot uuid;v jsonb;z jsonb;k uuid;ts timestamptz; fresh uuid; legacy uuid; other uuid; known uuid; unresolved uuid; reconnected_channel uuid; reconnected_thread uuid;
 BEGIN
  INSERT INTO auth.users(id,email,raw_user_meta_data) VALUES(u,'inbox220-mixed@example.test','{"full_name":"Mixed"}');
  SELECT account_id INTO STRICT a FROM public.profiles WHERE user_id=u;
@@ -41,11 +41,36 @@ BEGIN
  v=public.inbox_policy_context(a,u,ot,oc,ow);
  IF v->>'recipient'<>'15550000219@lid' THEN RAISE EXCEPTION 'known same-session native identity was not reused %',v; END IF;
  IF EXISTS(SELECT 1 FROM public.inbox_message_memberships WHERE message_id=known) THEN RAISE EXCEPTION 'fixture unexpectedly has current membership evidence'; END IF;
+ -- Reconnecting the same session/own WhatsApp number creates a new membership
+ -- epoch. The earlier native destination remains valid because the historical
+ -- membership proves the same account/channel/connection identity at arrival.
+ UPDATE public.whatsapp_connections SET status='disconnected' WHERE id=ow;
+ UPDATE public.whatsapp_connections SET status='ready' WHERE id=ow;
+ SELECT updated_at INTO STRICT d FROM public.whatsapp_connections WHERE id=ow;
+ SELECT updated_at INTO STRICT cv FROM public.whatsapp_connection_credentials WHERE account_id=a AND connection_id=ow;
+ v=public.inbox_enroll_verified_channel(a,u,ow,'openwa','15550000193','inbox220-mixed',NULL,d,cv,clock_timestamp(),'ow-reconnect-fixture',false);
+ reconnected_channel=(v->>'channel_id')::uuid;
+ IF reconnected_channel<>oc THEN RAISE EXCEPTION 'same own number changed channel identity'; END IF;
+ v=public.inbox_policy_context(a,u,ot,reconnected_channel,ow);
+ IF v->>'recipient'<>'15550000219@lid' THEN RAISE EXCEPTION 'known native identity lost after same-channel reconnect %',v; END IF;
+ -- If the connection is rebound to a different own WhatsApp number, the old
+ -- channel's native chat identity must not be inherited by the new channel.
+ UPDATE public.whatsapp_connections SET phone_identity='15550000194' WHERE id=ow;
+ SELECT updated_at INTO STRICT d FROM public.whatsapp_connections WHERE id=ow;
+ v=public.inbox_enroll_verified_channel(a,u,ow,'openwa','15550000194','inbox220-mixed',NULL,d,cv,clock_timestamp(),'ow-new-identity-fixture',false);
+ reconnected_channel=(v->>'channel_id')::uuid;
+ IF reconnected_channel=oc THEN RAISE EXCEPTION 'new own number reused old channel'; END IF;
+ INSERT INTO public.inbox_threads(account_id,conversation_id,channel_id,provider)
+ VALUES(a,c,reconnected_channel,'openwa') ON CONFLICT(account_id,conversation_id,channel_id) DO NOTHING;
+ SELECT id INTO STRICT reconnected_thread FROM public.inbox_threads
+ WHERE account_id=a AND conversation_id=c AND channel_id=reconnected_channel;
+ v=public.inbox_policy_context(a,u,reconnected_thread,reconnected_channel,ow);
+ IF v->>'recipient' IS NOT NULL THEN RAISE EXCEPTION 'native identity leaked across own-number change %',v; END IF;
  -- The latest inbound on the selected connection is authoritative. If its
  -- native destination is missing, do not silently fall back to an older chat.
- INSERT INTO public.messages(conversation_id,sender_type,content_type,content_text,status,provider,connection_id,provider_message_id,created_at)
- VALUES(c,'customer','text','unresolved latest OpenWA inbound','delivered','openwa',ow,'ow-234-unresolved',clock_timestamp()) RETURNING id INTO unresolved;
- v=public.inbox_policy_context(a,u,ot,oc,ow);
+ INSERT INTO public.messages(conversation_id,sender_type,content_text,status,provider,connection_id,provider_message_id,created_at)
+ VALUES(c,'customer','unresolved latest OpenWA inbound','delivered','openwa',ow,'ow-235-unresolved',clock_timestamp()) RETURNING id INTO unresolved;
+ v=public.inbox_policy_context(a,u,reconnected_thread,reconnected_channel,ow);
  IF v->>'recipient' IS NOT NULL THEN RAISE EXCEPTION 'unresolved latest inbound fell back to an older destination %',v; END IF;
  ts=clock_timestamp();
  INSERT INTO public.messages(conversation_id,sender_type,content_type,content_text,status,provider,connection_id,provider_message_id,created_at) VALUES(c,'customer','text','signed Meta fresh','delivered','meta_cloud',mt,'meta-220-fresh',ts) RETURNING id INTO fresh;
