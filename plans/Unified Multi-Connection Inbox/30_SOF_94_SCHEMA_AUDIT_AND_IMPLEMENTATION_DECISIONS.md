@@ -116,6 +116,7 @@ Matching additive SQL files are committed:
 - `supabase/migrations/239_sof_94_inbox_recipient_proof_fk_indexes.sql`
 - `supabase/ci/inbox-recipient-proof-atomic-open-smoke.sql`
 - `supabase/ci/inbox-recipient-proof-lifecycle-smoke.sql`
+- `supabase/ci/inbox-recipient-proof-scope-negative-smoke.sql`
 
 Migration files follow the repository's existing numbered naming convention. The Supabase MCP migration history versions above are recorded independently by the remote migration service. No applied migration was edited.
 
@@ -155,17 +156,15 @@ The current TEST data has no active OpenWA membership for the tested connection;
 
 ## 6. Security and concurrency acceptance still required
 
-- Exact phone normalization and same-account reuse through the actual RPC with an active ready membership.
-- Same-account contact reuse without overwriting its name.
-- Concurrent same-phone open: one contact, one conversation, one thread per channel.
-- Same contact opened on a second channel: same CRM conversation, distinct channel thread.
-- Concurrent opens for an existing contact are idempotent.
-- Wrong-account actor/contact/channel/connection/membership and forged scope are rejected.
-- Inactive/changed membership, archived or non-ready connection are rejected with no orphan contact/conversation/thread.
-- Unresolved LID permits a read-only thread but never authorizes send.
-- Proof composite scope rejects cross-account/contact/channel/connection/membership reuse.
-- Proof expiry, revocation, supersession and native-LID uniqueness are exercised with valid current membership fixtures.
-- No message, action-intent or deferred-event row is created by opening a thread.
+- Exact phone normalization and same-account creation/reuse through the actual RPC on an active ready Meta membership: passed, including plus/no-plus input.
+- Same-account contact reuse without overwriting its name: not yet separately asserted.
+- Concurrent same-phone open: passed; one contact, one conversation and one thread were observed for two concurrent calls.
+- Same contact opened on a second channel: same CRM conversation and distinct channel thread remain to be tested.
+- Wrong membership/connection and wrong actor are rejected before contact creation; the scope-negative smoke passed. Cross-account contact/channel isolation remains to be tested with fixtures.
+- Historical OpenWA membership is rejected for proof creation. Positive current OpenWA membership proof acceptance is unavailable until a current ready OpenWA membership exists in TEST.
+- Unresolved LID read-only opening and proof consumption by dispatch remain to be tested in the OpenWA integration work.
+- Proof expiry upper bound is tested; revoke/supersede transitions and native-LID uniqueness still need fixture-backed acceptance.
+- No message or action-intent row was created by the tested thread-open race; the RPC source contains no deferred-event/provider side effect.
 
 The single-session lifecycle and scope-negative smokes cover expiry, stale-membership denial, wrong membership/connection and wrong actor rejection, with no orphan contact. In addition, two independent TEST SQL calls were executed concurrently against the active Meta channel using the same synthetic recipient, one as `+19995550123` and one as `19995550123`. Both returned the same thread UUID; post-checks found exactly one contact, one conversation and one thread, with zero messages and zero action intents. The temporary synthetic contact was deleted after verification and a follow-up query confirmed zero remaining contacts/conversations/threads for that phone. This verifies the atomic phone-open race and optional-plus normalization on Meta. It does not replace the positive OpenWA proof path, which remains pending because TEST has no current ready OpenWA membership.
 
@@ -180,7 +179,7 @@ The single-session lifecycle and scope-negative smokes cover expiry, stale-membe
 
 1. Database schema, private proof ledger, atomic open RPC, RLS/ACL and advisor-driven FK indexes: implemented on TEST.
 2. Static schema/ACL smoke and lifecycle negative smoke: executed on TEST.
-3. Run the two-session contact/conversation/thread idempotency race and complete scope/rollback acceptance with a current ready OpenWA membership fixture.
+3. Test existing-contact name preservation, same contact on a second channel, cross-account isolation, proof revoke/supersede and native-LID uniqueness. Complete positive OpenWA proof/read-only-thread acceptance when TEST has a current ready OpenWA membership fixture.
 4. Integrate trusted HMAC generation and proof consumption in the server-side resolver/dispatch path through the dependent work items; browser must never receive the fingerprint or key.
 5. Run the final GitHub CI and Migrations workflows on the final implementation HEAD; record exact successful runs.
 6. Close SOF-94 only after the remaining acceptance evidence is complete.
