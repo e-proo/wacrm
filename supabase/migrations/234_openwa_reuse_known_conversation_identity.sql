@@ -67,7 +67,7 @@ BEGIN
        AND im.membership_id=ep.id AND im.message_id=m.id
        AND im.evidence_kind='verified_current_ingress'
      )
-     OR (m.provider_chat_id IS NOT NULL AND m.created_at>=ep.valid_from)
+     OR m.created_at>=ep.valid_from
     )
    ORDER BY m.created_at DESC,m.id DESC LIMIT 1;
   ELSE
