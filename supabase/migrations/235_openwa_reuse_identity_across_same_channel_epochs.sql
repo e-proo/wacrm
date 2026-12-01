@@ -1,7 +1,7 @@
 -- FIX-07: reuse the server-owned OpenWA native chat identity already stored
--- on this exact CRM conversation and connection. Membership proof continues to
--- authorize the selected channel/epoch; it is not a prerequisite for reusing
--- an immutable provider_chat_id written by the signed inbound processor.
+-- on this exact CRM conversation and connection. The active or a historical
+-- membership must prove the same own-number channel; a canonical inbox
+-- membership row is not a prerequisite for reusing the immutable native ID.
 -- Meta signed-ingress evidence and its 24-hour window are unchanged.
 CREATE OR REPLACE FUNCTION public.inbox_policy_context(
  p_account uuid,p_actor uuid,p_thread uuid,p_channel uuid,p_connection uuid DEFAULT NULL
@@ -48,8 +48,8 @@ BEGIN
    -- OpenWA inbound-processor validates the signed sender identity, resolves
    -- its CRM contact, and writes provider_chat_id through the server-only
    -- message boundary. Reuse that native destination for the same account,
-   -- conversation, connection and active membership epoch even when a
-   -- canonical inbox membership row was not materialized for the old message.
+   -- conversation, connection and own-number channel across reconnect epochs,
+   -- even when no canonical inbox membership row was materialized.
    -- A sibling session's message is never eligible. A newer inbound with a
    -- missing/invalid destination remains visible as unresolved and prevents
    -- falling back to a guessed phone.
@@ -143,4 +143,4 @@ GRANT EXECUTE ON FUNCTION public.inbox_policy_context(uuid,uuid,uuid,uuid,uuid)
  TO service_role;
 
 COMMENT ON FUNCTION public.inbox_policy_context(uuid,uuid,uuid,uuid,uuid) IS
- 'FIX-07: provider-aware send policy. OpenWA reuses server-owned native chat identity scoped to the exact account/conversation/connection/current epoch; Meta requires signed current-epoch ingress and retains its 24-hour window.';
+ 'FIX-07: provider-aware send policy. OpenWA reuses server-owned native chat identity scoped to the exact account/conversation/connection and same own-number channel across reconnect epochs; Meta requires signed current-epoch ingress and retains its 24-hour window.';
