@@ -127,3 +127,16 @@ The HMAC must be computed by trusted server code using a dedicated versioned sec
 - Later identity-policy follow-ups: `234_openwa_reuse_known_conversation_identity.sql`, `235_openwa_reuse_identity_across_same_channel_epochs.sql`
 - Supabase TEST RLS guidance: https://supabase.com/docs/guides/database/postgres/row-level-security
 - Supabase function guidance: https://supabase.com/docs/guides/database/functions
+
+
+## 8. Existing application contact path — compatibility findings
+
+Further source review confirmed:
+
+- Existing `POST /api/v1/contacts` calls `findOrCreateContact`, which uses `findExistingContact`; that helper allows a last-eight-digit trunk-prefix fuzzy match. It is not suitable for this workflow's exact-match rule and must not be reused for the atomic Inbox RPC.
+- The existing contact API strips formatting and stores digits-only phone values; the new RPC should preserve that canonical storage convention while strictly validating the international input before stripping formatting.
+- The existing contact API defaults a missing display name to the phone number. The New Conversation workflow explicitly allows an optional name, so the new RPC should leave `name` NULL when omitted and must never overwrite an existing contact name on reuse.
+- `contacts.user_id` is required. For this authenticated Inbox action, attribute a newly created contact to the verified actor (`p_actor`), not to a client-supplied user or an unrelated API-key audit owner.
+- Current `POST /api/inbox/threads` is contact-only, accepts four keys and calls `inbox_open_explicit_thread`. Preserve this behavior for existing callers; the contact-or-phone request contract belongs to the later SOF-96 API task.
+
+These are compatibility constraints for SOF-94's database contract and SOF-96's route extension.
