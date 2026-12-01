@@ -1,6 +1,6 @@
 BEGIN;
 DO $mixed$
-DECLARE u uuid:='00000000-0000-4000-8000-000000002203';a uuid;co uuid;mt uuid;mc uuid;me uuid;ow uuid;oc uuid;oe uuid;unverified uuid;d timestamptz;cv timestamptz;p uuid;c uuid;m1 uuid;m2 uuid;m3 uuid;m4 uuid;m5 uuid;t uuid;ot uuid;v jsonb;z jsonb;k uuid;ts timestamptz; fresh uuid; legacy uuid; other uuid;
+DECLARE u uuid:='00000000-0000-4000-8000-000000002203';a uuid;co uuid;mt uuid;mc uuid;me uuid;ow uuid;oc uuid;oe uuid;unverified uuid;d timestamptz;cv timestamptz;p uuid;c uuid;m1 uuid;m2 uuid;m3 uuid;m4 uuid;m5 uuid;t uuid;ot uuid;v jsonb;z jsonb;k uuid;ts timestamptz; fresh uuid; legacy uuid; other uuid; known uuid; unresolved uuid;
 BEGIN
  INSERT INTO auth.users(id,email,raw_user_meta_data) VALUES(u,'inbox220-mixed@example.test','{"full_name":"Mixed"}');
  SELECT account_id INTO STRICT a FROM public.profiles WHERE user_id=u;
@@ -32,6 +32,21 @@ BEGIN
  v=public.inbox_policy_context(a,u,t,mc,mt);
  IF v->>'provider'<>'meta_cloud' OR v->>'last_inbound_at' IS NOT NULL OR v->>'ready'<>'true' THEN RAISE EXCEPTION 'no trusted inbound %',v; END IF;
  IF public.inbox_policy_context(a,u,t,mc,ow) IS NOT NULL OR public.inbox_policy_context(a,u,t,oc,mt) IS NOT NULL THEN RAISE EXCEPTION 'wrong provider/channel accepted'; END IF;
+ -- A server-owned native identity already stored for this exact conversation
+ -- and connection is sufficient even if the old source lacks a current inbox
+ -- membership row. A sibling connection must never supply this destination.
+ UPDATE public.messages SET provider_chat_id='15550000219@c.us',created_at=clock_timestamp() WHERE id=m4;
+ INSERT INTO public.messages(conversation_id,sender_type,content_type,content_text,status,provider,connection_id,provider_message_id,provider_chat_id,created_at)
+ VALUES(c,'customer','text','known OpenWA native chat','delivered','openwa',ow,'ow-234-known','15550000219@lid',clock_timestamp()) RETURNING id INTO known;
+ v=public.inbox_policy_context(a,u,ot,oc,ow);
+ IF v->>'recipient'<>'15550000219@lid' THEN RAISE EXCEPTION 'known same-session native identity was not reused %',v; END IF;
+ IF EXISTS(SELECT 1 FROM public.inbox_message_memberships WHERE message_id=known) THEN RAISE EXCEPTION 'fixture unexpectedly has current membership evidence'; END IF;
+ -- The latest inbound on the selected connection is authoritative. If its
+ -- native destination is missing, do not silently fall back to an older chat.
+ INSERT INTO public.messages(conversation_id,sender_type,content_type,content_text,status,provider,connection_id,provider_message_id,created_at)
+ VALUES(c,'customer','text','unresolved latest OpenWA inbound','delivered','openwa',ow,'ow-234-unresolved',clock_timestamp()) RETURNING id INTO unresolved;
+ v=public.inbox_policy_context(a,u,ot,oc,ow);
+ IF v->>'recipient' IS NOT NULL THEN RAISE EXCEPTION 'unresolved latest inbound fell back to an older destination %',v; END IF;
  ts=clock_timestamp();
  INSERT INTO public.messages(conversation_id,sender_type,content_type,content_text,status,provider,connection_id,provider_message_id,created_at) VALUES(c,'customer','text','signed Meta fresh','delivered','meta_cloud',mt,'meta-220-fresh',ts) RETURNING id INTO fresh;
  IF public.inbox_record_meta_signed_ingress(a,mt,c,fresh,'meta-220-fresh','wrong-id','15550000219',ts) THEN RAISE EXCEPTION 'wrong Meta external accepted'; END IF;
