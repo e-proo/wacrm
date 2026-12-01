@@ -320,3 +320,21 @@ Tasks .01 and .02 must not introduce a parallel CRM, inbox or OpenWA transport s
 Owner approval recorded 2026-12-01 for an independent work package and Linear breakdown. This approval authorizes planning/documentation and task creation only. Runtime implementation, TEST schema changes, live provider queries/sends and Production changes require their respective task execution and environment gates.
 
 FIX-07 / SOF-91 remains independent and open until its own visual/live Definition of Done is satisfied.
+
+
+## 14. Linear tracking
+
+Parent: [SOF-92 — NEW-THREAD-01](https://linear.app/eproo/issue/SOF-92/new-thread-01-new-conversation-international-phone-creation-openwa)
+
+| Task | Linear issue | Description |
+|---|---|---|
+| NEW-THREAD-01.00 | [SOF-93](https://linear.app/eproo/issue/SOF-93/new-thread-0100-audit-deployed-openwa-reverse-lid-contract-and-reuse) | Audit deployed Gateway contract and reuse NOTE-018 |
+| NEW-THREAD-01.01 | [SOF-94](https://linear.app/eproo/issue/SOF-94/new-thread-0101-additive-recipient-proof-schema-and-atomic) | Additive proof schema and atomic contact/thread RPC |
+| NEW-THREAD-01.02 | [SOF-95](https://linear.app/eproo/issue/SOF-95/new-thread-0102-reuse-openwa-reverse-lookup-for-current-session-inbox) | Current-session OpenWA proof service |
+| NEW-THREAD-01.03 | [SOF-96](https://linear.app/eproo/issue/SOF-96/new-thread-0103-extend-scoped-inbox-thread-api-for-contact-or-phone) | Contact-or-phone API |
+| NEW-THREAD-01.04 | [SOF-97](https://linear.app/eproo/issue/SOF-97/new-thread-0104-new-conversation-ui-existing-contact-and-international) | New Conversation UI |
+| NEW-THREAD-01.05 | [SOF-98](https://linear.app/eproo/issue/SOF-98/new-thread-0105-unify-openwa-recipient-resolver-across-inbox-policy) | Shared policy/dispatch recipient resolver |
+| NEW-THREAD-01.06 | [SOF-99](https://linear.app/eproo/issue/SOF-99/new-thread-0106-security-concurrency-and-provider-regression-suite) | Security and regression tests |
+| NEW-THREAD-01.07 | [SOF-100](https://linear.app/eproo/issue/SOF-100/new-thread-0107-test-migration-ci-and-separate-ab-acceptance) | TEST/CI and separate A/B acceptance |
+
+All issues are in the WACRM Unified Multi-Connection Inbox project. SOF-92 is Backlog; child tasks are Todo with explicit dependency links. This is planning state, not implementation progress.
