@@ -87,3 +87,14 @@ The user has now explicitly authorized proceeding with the bounded TEST work. Th
 The deployed route and current ready TEST session are now verified. SOF-93 remains **In Progress** because the deployed container digest, effective key role/scope and the explicitly authorized single provider lookup are not yet evidenced.
 
 No database writes, migrations, session restarts, key changes, container changes, CRM writes, messages or Production operations were performed.
+
+
+## 6. Follow-up recheck — 2026-12-01 17:53 UTC
+
+- Current WACRM branch HEAD was re-read from GitHub before this follow-up: `068e2fdc05d244a57c9534247c34c2a3b81e2e0a`.
+- Supabase project `wacrm test` was independently confirmed ACTIVE_HEALTHY. A read-only, connection-ID-scoped query still returns the same OpenWA connection as `ready`, with session ID unchanged and DB `updated_at/connected_at` at approximately 17:34 UTC.
+- The already-open OpenWA dashboard tab's readable page snapshot displays the session as **غير متصل** and a disconnect notice. However, the tab was last opened at 17:36 UTC and this chat-mode browser surface cannot refresh or navigate it. Treat this as a stale/unrefreshed UI observation, not a fresh provider health check. The DB-ready state and the UI-disconnected snapshot are therefore a state discrepancy requiring a fresh authenticated dashboard refresh in Work mode before any live lookup.
+- Hostinger hPanel is signed in and shows the VPS overview and its Web Console entry, but the available browser surface cannot open the console or execute commands. No SSH/Hostinger MCP operation is available in this session. No container metadata or immutable image digest was read.
+- The OpenWA dashboard navigation exposes an API Keys page, but this session cannot navigate to it. The effective key role, active/revoked state, `allowedSessions`, and `allowedChats` remain unverified. No credential ciphertext was selected or decrypted.
+- **No reverse-LID request was sent.** Because the current session's live connected state and the effective key scope could not be freshly established, the one-request preconditions are not met. No phone number was queried, no message was sent, and no database or session mutation occurred.
+- SOF-93 remains **In Progress**. The next action still requires interactive browser control (Work mode) to refresh the dashboard, inspect key metadata without revealing the value, and verify the live container image metadata without restarting it. Only after the session is freshly confirmed connected and the key is confirmed OPERATOR/ADMIN with the exact session allowed and no `allowedChats` restriction should the single explicitly authorized lookup run.
