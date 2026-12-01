@@ -110,7 +110,8 @@ describe('Inbox current-session reverse LID verification', () => {
   it('derives the phone from CRM and stores only a keyed fingerprint', async () => {
     const response = await POST(makeRequest(), context)
     expect(response.status).toBe(200)
-    expect(await response.json()).toEqual({ verified: true, code: 'identity_verified', expires_in_seconds: 86400 })
+    const result = await response.json()
+    expect(result).toEqual({ verified: true, code: 'identity_verified', expires_in_seconds: 86400 })
     expect(h.resolveClient).toHaveBeenCalledWith(currentFixture.db, ACCOUNT, CONNECTION, { timeoutMs: 7000 })
     expect(currentFixture.db.rpc).toHaveBeenCalledWith('inbox_record_recipient_identity_proof', expect.objectContaining({
       p_account: ACCOUNT, p_actor: ACTOR, p_contact: CONTACT, p_channel: CHANNEL,
@@ -118,7 +119,7 @@ describe('Inbox current-session reverse LID verification', () => {
       p_phone_fingerprint: '\\x' + 'ab'.repeat(32), p_fingerprint_key_version: 1,
     }))
     expect(currentFixture.calls.some(call => call.table === 'messages')).toBe(true)
-    expect(JSON.stringify(await response.clone().json())).not.toContain(LID)
+    expect(JSON.stringify(result)).not.toContain(LID)
   })
 
   it('rejects browser-supplied phone fields and performs no provider lookup', async () => {
