@@ -119,3 +119,47 @@ No database writes, migrations, session restarts, key changes, container changes
 - The single lookup remains **not executed** from this assistant session: available connected tools have no authenticated HTTP request capability to the private Gateway, no interactive browser controls, and no Hostinger shell/SSH. No attempt was made through an unrelated route or by decrypting the stored key.
 - Docker image digest remains unverified; `v0.32.1` is the reported application version, not immutable image provenance.
 - SOF-93 remains **In Progress** until the one-request HTTP result and immutable image digest are recorded. No message, DB write, session/key change, container restart, or Production operation occurred.
+
+
+## 9. Owner-executed TEST runtime verification — 2026-12-01 18:21 UTC
+
+The owner executed the bounded read-only checks on the Hostinger TEST host and supplied the terminal output.
+
+### Reverse-LID lookup
+
+- Request: one `GET /api/sessions/:sessionId/contacts/:number/lid` against the already identified TEST session and one explicitly selected test recipient.
+- HTTP result: **200 OK**.
+- Response shape: `{ "number": "...", "lid": "..." }`.
+- The returned `lid` was non-null and had the expected native `@lid` form.
+- The request completed using the active `ADMIN` key reported by the owner. This is end-to-end evidence that the key's effective authorization permitted the route for this session; the route did not reject the request on role/session/chat-scope checks.
+- The phone number and returned LID are intentionally redacted from this report and Linear.
+- Request ID: `27e32684-5f48-4b37-bd50-86e5dc9f572c`.
+
+This verifies that the deployed v0.32.1 reverse-LID contract is callable and returns a concrete LID for the selected TEST recipient. It does not, by itself, establish identity equality with any separate CRM/contact record; no CRM identity binding or write was performed.
+
+### Running container image identity
+
+- Container: `openwa-api`.
+- Container ID: `3b129879461a2d4ed3616724668052e6244c455ef88192abb41eade8f37f246f`.
+- Configured image tag: `openwaeplucloud-openwa-api:latest`.
+- Docker image ID: `sha256:6e739c436d08e7d1454027d2005c68cfbeffa3f56f7a1ac87ae2706d0064f13d`.
+- Docker RepoDigest: `openwaeplucloud-openwa-api@sha256:6e739c436d08e7d1454027d2005c68cfbeffa3f56f7a1ac87ae2706d0064f13d`.
+- The owner separately confirmed the running application version is `v0.32.1`.
+- The inspect commands were read-only; no pull, restart, recreate, or image mutation occurred. The digest identifies the locally inspected image content; no separate registry provenance/signature attestation was requested or established.
+
+### Gate outcome
+
+| Gate | Result |
+|---|---|
+| TEST Gateway/session ready | Verified by owner confirmation and successful request |
+| v0.32.1 reverse-LID route | Verified by HTTP 200 |
+| Effective API-key authorization for the selected session | Verified by successful authenticated request; owner reports active ADMIN key |
+| One controlled reverse-LID lookup | **Passed** — non-null native `@lid` returned |
+| Running container immutable image digest | Captured from `docker image inspect` |
+| CI for WACRM documentation evidence commit | **Success** — workflow run 1847 |
+| Production changes | None |
+| Messages sent / CRM writes / session or key changes / container restart | None |
+
+The configured key-scope values were not separately exported or copied. The successful authenticated request proves the effective permission path for this exact route/session without exposing key material. No secrets, full recipient number, or LID value are retained here.
+
+**SOF-93 TEST runtime gate: COMPLETE.** This closes the bounded audit/reuse gate only; it is not a production rollout or live-acceptance claim. SOF-94 and SOF-95 may now proceed subject to their own dependencies and DoD.
