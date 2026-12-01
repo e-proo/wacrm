@@ -19,6 +19,16 @@ export interface OpenWASendMediaRequest { sessionId: string; to: string; kind: W
 export interface OpenWASendMediaResult { providerMessageId: string; raw?: Record<string, unknown> }
 export interface OpenWADownloadMediaResult { buffer: Buffer; contentType: string; contentLength: number | null }
 export interface OpenWAReconciliationResult { found: boolean; providerMessageId?: string; status?: string; raw?: Record<string, unknown> }
+export interface OpenWAReverseLidLookupResult { number: string; lid: string | null }
+export type OpenWAReverseLookupFailureCode =
+  | 'unsupported_route' | 'permission_denied' | 'engine_unavailable'
+  | 'timeout' | 'rate_limited' | 'invalid_response' | 'provider_unavailable'
+export class OpenWAReverseLookupError extends Error {
+  constructor(readonly reason: OpenWAReverseLookupFailureCode) {
+    super('OpenWA reverse identity lookup failed: ' + reason)
+    this.name = 'OpenWAReverseLookupError'
+  }
+}
 function isPrivateIpv4(hostname: string): boolean { const parts = hostname.split('.').map(Number); if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return false; const [a,b] = parts; return a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) }
 function isUnsafeHostname(hostname: string): boolean { const host = hostname.toLowerCase().replace(/\.$/, ''); return host === 'localhost' || host === '::1' || host === '0.0.0.0' || host.endsWith('.local') || host.endsWith('.internal') || isPrivateIpv4(host) }
 export function validateOpenWABaseUrl(baseUrl: string, allowedHosts: readonly string[] = []): URL { let url: URL; try { url = new URL(baseUrl) } catch { throw new WhatsAppTransportError('invalid_request', 'OpenWA base URL is invalid') }; if (url.protocol !== 'https:') throw new WhatsAppTransportError('invalid_request', 'OpenWA base URL must use HTTPS'); if (url.username || url.password || url.search || url.hash) throw new WhatsAppTransportError('invalid_request', 'OpenWA base URL must not contain credentials, query, or fragment'); const allow = new Set(allowedHosts.map((host) => host.toLowerCase())); if (isUnsafeHostname(url.hostname) && !allow.has(url.hostname.toLowerCase())) throw new WhatsAppTransportError('invalid_request', 'OpenWA base URL targets a restricted host'); url.pathname = url.pathname.replace(/\/+$/, '') || '/'; return url }
@@ -129,6 +139,47 @@ export class OpenWAClient {
       throw new WhatsAppTransportError(canHaveSent ? 'ambiguous_outcome' : 'retryable_provider_failure', message, error)
     } finally { clearTimeout(timeout) }
   }
+  /**
+   * Read-only phone -> native LID lookup on one explicitly selected session.
+   * This calls the existing Gateway route; it never sends a WhatsApp message.
+   */
+  async lookupContactLid(sessionId: string, phone: string, timeoutMs = 7000): Promise<OpenWAReverseLidLookupResult> {
+    if (!sessionId.trim() || sessionId.length > 200 || !/^[1-9][0-9]{6,14}$/.test(phone)) {
+      throw new OpenWAReverseLookupError('invalid_response')
+    }
+    try {
+      const value = await this.request<unknown>(
+        '/api/sessions/' + encodeURIComponent(sessionId) + '/contacts/' + encodeURIComponent(phone) + '/lid',
+        { timeoutMs },
+      )
+      if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        throw new OpenWAReverseLookupError('invalid_response')
+      }
+      const data = value as Record<string, unknown>
+      if (data.number !== phone) throw new OpenWAReverseLookupError('invalid_response')
+      if (data.lid !== null && (typeof data.lid !== 'string' || !/^[0-9]{5,20}@lid$/.test(data.lid))) {
+        throw new OpenWAReverseLookupError('invalid_response')
+      }
+      return { number: phone, lid: data.lid as string | null }
+    } catch (error) {
+      if (error instanceof OpenWAReverseLookupError) throw error
+      if (error instanceof WhatsAppTransportError) {
+        if (error.code === 'authentication_or_configuration') throw new OpenWAReverseLookupError('permission_denied')
+        if (error.code === 'rate_limited') throw new OpenWAReverseLookupError('rate_limited')
+        if (error.code === 'invalid_request' && error.message.includes('(404')) {
+          throw new OpenWAReverseLookupError('unsupported_route')
+        }
+        if (error.code === 'retryable_provider_failure' && error.message.toLowerCase().includes('timed out')) {
+          throw new OpenWAReverseLookupError('timeout')
+        }
+        if (error.code === 'connection_restricted' || error.code === 'retryable_provider_failure') {
+          throw new OpenWAReverseLookupError('engine_unavailable')
+        }
+      }
+      throw new OpenWAReverseLookupError('provider_unavailable')
+    }
+  }
+
   async downloadMedia(sessionId: string, messageId: string, chatId: string, correlationId?: string): Promise<OpenWADownloadMediaResult> {
     if (!chatId || !messageId) throw new WhatsAppTransportError('invalid_request', 'OpenWA media requires the original chat and message IDs')
     const target = this.target(`/api/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(chatId)}/${encodeURIComponent(messageId)}/media`)

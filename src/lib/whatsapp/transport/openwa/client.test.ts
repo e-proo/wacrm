@@ -397,4 +397,65 @@ describe('OpenWA upstream REST contract', () => {
       apiKey: '[REDACTED]', qr: '[REDACTED]', signedUrl: '[REDACTED]', nested: { webhook_secret: '[REDACTED]', value: 1 },
     })
   })
+
+  it('uses the deployed reverse-LID route and validates the exact phone response', async () => {
+    const fetchImpl = vi.fn(async (...args: Parameters<typeof fetch>) => {
+      expect((args[0] as URL).pathname).toBe('/api/sessions/session%2Fone/contacts/967700000001/lid')
+      const headers = args[1]?.headers as Record<string, string>
+      expect(headers.authorization).toBe('Bearer reverse-key')
+      expect(headers['x-api-key']).toBe('reverse-key')
+      return response(200, { number: '967700000001', lid: '123456789012345@lid' })
+    }) as unknown as typeof fetch
+    const client = new OpenWAClient({ baseUrl: 'https://openwa.example.com', apiKey: 'reverse-key', fetchImpl })
+    await expect(client.lookupContactLid('session/one', '967700000001'))
+      .resolves.toEqual({ number: '967700000001', lid: '123456789012345@lid' })
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+  })
+
+  it('preserves a null LID as a valid no-mapping result', async () => {
+    const fetchImpl = vi.fn(async () => response(200, { number: '967700000001', lid: null })) as unknown as typeof fetch
+    const client = new OpenWAClient({ baseUrl: 'https://openwa.example.com', apiKey: 'key', fetchImpl })
+    await expect(client.lookupContactLid('session-1', '967700000001'))
+      .resolves.toEqual({ number: '967700000001', lid: null })
+  })
+
+  it('rejects a mismatched phone or malformed native LID response', async () => {
+    const mismatch = new OpenWAClient({
+      baseUrl: 'https://openwa.example.com', apiKey: 'key',
+      fetchImpl: vi.fn(async () => response(200, { number: '967700000002', lid: '123456789012345@lid' })) as unknown as typeof fetch,
+    })
+    await expect(mismatch.lookupContactLid('session-1', '967700000001'))
+      .rejects.toMatchObject({ reason: 'invalid_response' })
+    const malformed = new OpenWAClient({
+      baseUrl: 'https://openwa.example.com', apiKey: 'key',
+      fetchImpl: vi.fn(async () => response(200, { number: '967700000001', lid: '123456789012345@c.us' })) as unknown as typeof fetch,
+    })
+    await expect(malformed.lookupContactLid('session-1', '967700000001'))
+      .rejects.toMatchObject({ reason: 'invalid_response' })
+  })
+
+  it.each([
+    [404, 'unsupported_route'],
+    [403, 'permission_denied'],
+    [503, 'engine_unavailable'],
+    [429, 'rate_limited'],
+  ] as const)('classifies reverse lookup HTTP %i without exposing provider details', async (status, reason) => {
+    const client = new OpenWAClient({
+      baseUrl: 'https://openwa.example.com', apiKey: 'key',
+      fetchImpl: vi.fn(async () => response(status, { code: 'SAFE_CODE', details: 'private-key-must-not-leak' })) as unknown as typeof fetch,
+    })
+    await expect(client.lookupContactLid('session-1', '967700000001'))
+      .rejects.toMatchObject({ reason })
+  })
+
+  it('classifies a read-only reverse lookup timeout separately from an ambiguous send', async () => {
+    const fetchImpl = vi.fn((_input: RequestInfo | URL, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')))
+      })) as unknown as typeof fetch
+    const client = new OpenWAClient({ baseUrl: 'https://openwa.example.com', apiKey: 'key', fetchImpl, timeoutMs: 5 })
+    await expect(client.lookupContactLid('session-1', '967700000001', 5))
+      .rejects.toMatchObject({ reason: 'timeout' })
+  })
+
 })
