@@ -3,16 +3,17 @@
 **Date:** 2026-12-01  
 **Repository:** `e-proo/wacrm`  
 **Branch:** `refactor/service-platform-v2`  
-**Audit HEAD:** `338fcc3f4cbc2d3dbcb617b2e9d524371bff1dfe`  
+**Implementation baseline:** `7278e6f070aa47dd2b3815a895b8909729c8532e`  
 **Supabase environment:** TEST project `pqirsnfupofhulmewakq` (Postgres 17.11.0.003)  
 **Linear:** SOF-94 — NEW-THREAD-01.01
 
 ## 1. Gate and current phase
 
-- SOF-93's final documentation commit is `338fcc3f4cbc2d3dbcb617b2e9d524371bff1dfe`.
-- GitHub Actions CI run **1848** for that exact SHA completed with `conclusion=success`.
-- SOF-93 was moved to Linear `Done`; SOF-94 was moved to `In Progress`.
-- This is implementation preparation and schema audit only. No TEST DDL or data writes have been performed for SOF-94, and Production was not accessed.
+- SOF-93's final documentation commit is `338fcc3f4cbc2d3dbcb617b2e9d524371bff1dfe`; CI run 1848 succeeded and SOF-93 is Done.
+- SOF-94 has moved from schema-only preparation to additive database implementation on TEST.
+- Four additive migrations have been applied to TEST and matching migration files are committed on `refactor/service-platform-v2`.
+- TEST schema/security smoke checks passed without SQL errors. Full DoD is **not yet closed**: two-session concurrency acceptance and a positive proof-write/open-thread acceptance require a current ready OpenWA membership, which is not currently present in TEST.
+- Production was not accessed or modified.
 
 ## 2. Verified existing schema — TEST
 
@@ -41,102 +42,153 @@ Read-only inspection of TEST's migration history and catalog confirmed:
 ### Existing RPC behavior
 
 - `wacrm_internal.inbox_open_explicit_thread` is SECURITY DEFINER and service-role-only. It validates actor, contact, membership and connection; creates/reuses conversation and thread; then checks policy context.
-- That existing RPC rejects when `inbox_policy_context.recipient` is NULL. This is appropriate for its existing explicit-send-ready opening path, but is too strict for the new conversation workflow: the approved product plan requires an unresolved historical LID to still permit opening a read-only thread while preventing send.
-- Do not change the existing RPC's behavior. Add a separate transactional recipient-open RPC that validates the selected current membership/readiness but does not require a send recipient to exist.
-- The new RPC must not insert messages, action intents, deferred events, or call a provider.
+- That existing RPC rejects when `inbox_policy_context.recipient` is NULL. This is appropriate for its existing explicit-send-ready opening path, but is too strict for the new conversation workflow: an unresolved historical LID must still permit opening a read-only thread while preventing send.
+- The existing RPC was not modified. A separate transactional recipient-open RPC was added.
+- The new RPC does not insert messages, action intents, deferred events, or call a provider.
 
-### Applied migrations
+### Applied migrations before SOF-94
 
-TEST migration history includes the existing Inbox foundation and later follow-ups through 235, including the 205 channel/thread foundation, 221 explicit action intents, and 234/235 OpenWA identity reuse. These applied migrations are immutable; the new work must be additive.
+TEST migration history included the Inbox foundation and follow-ups through 235, including the 205 channel/thread foundation, 221 explicit action intents, and 234/235 OpenWA identity reuse. These applied migrations remain immutable.
 
 ## 3. Implementation decisions
 
 ### 3.1 Atomic open RPC
 
-Add a private SECURITY DEFINER function, exposed only through a narrow public SECURITY INVOKER wrapper granted to `service_role`.
+A private SECURITY DEFINER implementation is exposed through a narrow public SECURITY INVOKER facade granted only to `service_role`.
 
-Proposed contract:
+Contract:
 
 - Inputs: trusted server-derived `p_account`, `p_actor`; exactly one of `p_contact` or `p_phone`; optional `p_name`; explicit `p_channel`, `p_connection`, `p_membership`.
-- Derive provider from the stored channel/connection rows; do not accept provider as authority from the browser.
-- Validate actor membership in `profiles` and role in owner/admin/agent.
-- Lock and validate the exact active membership and matching non-archived connection; require the selected channel/connection to appear in `inbox_read_ready_sessions`.
-- For a phone recipient, accept only a strict international E.164-like input (`+?[1-9][0-9]{6,14}`), store canonical `+digits`, and rely on the generated `phone_normalized` plus existing unique index for exact account-scoped reuse.
-- On contact conflict, re-read the winning row after the unique-index conflict. Never suffix-match, fuzzy-match, or cross accounts.
-- Create/reuse the CRM conversation and selected channel thread using existing unique constraints and `ON CONFLICT DO NOTHING` followed by a scoped re-read.
-- Revalidate the locked membership scope before returning.
-- Return only safe IDs and created/reused flags. Never return provider-native JIDs, session IDs, or credentials.
-- A recipient with no currently sendable destination may still open the thread; send readiness remains the policy resolver's responsibility.
+- Provider is derived from stored account-scoped channel/membership/connection rows; no provider parameter is accepted as authority.
+- Actor must be a member of the account with role owner/admin/agent.
+- Exact active membership and matching non-archived connection are locked and validated; readiness is rechecked through `inbox_policy_context`.
+- Phone accepts an unambiguous international representation `+?[1-9][0-9]{6,14}`, stores canonical `+digits`, and reuses the generated digits-only `phone_normalized` through the existing account-scoped unique index.
+- No fuzzy/suffix matching; a concurrent contact insert is re-resolved through the exact account/phone key.
+- CRM conversation and selected channel thread are created/reused through existing unique constraints and conflict re-resolution.
+- The existing membership/policy scope is revalidated before return.
+- Only the thread UUID is returned. Provider-native JIDs, session IDs, credentials and phone fingerprints are not returned.
+- A recipient with no currently sendable destination may still open a thread; send readiness remains the independent policy resolver's responsibility.
 
 ### 3.2 Private recipient identity proof table
 
-Add `wacrm_internal.inbox_recipient_identity_proofs`; do not repurpose `openwa_deferred_events`.
+Added `wacrm_internal.inbox_recipient_identity_proofs`; `openwa_deferred_events` was not repurposed.
 
-Required binding:
+The table binds:
 
 - `account_id, contact_id, channel_id, connection_id, membership_id`
 - provider fixed to `openwa`
-- native LID with strict `@lid` format
-- keyed phone HMAC fingerprint and key-version identifier (never plaintext phone or unsalted SHA-256)
+- native LID constrained to the `@lid` format
+- keyed HMAC-SHA256 fingerprint (32 bytes) and positive key-version identifier; no plaintext phone or unsalted hash
 - evidence source fixed to `openwa_reverse_lid`
-- verifier actor, verification timestamp, expiry (strictly positive and no more than 24 hours), revocation/supersession state and audit timestamps
+- verifier actor, verification timestamp, expiry (strictly positive and no more than 24 hours), revocation/supersession timestamps and audit timestamp
 
-Use composite FKs to `contacts(account_id,id)` and `whatsapp_channel_memberships(account_id,provider,channel_id,connection_id,id)`. Enforce one current proof per contact/scope and prevent one current native LID from being assigned to two contacts in the same scope. Expired/superseded proofs must not block a new proof; the proof service must transition stale current rows before inserting a replacement.
+Composite FKs bind the proof to `contacts(account_id,id)` and `whatsapp_channel_memberships(account_id,provider,channel_id,connection_id,id)`.
 
-Enable RLS and explicitly revoke browser-role access. Grant only the narrow server role required by the application. No browser RPC may read or mutate the proof table.
+Lifecycle and integrity:
 
-The HMAC must be computed by trusted server code using a dedicated versioned secret and a domain-separated input that binds the account/contact/channel/connection/membership and normalized phone. Do not reuse the WhatsApp credential-encryption key as an HMAC key.
+- Unique partial indexes allow only one current proof per contact/scope and prevent one current native LID from being assigned to two contacts in the same scope.
+- Expired/replaced proofs must be superseded before a replacement can become current; revoked and superseded are terminal, mutually exclusive transitions.
+- A trigger stamps `verified_at`, enforces expiry no more than 24 hours from insertion, validates the verifier's account role, and requires the exact OpenWA membership to be current and present in `inbox_read_ready_sessions`.
+- Evidence fields are immutable. Service role cannot delete proof rows; it can only insert and make the one-way revoke/supersede transition.
+- RLS is enabled with no browser policy. Browser roles have no table privileges and no access to either RPC. The private implementation and public invoker facade are both executable only by `service_role`.
+- HMAC generation, key custody and domain-separated input binding remain trusted server responsibilities; never reuse the WhatsApp credential-encryption key.
 
-## 4. Security and concurrency tests required
+## 4. TEST migration and repository evidence
 
-- Exact phone normalization: `96777777777` and `+96777777777` resolve to the same account contact.
-- Invalid, local/ambiguous, zero-prefixed, too-short and too-long numbers are rejected.
-- Same-account exact contact reuse; no name overwrite on reuse.
-- Concurrent same-phone open: one contact, one conversation, one thread for a channel.
+### Supabase TEST
+
+Applied successfully in project `pqirsnfupofhulmewakq`:
+
+| TEST migration version | Name |
+|---|---|
+| `20261201184230` | `sof_94_inbox_recipient_proof_atomic_open` |
+| `20261201184314` | `sof_94_inbox_recipient_proof_hardening` |
+| `20261201184452` | `sof_94_inbox_recipient_proof_current_membership_guard` |
+| `20261201184542` | `sof_94_inbox_recipient_proof_fk_indexes` |
+
+### Repository files
+
+Matching additive SQL files are committed:
+
+- `supabase/migrations/236_sof_94_inbox_recipient_proof_atomic_open.sql`
+- `supabase/migrations/237_sof_94_inbox_recipient_proof_hardening.sql`
+- `supabase/migrations/238_sof_94_inbox_recipient_proof_current_membership_guard.sql`
+- `supabase/migrations/239_sof_94_inbox_recipient_proof_fk_indexes.sql`
+- `supabase/ci/inbox-recipient-proof-atomic-open-smoke.sql`
+- `supabase/ci/inbox-recipient-proof-lifecycle-smoke.sql`
+
+Migration files follow the repository's existing numbered naming convention. The Supabase MCP migration history versions above are recorded independently by the remote migration service. No applied migration was edited.
+
+## 5. TEST verification performed
+
+### Schema and ACL smoke
+
+Executed against TEST without SQL errors:
+
+- Proof table, private implementation and public invoker facade exist.
+- RLS is enabled.
+- `anon` and `authenticated` have no SELECT/INSERT/UPDATE/DELETE privileges on the proof table.
+- `service_role` has SELECT/INSERT/UPDATE but no DELETE.
+- Private function is SECURITY DEFINER; public facade is SECURITY INVOKER.
+- Both functions are service-role-only.
+- Contact-scope and native-LID current-proof unique indexes exist.
+- Maximum-age and terminal-state constraints and current-membership trigger exist.
+- Phone normalization accepts both `96777777777` and `+96777777777` as the same digits identity and rejects zero-prefixed/short examples.
+- RPC definition writes only contacts/conversations/threads and has no message, action-intent, deferred-event or provider-send side effect.
+
+### Lifecycle negative smoke
+
+Executed against TEST without SQL errors:
+
+- Expiry beyond 24 hours is rejected.
+- An existing historical OpenWA membership is rejected for new proof insertion.
+- Proof row count is unchanged after both rejected attempts.
+
+The current TEST data has no active OpenWA membership for the tested connection; the OpenWA membership found is historical (`valid_until` is set). Therefore a positive proof insertion and positive recipient-open acceptance could not be safely exercised. No attempt was made to reactivate or alter that membership.
+
+### Supabase advisors
+
+- Security: `rls_enabled_no_policy` is INFO for the proof table by design: private server-only storage, no browser policies or grants. `auth_leaked_password_protection` remains a separate project-level WARN, not introduced by SOF-94.
+- Performance: the first advisor pass identified two new unindexed proof-table FKs. Migration 239 added both covering indexes; the subsequent advisor pass reported no remaining unindexed FK finding for this table.
+- The four proof indexes are currently reported as unused because no proof-consumption runtime has been deployed yet; this is expected before the subsequent server integration.
+- No project-wide unrelated advisor debt was modified.
+
+## 6. Security and concurrency acceptance still required
+
+- Exact phone normalization and same-account reuse through the actual RPC with an active ready membership.
+- Same-account contact reuse without overwriting its name.
+- Concurrent same-phone open: one contact, one conversation, one thread per channel.
 - Same contact opened on a second channel: same CRM conversation, distinct channel thread.
 - Concurrent opens for an existing contact are idempotent.
-- Wrong-account actor/contact/channel/connection/membership and forged provider are rejected.
+- Wrong-account actor/contact/channel/connection/membership and forged scope are rejected.
 - Inactive/changed membership, archived or non-ready connection are rejected with no orphan contact/conversation/thread.
-- Unresolved LID still permits opening a read-only thread; it does not authorize sending.
+- Unresolved LID permits a read-only thread but never authorizes send.
 - Proof composite scope rejects cross-account/contact/channel/connection/membership reuse.
-- Proof expiry, revocation, supersession and native-LID uniqueness are enforced.
-- `anon` and `authenticated` cannot SELECT/INSERT/UPDATE/DELETE the private proof table or execute its write functions.
-- Assert no message, action-intent or deferred-event row is created by opening a thread.
+- Proof expiry, revocation, supersession and native-LID uniqueness are exercised with valid current membership fixtures.
+- No message, action-intent or deferred-event row is created by opening a thread.
 
-## 5. Rollback and release
+The single-session lifecycle smoke covers expiry and stale-membership denial. A two-session concurrency race has not been run; do not mark the full DoD complete until this evidence is recorded.
 
-- Additive migration only; do not edit migrations 022, 036, 205, 221, or any applied migration.
-- Rollback is a new forward corrective migration if the additive objects have been deployed; do not rewrite migration history or delete CRM data.
-- TEST only. Feature flags remain disabled by default until later API/UI acceptance.
+## 7. Rollback and release
+
+- Additive migrations only; migrations 022, 036, 205, 221, and 234/235 were not edited.
+- Since these objects are applied, rollback must be a new forward corrective migration; do not rewrite migration history or delete CRM data.
+- TEST only. Feature flags remain disabled by default until API/UI acceptance.
 - No Production changes, provider sends, or live WhatsApp queries in SOF-94.
 
-## 6. Remaining implementation work
+## 8. Remaining implementation work
 
-1. Complete source review of existing contact creation/account scoping and migration smoke conventions.
-2. Generate the migration using the repository's Supabase CLI workflow, review the SQL, and add the migration file.
-3. Apply the additive migration to TEST only.
-4. Add and run SQL smoke for concurrency, scope denials, rollback/no-orphan behavior, proof scope and expiry.
-5. Run Supabase security advisors and inspect function/table ACLs.
-6. Run GitHub CI and migration workflow on the exact final HEAD.
-7. Record TEST evidence and close SOF-94 only after every DoD item is verified.
+1. Database schema, private proof ledger, atomic open RPC, RLS/ACL and advisor-driven FK indexes: implemented on TEST.
+2. Static schema/ACL smoke and lifecycle negative smoke: executed on TEST.
+3. Run the two-session contact/conversation/thread idempotency race and complete scope/rollback acceptance with a current ready OpenWA membership fixture.
+4. Integrate trusted HMAC generation and proof consumption in the server-side resolver/dispatch path through the dependent work items; browser must never receive the fingerprint or key.
+5. Run the final GitHub CI and Migrations workflows on the final implementation HEAD; record exact successful runs.
+6. Close SOF-94 only after the remaining acceptance evidence is complete.
 
-## 7. References
+## 9. References
 
-- Plan: `27_NEW_THREAD_01_NEW_CONVERSATION_AND_RECIPIENT_IDENTITY.md`
+- Parent product plan: `27_NEW_THREAD_01_NEW_CONVERSATION_AND_RECIPIENT_IDENTITY.md`
 - Existing schema: `supabase/migrations/022_contact_phone_dedup.sql`, `036_conversation_contact_dedup.sql`, `205_inbox_channel_foundation.sql`, `221_inbox_explicit_action_intents.sql`
 - Later identity-policy follow-ups: `234_openwa_reuse_known_conversation_identity.sql`, `235_openwa_reuse_identity_across_same_channel_epochs.sql`
 - Supabase TEST RLS guidance: https://supabase.com/docs/guides/database/postgres/row-level-security
 - Supabase function guidance: https://supabase.com/docs/guides/database/functions
-
-
-## 8. Existing application contact path — compatibility findings
-
-Further source review confirmed:
-
-- Existing `POST /api/v1/contacts` calls `findOrCreateContact`, which uses `findExistingContact`; that helper allows a last-eight-digit trunk-prefix fuzzy match. It is not suitable for this workflow's exact-match rule and must not be reused for the atomic Inbox RPC.
-- The existing contact API strips formatting and stores digits-only phone values; the new RPC should preserve that canonical storage convention while strictly validating the international input before stripping formatting.
-- The existing contact API defaults a missing display name to the phone number. The New Conversation workflow explicitly allows an optional name, so the new RPC should leave `name` NULL when omitted and must never overwrite an existing contact name on reuse.
-- `contacts.user_id` is required. For this authenticated Inbox action, attribute a newly created contact to the verified actor (`p_actor`), not to a client-supplied user or an unrelated API-key audit owner.
-- Current `POST /api/inbox/threads` is contact-only, accepts four keys and calls `inbox_open_explicit_thread`. Preserve this behavior for existing callers; the contact-or-phone request contract belongs to the later SOF-96 API task.
-
-These are compatibility constraints for SOF-94's database contract and SOF-96's route extension.
