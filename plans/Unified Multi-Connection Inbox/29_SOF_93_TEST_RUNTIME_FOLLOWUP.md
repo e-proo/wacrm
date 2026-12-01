@@ -109,3 +109,13 @@ No database writes, migrations, session restarts, key changes, container changes
 - The single LID lookup has not been executed. The prior authorization is bounded to one TEST lookup, but no explicit target recipient number was recorded in the available task context. Do not substitute the connection's own phone identity for the recipient under test.
 - Current execution surface still has no Hostinger shell/SSH and no interactive browser actions; do not claim to have inspected key scope, image digest, or called the provider.
 - SOF-93 remains **In Progress**. No LID request, message, DB write, key change, container restart, session mutation, or Production operation was performed.
+
+
+## 8. Test recipient and owner confirmation — 2026-12-01
+
+- The owner supplied one explicit TEST reverse-LID recipient for the bounded lookup. The full phone number is intentionally omitted from repository and Linear records to minimize personal-data exposure.
+- The owner reconfirmed the TEST session is connected and the API key is active with `ADMIN` role; the Gateway application reports `v0.32.1`.
+- `ADMIN` satisfies the v0.32.1 role gate. The exact key scope still matters: the selected session must be allowed if `allowedSessions` is configured, and the key must not carry an `allowedChats` restriction because this endpoint is not chat-scoped.
+- The single lookup remains **not executed** from this assistant session: available connected tools have no authenticated HTTP request capability to the private Gateway, no interactive browser controls, and no Hostinger shell/SSH. No attempt was made through an unrelated route or by decrypting the stored key.
+- Docker image digest remains unverified; `v0.32.1` is the reported application version, not immutable image provenance.
+- SOF-93 remains **In Progress** until the one-request HTTP result and immutable image digest are recorded. No message, DB write, session/key change, container restart, or Production operation occurred.
