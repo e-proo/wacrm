@@ -62,3 +62,7 @@ Migration 205_inbox_channel_foundation.sql and rollback smoke establish server-o
 
 ### INBOX-1 technical closure — 2026-11-22
 SOF-76 + SOF-89 + SOF-83: implementation complete, CI verified, TEST verified (runtime `1a7b6ae3bb303b0484c6a87e0d3251f885e86d5c`, full CI 44957235269, clean migrations 44957235211, TEST migrations through 217). See [INBOX-1 closure evidence](02_INBOX-1.md), [bounded read API contract](17_INBOX1_READ_API_CONTRACT.md) and [conservation probe](16_INBOX1_TEST_READ_CONSERVATION.sql). All 725 source rows and 82 legacy unread conserved; 725 explicit unknown rows, no real verified channels inferred. INBOX-2 is next, not activated; live acceptance and Production gates remain separate.
+
+
+## Independent follow-on — NEW-THREAD-01 (2026-12-01)
+[NEW-THREAD-01 — New Conversation: International Phone Creation & OpenWA Recipient Identity](27_NEW_THREAD_01_NEW_CONVERSATION_AND_RECIPIENT_IDENTITY.md) is an owner-approved independent follow-on work package tracked in Linear under P-SOF-3. It supports new international phone creation and reusable current-session OpenWA LID proof. It does not extend or close FIX-07/SOF-91 and does not change the INBOX phase history. The first gate audits the deployed Gateway and reuses the existing NOTE-018 reverse phone-to-LID endpoint; no parallel Gateway endpoint is assumed. Implementation is not started by this planning approval. TEST-only implementation/acceptance and Production authorization remain separate gates.
