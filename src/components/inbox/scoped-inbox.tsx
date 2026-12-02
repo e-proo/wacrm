@@ -265,6 +265,7 @@ function Workspace({ctx}:{ctx:InboxContext}){
  const canSend=useCan('send-messages')
  const [filters,setFilters]=useState<InboxFilters>({...defaultFilters}),[revision,setRevision]=useState(0)
  const [newThreadOpen,setNewThreadOpen]=useState(false)
+ const [newThreadResolution,setNewThreadResolution]=useState<'created'|'reused'|null>(null)
  const latestSelected=useRef<string|null>(null)
  const restoringFocus=useRef(false)
  const online=useBrowserOnline()
@@ -276,15 +277,17 @@ function Workspace({ctx}:{ctx:InboxContext}){
   try{const prefs=readPreference(localStorage.getItem(preferenceKey(ctx)));if(prefs)go(selectionHref(prefs.scope,prefs.channel))}catch{/* Storage is optional. */}
  },[query,ctx])
  const changeScope=(scope:InboxScope,channel:string|null)=>{
+  setNewThreadResolution(null)
   go(selectionHref(scope,channel))
   try{localStorage.setItem(preferenceKey(ctx),JSON.stringify({scope,channel}))}catch{/* Storage is optional. */}
  }
  const close=()=>{
+  setNewThreadResolution(null)
   restoringFocus.current=true
   go(selectionHref(loc.scope,loc.channel))
  }
- const choose=(row:ScopedRow)=>{latestSelected.current=row.id;go(selectionHref(row.scope,loc.legacy||loc.scope!==row.scope?row.channel_id:loc.channel,row))}
- const changeFilters=(next:InboxFilters)=>{setFilters(next);close()}
+ const choose=(row:ScopedRow)=>{setNewThreadResolution(null);latestSelected.current=row.id;go(selectionHref(row.scope,loc.legacy||loc.scope!==row.scope?row.channel_id:loc.channel,row))}
+ const changeFilters=(next:InboxFilters)=>{setNewThreadResolution(null);setFilters(next);close()}
  const refresh=()=>setRevision(x=>x+1)
  const realtime=useScopedInboxRealtime(ctx,refresh)
  const connectivityNotice=scopedConnectivityNotice(online,realtime)
@@ -317,11 +320,12 @@ function Workspace({ctx}:{ctx:InboxContext}){
     {search!==filters.search||company!==filters.company?<Wait/>:<ScopeList key={listKey} revision={revision} ctx={ctx} loc={loc} filters={effective} onSelect={choose} onRetry={refresh}/>}
    </aside>
    <main id="scoped-inbox-main" className={cn('min-h-0 min-w-0 flex-1 overflow-hidden',hasSelection?'block':'hidden lg:block')}>
+    {newThreadResolution&&hasSelection&&<div role="status" aria-live="polite" className="border-b border-border bg-muted/50 px-4 py-2 text-xs text-muted-foreground">{t(newThreadResolution==='created'?'actionNewContactCreated':'actionExistingContactReused')}</div>}
     {hasSelection?(loc.legacy?<LegacyChoices key={query+':'+revision} ctx={ctx} loc={loc} onSelect={choose} onBack={close} onRetry={refresh}/>:<SelectedDetail key={query} revision={revision} ctx={ctx} loc={loc} onBack={close} onRetry={refresh}/>):
      <div className="flex h-full flex-col items-center justify-center gap-3 bg-background bg-[url('/inbox-doodle.svg')] bg-repeat p-6 text-center"><div className="rounded-full bg-muted p-5 text-muted-foreground"><CircleHelp className="size-8"/></div><h2 className="font-medium">{t('selectThread')}</h2><p className="max-w-sm text-sm text-muted-foreground">{t('selectHelp')}</p></div>}
    </main>
   </div>}
-  <ScopedNewThreadDialog open={newThreadOpen} onOpenChange={setNewThreadOpen} ctx={ctx} onCreated={href=>{go(href);refresh()}}/>
+  <ScopedNewThreadDialog open={newThreadOpen} onOpenChange={setNewThreadOpen} ctx={ctx} onCreated={(href,resolution)=>{setNewThreadResolution(resolution);go(href);refresh()}}/>
  </div>
 }
 export function ScopedInbox(){

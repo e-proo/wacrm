@@ -16,6 +16,44 @@ interface InternationalPhoneInputProps {
   onChange: (e164: string) => void
   defaultCountry?: CountryCode
   disabled?: boolean
+  allowInternationalInput?: boolean
+  ariaLabel?: string
+}
+
+export type InternationalPhoneInputValue = {
+  country: CountryCode
+  nationalNumber: string
+  e164: string
+  valid: boolean
+}
+
+/** Parse explicit international input; unprefixed international digits are accepted
+ * only when their calling code matches the country visibly selected by the user. */
+export function parseInternationalPhoneInput(raw: string, targetCountry: CountryCode): InternationalPhoneInputValue {
+  const value = raw.trim()
+  const digits = value.replace(/\\D/g, '')
+  if (!digits) return { country: targetCountry, nationalNumber: '', e164: '', valid: false }
+
+  let parsed = value.startsWith('+') ? parsePhoneNumberFromString(value) : undefined
+  if (value.startsWith('+') && !parsed) {
+    return { country: targetCountry, nationalNumber: digits, e164: '', valid: false }
+  }
+  if (!value.startsWith('+')) {
+    const callingCode = getCountryCallingCode(targetCountry)
+    if (digits.startsWith(callingCode)) {
+      const international = parsePhoneNumberFromString('+' + digits)
+      if (international?.isValid() && international.countryCallingCode === callingCode) parsed = international
+    }
+  }
+  if (parsed) {
+    const country = parsed.country ?? targetCountry
+    const valid = parsed.isValid()
+    return { country, nationalNumber: new AsYouType(country).input(parsed.nationalNumber), e164: valid ? parsed.number : '', valid }
+  }
+  const nationalNumber = new AsYouType(targetCountry).input(digits)
+  const national = parsePhoneNumberFromString(nationalNumber, targetCountry)
+  const valid = Boolean(national?.isValid())
+  return { country: targetCountry, nationalNumber, e164: valid && national ? national.number : '', valid }
 }
 
 interface CountryOption {
@@ -37,6 +75,8 @@ export function InternationalPhoneInput({
   onChange,
   defaultCountry = 'YE',
   disabled = false,
+  allowInternationalInput = false,
+  ariaLabel,
 }: InternationalPhoneInputProps) {
   const locale = useLocale()
   const arabic = locale.toLowerCase().startsWith('ar')
@@ -168,7 +208,8 @@ export function InternationalPhoneInput({
           disabled={disabled}
           value={nationalNumber}
           onChange={(event) => emit(event.target.value)}
-          placeholder={arabic ? 'اكتب الرقم فقط دون رمز الدولة' : 'Number without country code'}
+          aria-label={ariaLabel}
+          placeholder={arabic ? 'اكتب الرقم أو الصقه مع رمز الدولة' : 'Enter the number or paste it with country code'}
           className="h-10 min-w-0 flex-1 bg-transparent px-3 text-sm outline-none disabled:cursor-not-allowed disabled:opacity-50"
           dir="ltr"
         />

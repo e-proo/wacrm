@@ -35,6 +35,31 @@ type Props={
  row:ScopedRow;ctx:InboxContext;revision:number;selectedConnection:string|null;onSelectConnection:(v:string|null)=>void
  reply:HistoryMessage|null;onClearReply:()=>void;onScopeChange:(value:ActiveActionScope|null)=>void;onRefresh:()=>void
 }
+type IdentityMessageKey =
+  | 'identityVerifyVerified' | 'identityVerifyAlreadyResolved' | 'identityVerifyNoMapping'
+  | 'identityVerifyMismatch' | 'identityVerifyTimeout' | 'identityVerifyForbidden'
+  | 'identityVerifyUnsupported' | 'identityVerifyRateLimited' | 'identityVerifyInvalidResponse'
+  | 'identityVerifySessionChanged' | 'identityVerifyContactUnavailable'
+  | 'identityVerifyConflict' | 'identityVerifyUnavailable'
+
+function identityMessageKey(code:string):IdentityMessageKey{
+ switch(code){
+  case 'identity_verified':return 'identityVerifyVerified'
+  case 'identity_already_resolved':return 'identityVerifyAlreadyResolved'
+  case 'identity_no_mapping':return 'identityVerifyNoMapping'
+  case 'identity_mismatch':return 'identityVerifyMismatch'
+  case 'identity_lookup_timeout':return 'identityVerifyTimeout'
+  case 'identity_lookup_forbidden':case 'forbidden':case 'unauthorized':case 'context_changed':case 'forbidden_origin':return 'identityVerifyForbidden'
+  case 'identity_lookup_unsupported':return 'identityVerifyUnsupported'
+  case 'identity_lookup_rate_limited':return 'identityVerifyRateLimited'
+  case 'identity_lookup_invalid_response':return 'identityVerifyInvalidResponse'
+  case 'membership_changed':case 'connection_credentials_changed':return 'identityVerifySessionChanged'
+  case 'identity_history_unavailable':case 'contact_unavailable':case 'contact_phone_unavailable':return 'identityVerifyContactUnavailable'
+  case 'identity_conflict':return 'identityVerifyConflict'
+  default:return 'identityVerifyUnavailable'
+ }
+}
+
 function outcomeStorage(ctx:InboxContext,threadId:string){
  return 'wacrm:inbox-action:v1:'+ctx.accountId+':'+ctx.userId+':'+threadId
 }
@@ -78,7 +103,10 @@ export function ScopedActionPane({row,ctx,revision,selectedConnection,onSelectCo
  const [emojiOpen,setEmojiOpen]=useState(false)
  const composerT=useTranslations('Inbox.composer')
  const [attempt,setAttempt]=useState<Attempt|null>(()=>cachedAttempt(key))
+ const [identityBusy,setIdentityBusy]=useState(false)
+ const [identityResult,setIdentityResult]=useState<IdentityMessageKey|null>(null)
  useEffect(()=>{saveScopedDraft(draftKey,{mode,text,caption})},[draftKey,mode,text,caption])
+ useEffect(()=>{setIdentityResult(null)},[row.id,selectedConnection])
  useEffect(()=>{
   if(!containsUnsentDraft({mode,text,caption})&&!attachment)return
   const protect=(event:BeforeUnloadEvent)=>{event.preventDefault();event.returnValue=''}
@@ -129,7 +157,7 @@ export function ScopedActionPane({row,ctx,revision,selectedConnection,onSelectCo
  const enabled=Boolean(online&&c?.dispatch_enabled&&scope&&selected?.ready&&!selected.archived)
  const kindAllowed=mode==='text'?Boolean(c?.may_send_text&&!expired):mode==='media'?Boolean(c?.may_send_media&&!expired&&c.media_kinds.includes(mediaKind)):mode==='template'?Boolean(c?.may_send_template):Boolean(c?.may_send_interactive&&!expired)
  const replyAllowed=!reply||Boolean(c?.may_reply&&sameReplyLane(reply,row.conversation_id,row.channel_id,row.provider))
- const canSubmit=Boolean(canDraft&&enabled&&kindAllowed&&replyAllowed&&!busy&&!uploading&&!recording&&!attempt&&(mode==='text'?text.trim().length>0:mode==='media'?attachment&&attachment.kind===mediaKind:mode==='template'?template:validateInteractivePayload(interactive).ok))
+ const canSubmit=Boolean(canDraft&&enabled&&kindAllowed&&replyAllowed&&!busy&&!identityBusy&&!uploading&&!recording&&!attempt&&(mode==='text'?text.trim().length>0:mode==='media'?attachment&&attachment.kind===mediaKind:mode==='template'?template:validateInteractivePayload(interactive).ok))
  const persist=(value:Attempt|null)=>{
   setAttempt(value)
   try{if(value)sessionStorage.setItem(key,JSON.stringify(value));else sessionStorage.removeItem(key)}catch{/* Optional storage; no content persisted */}
@@ -149,6 +177,28 @@ export function ScopedActionPane({row,ctx,revision,selectedConnection,onSelectCo
   if(mode==='template'&&template)return {messageType:'template',templateName:template.name,templateLanguage:template.language,templateMessageParams:{body:template.body,headerText:template.headerText,buttonParams:template.buttonParams},replyToMessageId:quote}
   if(mode==='interactive')return {messageType:'interactive',interactivePayload:interactive,replyToMessageId:quote}
   return {messageType:'text',contentText:text.trim(),replyToMessageId:quote}
+ }
+ async function verifyRecipient(){
+  if(row.provider!=='openwa'||!selectedConnection||!selected?.ready||selected.archived||identityBusy||busy||attempt||!online)return
+  setIdentityBusy(true);setIdentityResult(null)
+  try{
+   const response=await fetch('/api/inbox/threads/'+encodeURIComponent(row.id)+'/verify-recipient',{
+    method:'POST',credentials:'same-origin',cache:'no-store',
+    headers:{'content-type':'application/json','x-wacrm-inbox-account':ctx.accountId,'x-wacrm-inbox-actor':ctx.userId},
+    body:JSON.stringify({connectionId:selectedConnection}),
+   })
+   const payload=await response.json().catch(()=>null) as {verified?:unknown;code?:unknown;error?:unknown}|null
+   if(response.ok&&payload?.verified===true){
+    setIdentityResult(identityMessageKey(typeof payload.code==='string'?payload.code:'identity_verified'))
+    policyQueue.current?.wake(true);onRefresh()
+   }else if(response.ok&&payload?.code==='identity_no_mapping'){
+    setIdentityResult('identityVerifyNoMapping')
+   }else{
+    const code=typeof payload?.error==='string'?payload.error:response.status===429?'identity_lookup_rate_limited':response.status===504?'identity_lookup_timeout':response.status===403?'identity_lookup_forbidden':'identity_lookup_unavailable'
+    setIdentityResult(identityMessageKey(code))
+   }
+  }catch{setIdentityResult('identityVerifyUnavailable')}
+  finally{setIdentityBusy(false)}
  }
  async function send(){
   if(!canSubmit||!scope||!freshPolicy(policy,policyKey,performance.now(),online)||sendLock.current||uploadLock.current)return
@@ -203,7 +253,7 @@ export function ScopedActionPane({row,ctx,revision,selectedConnection,onSelectCo
  if(row.scope!=='active'||!row.channel_id)return null
  const isMeta=row.provider==='meta_cloud'
  const canAttach=Boolean(canDraft&&enabled&&c?.may_send_media&&!expired)
- const draftLocked=Boolean(attempt)||busy||uploading||recording
+ const draftLocked=Boolean(attempt)||busy||identityBusy||uploading||recording
  const iconClass='inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md p-0 text-muted-foreground hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50'
  const mediaOptions=[{kind:'image',Icon:ImageIcon,accept:'image/png,image/jpeg,image/webp'},{kind:'video',Icon:Video,accept:'video/mp4,video/3gpp,video/3gp,.mp4,.3gp,.3gpp'},{kind:'document',Icon:FileText,accept:'.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt'},{kind:'audio',Icon:FileText,accept:'audio/ogg,audio/mpeg'}] as const
  return <section className="shrink-0 max-h-[min(55dvh,30rem)] space-y-2 overflow-y-auto overscroll-contain border-t border-border bg-card p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]" aria-label={t('actionTitle')}>
@@ -212,7 +262,7 @@ export function ScopedActionPane({row,ctx,revision,selectedConnection,onSelectCo
    <label className="flex min-w-0 items-center gap-2 text-xs">
     <span className="shrink-0 text-muted-foreground">{t('actionChooseSender')}</span>
     <select className="min-h-11 min-w-0 max-w-52 rounded-lg border border-border bg-background px-2 text-base focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:text-sm" aria-label={t('actionChooseSender')}
-     value={selectedConnection??''} disabled={Boolean(attempt)||busy||uploading||recording}
+     value={selectedConnection??''} disabled={Boolean(attempt)||busy||identityBusy||uploading||recording}
      onChange={e=>onSelectConnection(e.target.value||null)}>
      <option value="">{t('actionChooseSender')}</option>
      {connections.map(conn=><option key={conn.id} value={conn.id} disabled={!conn.ready||conn.archived}>
@@ -232,6 +282,11 @@ export function ScopedActionPane({row,ctx,revision,selectedConnection,onSelectCo
    {!c.dispatch_enabled&&<span>{t('actionDisabled')}</span>}
    {c.dispatch_enabled&&c.ready&&!c.blocked_reason&&<span className="inline-flex items-center gap-1"><ShieldCheck className="size-3"/>{t('actionVerified')}</span>}
   </div>}
+  {row.provider==='openwa'&&c?.blocked_reason==='recipient_unverified'&&selectedConnection&&selected?.ready&&!selected.archived&&identityResult!=='identityVerifyVerified'&&identityResult!=='identityVerifyAlreadyResolved'&&<div className="space-y-2 rounded-lg border border-border bg-muted/30 p-3 text-xs">
+   <p className="text-muted-foreground">{t('identityVerifyNotice')}</p>
+   <Button type="button" variant="outline" className="min-h-11" disabled={identityBusy||busy||Boolean(attempt)||!online} onClick={()=>void verifyRecipient()}>{identityBusy?t('identityVerifyLoading'):t('identityVerifyButton')}</Button>
+  </div>}
+  {identityResult&&<p role="status" aria-live="polite" className="text-xs text-muted-foreground">{t(identityResult)}</p>}
   {reply&&<ReplyQuote authorLabel={t('reply')+' · '+(reply.sender_type==='customer'?(row.contact.name||row.contact.phone):t('outgoing'))} preview={quotePreview(reply,t('replyNotLoaded'))} onDismiss={onClearReply}/>}
   {/* Original composer layout: compact attachment menu, more menu, one text row.
       Each choice stages a file only; scoped send admission remains authoritative. */}
