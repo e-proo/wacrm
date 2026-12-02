@@ -464,7 +464,7 @@
       "identityVerifyNotice": "This conversation has an unresolved OpenWA recipient identity. One explicit, read-only lookup will check the stored contact phone against this selected session. No message is sent.",
       "identityVerifyButton": "Verify recipient identity",
       "identityVerifyLoading": "Checking this recipient on the selected session…",
-      "identityVerifyVerified": "The current-session identity proof was saved. Sending stays blocked until policy confirms the exact same destination.",
+      "identityVerifyVerified": "Identity proof saved for this exact session. The send policy rechecks it on every send; any session or phone change blocks dispatch.",
       "identityVerifyAlreadyResolved": "This recipient already has a verified phone identity on this session.",
       "identityVerifyNoMapping": "This session returned no phone-to-LID mapping. Sending remains blocked.",
       "identityVerifyMismatch": "The current session returned an identity that conflicts with conversation history. Sending remains blocked.",

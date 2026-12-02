@@ -53,7 +53,7 @@ function identityMessageKey(code:string):IdentityMessageKey{
   case 'identity_lookup_unsupported':return 'identityVerifyUnsupported'
   case 'identity_lookup_rate_limited':return 'identityVerifyRateLimited'
   case 'identity_lookup_invalid_response':return 'identityVerifyInvalidResponse'
-  case 'membership_changed':case 'connection_credentials_changed':return 'identityVerifySessionChanged'
+  case 'membership_changed':case 'connection_credentials_changed':case 'connection_not_ready':case 'channel_not_active':return 'identityVerifySessionChanged'
   case 'identity_history_unavailable':case 'contact_unavailable':case 'contact_phone_unavailable':return 'identityVerifyContactUnavailable'
   case 'identity_conflict':return 'identityVerifyConflict'
   default:return 'identityVerifyUnavailable'
@@ -184,7 +184,7 @@ export function ScopedActionPane({row,ctx,revision,selectedConnection,onSelectCo
   try{
    const response=await fetch('/api/inbox/threads/'+encodeURIComponent(row.id)+'/verify-recipient',{
     method:'POST',credentials:'same-origin',cache:'no-store',
-    headers:{'content-type':'application/json','x-wacrm-inbox-account':ctx.accountId,'x-wacrm-inbox-actor':ctx.userId},
+    headers:headers(ctx),
     body:JSON.stringify({connectionId:selectedConnection}),
    })
    const payload=await response.json().catch(()=>null) as {verified?:unknown;code?:unknown;error?:unknown}|null

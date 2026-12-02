@@ -31,8 +31,8 @@ export async function loadPolicyContext(db:SupabaseClient,s:PolicySelection):Pro
 // Read-only preview. No Pilot audit event, cap reservation, network dispatch,
 // credential serialization or mutation. The existing transport checks again.
 async function inspectOpenWAPolicy(db:SupabaseClient,s:PolicySelection,c:PolicyContext,afterReservation=false):Promise<PolicyReason|null>{
- const conn=c.connection_id
- if(!conn||!c.recipient)return 'recipient_unverified'
+ const conn=c.connection_id,recipient=c.recipient
+ if(!conn||!recipient)return 'recipient_unverified'
  try{
   await resolveOpenWAClient(db,s.accountId,conn)
   await assertOpenWAOperationalSendAllowed(db,s.accountId,conn)

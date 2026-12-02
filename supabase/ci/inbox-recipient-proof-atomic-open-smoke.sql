@@ -1,5 +1,5 @@
 -- SOF-94 TEST smoke: catalog, atomic RPC contract, RLS and ACL assertions.
--- Run against TEST after migrations 236-239. This file performs no data writes.
+-- Run against TEST after migrations 236-242. This file performs no data writes.
 DO $smoke$
 DECLARE
   v_table oid := to_regclass('wacrm_internal.inbox_recipient_identity_proofs');
@@ -32,6 +32,9 @@ BEGIN
      OR '09677777777' ~ '^\+?[1-9][0-9]{6,14}$' OR '12345' ~ '^\+?[1-9][0-9]{6,14}$' THEN RAISE EXCEPTION 'SOF94_SMOKE_PHONE_NORMALIZATION'; END IF;
   SELECT pg_get_functiondef(v_private) INTO v_def;
   IF position('inbox_policy_context' in v_def)=0 OR position('INSERT INTO public.conversations' in v_def)=0 OR position('INSERT INTO public.inbox_threads' in v_def)=0
+     OR position('ON CONFLICT (account_id, phone_normalized)' in v_def)=0
+     OR position('ON CONFLICT (account_id, contact_id)' in v_def)=0
+     OR position('ON CONFLICT (account_id, conversation_id, channel_id)' in v_def)=0
      OR position('INSERT INTO public.messages' in v_def)>0 OR position('inbox_action_intents' in v_def)>0 OR position('openwa_deferred_events' in v_def)>0 THEN RAISE EXCEPTION 'SOF94_SMOKE_RPC_SIDE_EFFECT_BOUNDARY'; END IF;
   RAISE NOTICE 'SOF94_SMOKE_OK';
 END

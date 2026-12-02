@@ -20,19 +20,23 @@ function fixture(options: {
   unscoped?: boolean
   errorTable?: string
   snapshotsMatch?: boolean
+  instanceSnapshotMatch?: boolean
+  contactPhone?: string
+  channelIdentity?: string
+  rpcError?: boolean
 } = {}) {
   const rows: Record<string, unknown> = {
     conversations: { id: 'conv-1', contact_id: 'contact-1' },
-    contacts: { id: 'contact-1', phone_normalized: '967700000001' },
+    contacts: { id: 'contact-1', phone_normalized: options.contactPhone ?? '967700000001' },
     whatsapp_channel_memberships: {
       id: 'membership-1', channel_id: 'channel-1', session_snapshot: 'session-1',
       instance_snapshot: 'instance-1', valid_until: null,
     },
     whatsapp_connections: {
       id: 'conn-1', status: 'ready', session_id: options.snapshotsMatch === false ? 'new-session' : 'session-1',
-      instance_id: 'instance-1', phone_identity: '+967700000001', archived_at: null,
+      instance_id: options.instanceSnapshotMatch === false ? 'new-instance' : 'instance-1', phone_identity: '+967700000001', archived_at: null,
     },
-    whatsapp_channels: { id: 'channel-1', identity_key: 'e164:967700000001' },
+    whatsapp_channels: { id: 'channel-1', identity_key: options.channelIdentity ?? 'e164:967700000001' },
     messages: options.inbound === undefined ? { id: 'message-1', provider_chat_id: LID } : options.inbound,
     inbox_message_memberships: options.provenance ? { message_id: options.inbound?.id ?? 'message-1' } : null,
   }
@@ -60,7 +64,7 @@ function fixture(options: {
     }
     return q
   })
-  const rpc = vi.fn(async () => ({ data: options.proof === undefined ? LID : options.proof, error: null }))
+  const rpc = vi.fn(async () => ({ data: options.proof === undefined ? LID : options.proof, error: options.rpcError ? { message: 'INBOX_RECIPIENT_PROOF_CONFLICT' } : null }))
   return { db: { from, rpc } as unknown as SupabaseClient, from, rpc, filtersByTable }
 }
 
@@ -108,6 +112,47 @@ describe('account-, connection- and membership-scoped OpenWA recipient', () => {
   it('allows cold phone fallback only when no OpenWA or unscoped inbound history exists', async () => {
     const f = fixture({ inbound: null, proof: null })
     await expect(resolveOpenWAConversationRecipient(f.db, scoped)).resolves.toBe(base.fallbackPhone)
+  })
+
+  it('binds the proof to the current CRM phone fingerprint', async () => {
+    const f = fixture({ proof: LID })
+    await expect(resolveOpenWAConversationRecipient(f.db, scoped)).resolves.toBe(LID)
+    const args = f.rpc.mock.calls[0]?.[1] as Record<string, unknown>
+    expect(args.p_phone_fingerprint).toMatch(/^\\x[0-9a-f]{64}$/)
+    expect(args.p_fingerprint_key_version).toBe(1)
+  })
+
+  it('invalidates proof after the CRM phone changes', async () => {
+    const f = fixture({ contactPhone: '967700000002', proof: LID })
+    await expect(resolveOpenWAConversationRecipient(f.db, scoped)).rejects.toMatchObject({ code: 'connection_restricted' })
+    expect(f.rpc).not.toHaveBeenCalled()
+  })
+
+  it('invalidates proof after the channel own-number identity changes', async () => {
+    const f = fixture({ channelIdentity: 'e164:967700000002', proof: LID })
+    await expect(resolveOpenWAConversationRecipient(f.db, scoped)).rejects.toMatchObject({ code: 'connection_restricted' })
+    expect(f.rpc).not.toHaveBeenCalled()
+  })
+
+  it('invalidates proof after the OpenWA instance epoch changes', async () => {
+    const f = fixture({ instanceSnapshotMatch: false, proof: LID })
+    await expect(resolveOpenWAConversationRecipient(f.db, scoped)).rejects.toMatchObject({ code: 'connection_restricted' })
+    expect(f.rpc).not.toHaveBeenCalled()
+  })
+
+  it.each(['expired', 'revoked', 'superseded'])('fails closed when the proof is %s', async () => {
+    const f = fixture({ proof: null })
+    await expect(resolveOpenWAConversationRecipient(f.db, scoped)).rejects.toMatchObject({ code: 'connection_restricted' })
+  })
+
+  it('fails closed on a duplicate native LID binding conflict', async () => {
+    const f = fixture({ rpcError: true })
+    await expect(resolveOpenWAConversationRecipient(f.db, scoped)).rejects.toMatchObject({ code: 'retryable_provider_failure' })
+  })
+
+  it('blocks cold phone fallback when legacy unscoped inbound history exists', async () => {
+    const f = fixture({ inbound: null, proof: null, unscoped: true })
+    await expect(resolveOpenWAConversationRecipient(f.db, scoped)).rejects.toMatchObject({ code: 'connection_restricted' })
   })
 
   it('blocks stale session snapshots even when the connection is otherwise ready', async () => {

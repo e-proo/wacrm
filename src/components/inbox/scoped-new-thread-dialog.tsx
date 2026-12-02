@@ -26,6 +26,7 @@ export function ScopedNewThreadDialog({ctx,open,onOpenChange,onCreated}:Props){
  const [search,setSearch]=useState('')
  const [busy,setBusy]=useState(false)
  const [errorKey,setErrorKey]=useState<ReturnType<typeof newThreadErrorMessageKey>|null>(null)
+ useEffect(()=>{if(!open){setMode('contact');setPhone('');setName('');setContactId('');setSearch('');setErrorKey(null)}},[open])
  useEffect(()=>{
   if(!open)return
   const ctl=new AbortController()
@@ -94,8 +95,8 @@ export function ScopedNewThreadDialog({ctx,open,onOpenChange,onCreated}:Props){
      </select>
     </label>
     <div className="grid grid-cols-2 gap-1 rounded-lg bg-muted p-1" role="group" aria-label={t('actionRecipientMode')}>
-     <button type="button" aria-pressed={mode==='contact'} disabled={busy} onClick={()=>{setMode('contact');setErrorKey(null)}} className={`min-h-11 rounded-md px-2 py-2 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${mode==='contact'?'bg-background text-foreground shadow-sm':'text-muted-foreground hover:text-foreground'}`}>{t('actionExistingContact')}</button>
-     <button type="button" aria-pressed={mode==='phone'} disabled={busy} onClick={()=>{setMode('phone');setErrorKey(null)}} className={`min-h-11 rounded-md px-2 py-2 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${mode==='phone'?'bg-background text-foreground shadow-sm':'text-muted-foreground hover:text-foreground'}`}>{t('actionNewPhoneMode')}</button>
+     <button type="button" aria-pressed={mode==='contact'} disabled={busy} onClick={()=>{setMode('contact');setPhone('');setName('');setErrorKey(null)}} className={`min-h-11 rounded-md px-2 py-2 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${mode==='contact'?'bg-background text-foreground shadow-sm':'text-muted-foreground hover:text-foreground'}`}>{t('actionExistingContact')}</button>
+     <button type="button" aria-pressed={mode==='phone'} disabled={busy} onClick={()=>{setMode('phone');setContactId('');setErrorKey(null)}} className={`min-h-11 rounded-md px-2 py-2 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${mode==='phone'?'bg-background text-foreground shadow-sm':'text-muted-foreground hover:text-foreground'}`}>{t('actionNewPhoneMode')}</button>
     </div>
     {mode==='contact'?<div className="space-y-3">
      <label className="block space-y-1 text-xs"><span>{t('actionFindContact')}</span>

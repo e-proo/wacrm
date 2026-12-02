@@ -212,9 +212,12 @@ export async function resolveOpenWAConversationRecipient(
     throw new WhatsAppTransportError('authentication_or_configuration', 'OpenWA conversation is not in the current account', conversationError)
   }
 
-  if (input.channelId && input.membershipId && input.threadId) {
+  const channelId = input.channelId
+  const membershipId = input.membershipId
+  const threadId = input.threadId
+  if (typeof channelId === 'string' && typeof membershipId === 'string' && typeof threadId === 'string') {
     if (typeof conversation.contact_id !== 'string') denied('OpenWA Inbox conversation has no CRM contact')
-    return resolveScopedRecipient(db, { ...input, contactId: conversation.contact_id })
+    return resolveScopedRecipient(db, { ...input, channelId, membershipId, threadId, contactId: conversation.contact_id })
   }
   return resolveLegacyRecipient(db, input)
 }

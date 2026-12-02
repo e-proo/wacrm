@@ -163,6 +163,17 @@ describe('explicit new-thread and status-only recovery',()=>{
   expect(h.rpc).not.toHaveBeenCalled()
  })
 
+ it('keeps concurrent new-phone opens behind the atomic idempotent RPC and never sends',async()=>{
+  h.rpc.mockImplementation(async()=>({data:{contact_id:id(13),conversation_id:id(11),thread_id:id(14),contact_resolution:'reused'},error:null}))
+  const payload={recipient:{type:'phone',phone:'+967777777777',name:'Concurrent customer'},channelId:scope.channelId,connectionId:scope.connectionId}
+  const [first,second]=await Promise.all([openScopedThread(open(payload)),openScopedThread(open(payload))])
+  expect(first.status).toBe(200)
+  expect(second.status).toBe(200)
+  expect(h.rpc).toHaveBeenCalledTimes(2)
+  expect(h.send).not.toHaveBeenCalled()
+  expect(h.native).not.toHaveBeenCalled()
+ })
+
  it('reports blocked send readiness without failing thread creation',async()=>{
   h.policy.mockResolvedValueOnce({context:{conversation_id:id(11),membership_id:scope.membershipId,provider:'openwa'},capabilities:{may_send_text:false,blocked_reason:'recipient_unverified'}})
   const r=await openScopedThread(open())
