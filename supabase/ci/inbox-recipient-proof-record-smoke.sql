@@ -13,10 +13,14 @@ DECLARE
   v_private_resolver regprocedure := to_regprocedure(
     'wacrm_internal.inbox_resolve_recipient_identity_proof(uuid,uuid,uuid,uuid,uuid,bytea,integer,text,text)'
   );
+  v_private_writer regprocedure := to_regprocedure(
+    'wacrm_internal.inbox_record_recipient_identity_proof_v3(uuid,uuid,uuid,uuid,uuid,uuid,text,bytea,integer,text,text,text)'
+  );
   v_guard regprocedure := to_regprocedure('wacrm_internal.inbox_guard_recipient_identity_proof()');
   v_invalidator regprocedure := to_regprocedure('wacrm_internal.inbox_invalidate_route()');
   v_guard_def text;
   v_resolver_def text;
+  v_writer_def text;
   v_invalidator_def text;
   v_resolver regprocedure := to_regprocedure(
     'public.inbox_resolve_recipient_identity_proof(uuid,uuid,uuid,uuid,uuid,bytea,integer,text,text)'
@@ -27,8 +31,8 @@ DECLARE
   v_table constant text := 'wacrm_internal.inbox_recipient_identity_proofs';
 BEGIN
   IF v_function IS NULL OR v_function_v2 IS NULL OR v_private_function_v2 IS NULL
-     OR v_resolver IS NULL OR v_private_resolver IS NULL OR v_guard IS NULL
-     OR v_invalidator IS NULL OR v_legacy IS NULL THEN
+     OR v_resolver IS NULL OR v_private_resolver IS NULL OR v_private_writer IS NULL
+     OR v_guard IS NULL OR v_invalidator IS NULL OR v_legacy IS NULL THEN
     RAISE EXCEPTION 'SOF98_PROOF_RPC_MISSING';
   END IF;
   IF has_function_privilege('anon', v_function, 'EXECUTE')
@@ -68,6 +72,7 @@ BEGIN
   END IF;
   SELECT pg_get_functiondef(v_guard) INTO v_guard_def;
   SELECT pg_get_functiondef(v_private_resolver) INTO v_resolver_def;
+  SELECT pg_get_functiondef(v_private_writer) INTO v_writer_def;
   SELECT pg_get_functiondef(v_invalidator) INTO v_invalidator_def;
   IF position('NEW.channel_identity_snapshot' in v_guard_def) = 0
      OR position('ch.identity_key = NEW.channel_identity_snapshot' in v_guard_def) = 0 THEN
@@ -75,6 +80,13 @@ BEGIN
   END IF;
   IF position('p.channel_identity_snapshot = ch.identity_key' in v_resolver_def) = 0 THEN
     RAISE EXCEPTION 'SOF98_CHANNEL_IDENTITY_RESOLVER_GUARD_MISSING';
+  END IF;
+  IF position('w.instance_id IS NOT DISTINCT FROM p_instance_snapshot' in v_writer_def) = 0
+     OR position('m.instance_snapshot IS NOT DISTINCT FROM p_instance_snapshot' in v_writer_def) = 0
+     OR position('w.instance_id IS NOT DISTINCT FROM NEW.instance_snapshot' in v_guard_def) = 0
+     OR position('m.instance_snapshot IS NOT DISTINCT FROM NEW.instance_snapshot' in v_guard_def) = 0
+     OR position('p.instance_snapshot IS NOT DISTINCT FROM p_instance_snapshot' in v_resolver_def) = 0 THEN
+    RAISE EXCEPTION 'SOF98_NULL_INSTANCE_SNAPSHOT_NOT_BOUND_EXACTLY';
   END IF;
   IF position('TG_TABLE_NAME = ''whatsapp_channels''' in v_invalidator_def) = 0
      OR position('UPDATE public.whatsapp_channel_memberships' in v_invalidator_def) = 0
@@ -93,7 +105,7 @@ BEGIN
      OR has_table_privilege('authenticated', v_table, 'INSERT') THEN
     RAISE EXCEPTION 'SOF95_PROOF_TABLE_BROWSER_ACCESS_GRANTED';
   END IF;
-  RAISE NOTICE 'SOF95_98_PROOF_RESOLVER_SMOKE_OK: exact session/instance/channel identity snapshots; identity changes close membership and revoke proofs; service-role only';
+  RAISE NOTICE 'SOF95_98_PROOF_RESOLVER_SMOKE_OK: exact session, nullable-instance and channel identity snapshots; identity changes close membership and revoke proofs; service-role only';
 END
 $smoke$;
 

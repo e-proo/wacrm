@@ -20,9 +20,9 @@ type Scope = {
   phone: string
   sessionId: string
   phoneIdentity: string
-  instanceId: string
+  instanceId: string | null
   sessionSnapshot: string
-  instanceSnapshot: string
+  instanceSnapshot: string | null
   channelIdentitySnapshot: string
 }
 class RouteFailure extends Error {
@@ -69,7 +69,7 @@ async function readScope(db: ReturnType<typeof supabaseAdmin>, accountId: string
   if (!connection || !['ready', 'connected'].includes(connection.status)
       || typeof connection.session_id !== 'string' || !connection.session_id
       || typeof connection.phone_identity !== 'string' || !connection.phone_identity
-      || typeof connection.instance_id !== 'string' || !connection.instance_id) {
+      || (connection.instance_id !== null && (typeof connection.instance_id !== 'string' || !connection.instance_id))) {
     throw new RouteFailure(409, 'connection_not_ready')
   }
   if (!membership || membership.session_snapshot !== connection.session_id

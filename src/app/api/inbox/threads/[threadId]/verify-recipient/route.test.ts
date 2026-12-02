@@ -135,6 +135,20 @@ describe('Inbox current-session reverse LID verification', () => {
     expect(JSON.stringify(result)).not.toContain(LID)
   })
 
+  it('accepts an exact null instance snapshot when the OpenWA connection does not expose an instance id', async () => {
+    const connection = currentFixture.rows.whatsapp_connections as { instance_id: string | null }
+    const membership = currentFixture.rows.whatsapp_channel_memberships as { instance_snapshot: string | null }
+    connection.instance_id = null
+    membership.instance_snapshot = null
+    const response = await POST(makeRequest(), context)
+    expect(response.status).toBe(200)
+    expect(currentFixture.db.rpc).toHaveBeenCalledWith('inbox_record_recipient_identity_proof_v3', expect.objectContaining({
+      p_session_snapshot: 'session-1',
+      p_instance_snapshot: null,
+      p_channel_identity_snapshot: 'e164:967700000001',
+    }))
+  })
+
   it('rejects browser-supplied phone fields and performs no provider lookup', async () => {
     const response = await POST(makeRequest({ connectionId: CONNECTION, phone: PHONE }), context)
     expect(response.status).toBe(400)

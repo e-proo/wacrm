@@ -24,6 +24,7 @@ function fixture(options: {
   contactPhone?: string
   channelIdentity?: string
   connectionPhoneIdentity?: string
+  nullInstanceSnapshot?: boolean
   rpcError?: boolean
 } = {}) {
   const rows: Record<string, unknown> = {
@@ -31,11 +32,11 @@ function fixture(options: {
     contacts: { id: 'contact-1', phone_normalized: options.contactPhone ?? '967700000001' },
     whatsapp_channel_memberships: {
       id: 'membership-1', channel_id: 'channel-1', session_snapshot: 'session-1',
-      instance_snapshot: 'instance-1', valid_until: null,
+      instance_snapshot: options.nullInstanceSnapshot ? null : 'instance-1', valid_until: null,
     },
     whatsapp_connections: {
       id: 'conn-1', status: 'ready', session_id: options.snapshotsMatch === false ? 'new-session' : 'session-1',
-      instance_id: options.instanceSnapshotMatch === false ? 'new-instance' : 'instance-1', phone_identity: options.connectionPhoneIdentity ?? '+967700000001', archived_at: null,
+      instance_id: options.nullInstanceSnapshot ? null : options.instanceSnapshotMatch === false ? 'new-instance' : 'instance-1', phone_identity: options.connectionPhoneIdentity ?? '+967700000001', archived_at: null,
     },
     whatsapp_channels: { id: 'channel-1', identity_key: options.channelIdentity ?? 'e164:967700000001' },
     messages: options.inbound === undefined ? { id: 'message-1', provider_chat_id: LID } : options.inbound,
@@ -156,6 +157,14 @@ describe('account-, connection- and membership-scoped OpenWA recipient', () => {
   it.each(['expired', 'revoked', 'superseded'])('fails closed when the proof is %s', async () => {
     const f = fixture({ proof: null })
     await expect(resolveOpenWAConversationRecipient(f.db, scoped)).rejects.toMatchObject({ code: 'connection_restricted' })
+  })
+
+  it('accepts a null instance snapshot only when both connection and membership snapshots are null', async () => {
+    const f = fixture({ nullInstanceSnapshot: true })
+    await expect(resolveOpenWAConversationRecipient(f.db, scoped)).resolves.toBe(LID)
+    expect(f.rpc).toHaveBeenCalledWith('inbox_resolve_recipient_identity_proof', expect.objectContaining({
+      p_session_snapshot: 'session-1', p_instance_snapshot: null,
+    }))
   })
 
   it('fails closed on a duplicate native LID binding conflict', async () => {

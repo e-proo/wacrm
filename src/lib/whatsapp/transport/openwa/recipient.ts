@@ -99,9 +99,12 @@ async function resolveScopedRecipient(
       || membership.session_snapshot !== connection.session_id
       || membership.instance_snapshot !== connection.instance_id
       || typeof membership.session_snapshot !== 'string' || !membership.session_snapshot
-      || typeof membership.instance_snapshot !== 'string' || !membership.instance_snapshot
+      || (membership.instance_snapshot !== null && (typeof membership.instance_snapshot !== 'string' || !membership.instance_snapshot))
+      || (connection.instance_id !== null && (typeof connection.instance_id !== 'string' || !connection.instance_id))
+      || typeof channel.identity_key !== 'string'
+      || !/^e164:[1-9][0-9]{6,14}$/.test(channel.identity_key)
       || typeof connection.phone_identity !== 'string'
-      || connection.phone_identity.replace(/^\+/, '') !== channel.identity_key?.replace(/^e164:/, '')) {
+      || connection.phone_identity.replace(/^\+/, '') !== channel.identity_key.slice('e164:'.length)) {
     denied('OpenWA Inbox membership or session epoch is no longer current')
   }
 
