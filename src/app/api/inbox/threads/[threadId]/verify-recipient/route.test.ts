@@ -38,14 +38,16 @@ const PHONE = '967700000001'
 const LID = '123456789012345@lid'
 const context = { params: Promise.resolve({ threadId: THREAD }) }
 
-function fixture(options: { inbound?: string | null } = {}) {
+function fixture(options: { inbound?: string | null; provenance?: boolean } = {}) {
   const calls: Array<{ table: string; filters: Record<string, unknown> }> = []
   const rows: Record<string, unknown> = {
     inbox_threads: { id: THREAD, conversation_id: CONVERSATION, channel_id: CHANNEL },
     conversations: { contact_id: CONTACT },
     contacts: { id: CONTACT, phone_normalized: PHONE },
     whatsapp_connections: { id: CONNECTION, status: 'ready', session_id: 'session-1', phone_identity: 'linked-phone', instance_id: 'instance-1' },
-    messages: options.inbound ? { provider_chat_id: options.inbound } : null,
+    whatsapp_channel_memberships: { id: MEMBERSHIP, session_snapshot: 'session-1', instance_snapshot: 'instance-1', valid_until: null },
+    messages: options.inbound ? { id: 'message-1', provider_chat_id: options.inbound } : null,
+    inbox_message_memberships: options.provenance ? { message_id: 'message-1' } : null,
   }
   type Query = {
     select: () => Query
@@ -113,7 +115,7 @@ describe('Inbox current-session reverse LID verification', () => {
     const result = await response.json()
     expect(result).toEqual({ verified: true, code: 'identity_verified', expires_in_seconds: 86400 })
     expect(h.resolveClient).toHaveBeenCalledWith(currentFixture.db, ACCOUNT, CONNECTION, { timeoutMs: 7000 })
-    expect(currentFixture.db.rpc).toHaveBeenCalledWith('inbox_record_recipient_identity_proof', expect.objectContaining({
+    expect(currentFixture.db.rpc).toHaveBeenCalledWith('inbox_record_recipient_identity_proof_v2', expect.objectContaining({
       p_account: ACCOUNT, p_actor: ACTOR, p_contact: CONTACT, p_channel: CHANNEL,
       p_connection: CONNECTION, p_membership: MEMBERSHIP, p_native_lid: LID,
       p_phone_fingerprint: '\\x' + 'ab'.repeat(32), p_fingerprint_key_version: 1,
@@ -136,6 +138,16 @@ describe('Inbox current-session reverse LID verification', () => {
     const response = await POST(makeRequest(), context)
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual({ verified: false, code: 'identity_no_mapping' })
+    expect(currentFixture.db.rpc).not.toHaveBeenCalled()
+  })
+
+  it('treats a phone JID as already resolved only with current membership provenance', async () => {
+    currentFixture = fixture({ inbound: '967700000001@c.us', provenance: true })
+    h.admin.mockImplementation(() => currentFixture.db)
+    const response = await POST(makeRequest(), context)
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ verified: true, code: 'identity_already_resolved' })
+    expect(h.resolveClient).not.toHaveBeenCalled()
     expect(currentFixture.db.rpc).not.toHaveBeenCalled()
   })
 

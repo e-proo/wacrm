@@ -31,6 +31,10 @@ describe('SOF-78 server capability revalidation',()=>{
   expect(result?.capabilities).toMatchObject({window_state:'not_applicable',may_send_text:true,may_send_template:false,dispatch_enabled:false})
   expect(result?.capabilities).not.toHaveProperty('recipient')
   expect(f.rpc).toHaveBeenCalledWith('inbox_policy_context',{p_account:id(1),p_actor:id(2),p_thread:id(3),p_channel:id(4),p_connection:id(5)})
+  expect(mocks.recipient).toHaveBeenCalledWith(f.db,{
+   accountId:id(1),conversationId:id(6),connectionId:id(5),channelId:id(4),
+   membershipId:id(7),threadId:id(3),fallbackPhone:recipient,
+  })
   expect(f.rpc.mock.calls.map(c=>c[0])).toEqual(['inbox_policy_context','inbox_openwa_channel_cap_reason'])
   expect(mocks.consent).toHaveBeenCalledWith(f.db,id(1),id(5))
  })

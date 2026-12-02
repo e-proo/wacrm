@@ -1,78 +1,128 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
-
 import { isOpenWAOneToOneChatId, resolveOpenWAConversationRecipient } from './recipient'
 
-function fixture(options: { account?: string; inbound?: { provider_chat_id: unknown } | null; error?: { code: string } } = {}) {
-  const queries: Record<string, Array<[string, unknown]>> = { conversations: [], messages: [] }
+const base = {
+  accountId: 'acct-1', conversationId: 'conv-1', connectionId: 'conn-1',
+  fallbackPhone: '967700000001',
+}
+const scoped = {
+  ...base, channelId: 'channel-1', membershipId: 'membership-1', threadId: 'thread-1',
+}
+const LID = '63256345444412@lid'
+const PHONE_JID = '967700000001@c.us'
+
+function fixture(options: {
+  inbound?: { id: string; provider_chat_id: unknown } | null
+  provenance?: boolean
+  proof?: string | null
+  sibling?: boolean
+  unscoped?: boolean
+  errorTable?: string
+  snapshotsMatch?: boolean
+} = {}) {
+  const rows: Record<string, unknown> = {
+    conversations: { id: 'conv-1', contact_id: 'contact-1' },
+    contacts: { id: 'contact-1', phone_normalized: '967700000001' },
+    whatsapp_channel_memberships: {
+      id: 'membership-1', channel_id: 'channel-1', session_snapshot: 'session-1',
+      instance_snapshot: 'instance-1', valid_until: null,
+    },
+    whatsapp_connections: {
+      id: 'conn-1', status: 'ready', session_id: options.snapshotsMatch === false ? 'new-session' : 'session-1',
+      instance_id: 'instance-1', phone_identity: '+967700000001', archived_at: null,
+    },
+    whatsapp_channels: { id: 'channel-1', identity_key: 'e164:967700000001' },
+    messages: options.inbound === undefined ? { id: 'message-1', provider_chat_id: LID } : options.inbound,
+    inbox_message_memberships: options.provenance ? { message_id: options.inbound?.id ?? 'message-1' } : null,
+  }
+  const filtersByTable: Record<string, Record<string, unknown>[]> = {}
   const from = vi.fn((table: string) => {
     const filters: Record<string, unknown> = {}
-    const query = {
-      select: vi.fn(() => query),
-      eq: vi.fn((key: string, value: unknown) => {
-        queries[table].push([key, value])
-        filters[key] = value
-        return query
-      }),
-      order: vi.fn(() => query),
-      limit: vi.fn(() => query),
+    const q = {
+      select: vi.fn(() => q),
+      eq: vi.fn((key: string, value: unknown) => { filters[key] = value; return q }),
+      neq: vi.fn((key: string, value: unknown) => { filters[key + '!'] = value; return q }),
+      is: vi.fn((key: string, value: unknown) => { filters[key + '?'] = value; return q }),
+      order: vi.fn(() => q),
+      limit: vi.fn(() => q),
       maybeSingle: vi.fn(async () => {
-        if (table === 'conversations') {
-          return { data: filters.account_id === (options.account ?? 'acct-1') ? { id: filters.id } : null, error: null }
+        ;(filtersByTable[table] ??= []).push({ ...filters })
+        if (options.errorTable === table) return { data: null, error: { code: 'PGRST205' } }
+        if (table === 'messages') {
+          if (filters['connection_id!']) return { data: options.sibling ? { id: 'sibling-message' } : null, error: null }
+          if (filters['provider?']) return { data: options.unscoped ? { id: 'legacy-message' } : null, error: null }
+          return { data: options.inbound === undefined ? rows.messages : options.inbound, error: null }
         }
-        return { data: options.inbound === undefined ? { provider_chat_id: '63256345444412@lid' } : options.inbound, error: options.error ?? null }
+        if (table === 'inbox_message_memberships') return { data: rows.inbox_message_memberships, error: null }
+        return { data: rows[table] ?? null, error: null }
       }),
     }
-    return query
+    return q
   })
-  return { db: { from } as unknown as SupabaseClient, from, queries }
+  const rpc = vi.fn(async () => ({ data: options.proof === undefined ? LID : options.proof, error: null }))
+  return { db: { from, rpc } as unknown as SupabaseClient, from, rpc, filtersByTable }
 }
-const input = { accountId: 'acct-1', conversationId: 'conv-1', connectionId: 'conn-1', fallbackPhone: '967700000001' }
 
-describe('account- and connection-scoped OpenWA chat recipient', () => {
-  it('routes inbound LID replies to their exact chat, not the digits treated as a phone', async () => {
-    const { db, queries } = fixture()
-    await expect(resolveOpenWAConversationRecipient(db, input)).resolves.toBe('63256345444412@lid')
-    expect(queries.conversations).toContainEqual(['account_id', 'acct-1'])
-    expect(queries.messages).toEqual(expect.arrayContaining([
-      ['conversation_id', 'conv-1'], ['provider', 'openwa'],
-      ['connection_id', 'conn-1'], ['sender_type', 'customer'],
-    ]))
+describe('account-, connection- and membership-scoped OpenWA recipient', () => {
+  it('uses an inbound LID only when the exact current membership proves its provenance', async () => {
+    const f = fixture({ provenance: true })
+    await expect(resolveOpenWAConversationRecipient(f.db, scoped)).resolves.toBe(LID)
+    expect(f.filtersByTable.inbox_message_memberships?.[0]).toMatchObject({
+      account_id: 'acct-1', thread_id: 'thread-1', channel_id: 'channel-1',
+      connection_id: 'conn-1', membership_id: 'membership-1',
+    })
+    expect(f.rpc).not.toHaveBeenCalled()
   })
 
-  it('preserves a legitimate phone JID from an inbound message', async () => {
-    const { db } = fixture({ inbound: { provider_chat_id: '967700000001@c.us' } })
-    await expect(resolveOpenWAConversationRecipient(db, input)).resolves.toBe('967700000001@c.us')
+  it('uses a current-provenance phone JID only when it matches the CRM phone', async () => {
+    const f = fixture({ inbound: { id: 'message-1', provider_chat_id: PHONE_JID }, provenance: true })
+    await expect(resolveOpenWAConversationRecipient(f.db, scoped)).resolves.toBe(PHONE_JID)
   })
 
-  it('allows a verified outbound-only phone number when the connection has no prior inbound', async () => {
-    const { db } = fixture({ inbound: null })
-    await expect(resolveOpenWAConversationRecipient(db, input)).resolves.toBe(input.fallbackPhone)
+  it('resolves a historical LID only from a matching current-session proof', async () => {
+    const f = fixture({ proof: LID })
+    await expect(resolveOpenWAConversationRecipient(f.db, scoped)).resolves.toBe(LID)
+    expect(f.rpc).toHaveBeenCalledWith('inbox_resolve_recipient_identity_proof', expect.objectContaining({
+      p_account: 'acct-1', p_contact: 'contact-1', p_channel: 'channel-1',
+      p_connection: 'conn-1', p_membership: 'membership-1',
+      p_session_snapshot: 'session-1', p_instance_snapshot: 'instance-1',
+    }))
   })
 
-  it.each([
-    { provider_chat_id: null },
-    { provider_chat_id: '120363123456@g.us' },
-    { provider_chat_id: '63256345444412@lid@c.us' },
-  ])('blocks an existing inbound with missing or unsafe chat destination: %j', async (inbound) => {
-    const { db } = fixture({ inbound })
-    await expect(resolveOpenWAConversationRecipient(db, input)).rejects.toMatchObject({ code: 'connection_restricted' })
+  it('fails closed when the current-session proof conflicts with the historical LID', async () => {
+    const f = fixture({ proof: '999999999999999@lid' })
+    await expect(resolveOpenWAConversationRecipient(f.db, scoped)).rejects.toMatchObject({ code: 'connection_restricted' })
   })
 
-  it('does not use a recipient or connection outside the current account', async () => {
-    const { db, from } = fixture({ account: 'other-account' })
-    await expect(resolveOpenWAConversationRecipient(db, input)).rejects.toMatchObject({ code: 'authentication_or_configuration' })
-    expect(from).toHaveBeenCalledTimes(1)
+  it('fails closed when a historical inbound has no current proof', async () => {
+    const f = fixture({ proof: null })
+    await expect(resolveOpenWAConversationRecipient(f.db, scoped)).rejects.toMatchObject({ code: 'connection_restricted' })
   })
 
-  it('never falls back to a guessed phone if the scoped inbound lookup fails', async () => {
-    const { db } = fixture({ error: { code: 'PGRST205' } })
-    await expect(resolveOpenWAConversationRecipient(db, input)).rejects.toMatchObject({ code: 'retryable_provider_failure' })
+  it('does not transfer proof to a sibling connection or allow cold fallback with sibling history', async () => {
+    const f = fixture({ inbound: null, proof: null, sibling: true })
+    await expect(resolveOpenWAConversationRecipient(f.db, scoped)).rejects.toMatchObject({ code: 'connection_restricted' })
+  })
+
+  it('allows cold phone fallback only when no OpenWA or unscoped inbound history exists', async () => {
+    const f = fixture({ inbound: null, proof: null })
+    await expect(resolveOpenWAConversationRecipient(f.db, scoped)).resolves.toBe(base.fallbackPhone)
+  })
+
+  it('blocks stale session snapshots even when the connection is otherwise ready', async () => {
+    const f = fixture({ snapshotsMatch: false })
+    await expect(resolveOpenWAConversationRecipient(f.db, scoped)).rejects.toMatchObject({ code: 'connection_restricted' })
+  })
+
+  it('keeps the existing non-Inbox path backwards compatible', async () => {
+    const f = fixture()
+    await expect(resolveOpenWAConversationRecipient(f.db, base)).resolves.toBe(LID)
   })
 
   it('accepts only strict one-to-one provider chat IDs', () => {
-    expect(isOpenWAOneToOneChatId('63256345444412@lid')).toBe(true)
-    expect(isOpenWAOneToOneChatId('967700000001@c.us')).toBe(true)
+    expect(isOpenWAOneToOneChatId(LID)).toBe(true)
+    expect(isOpenWAOneToOneChatId(PHONE_JID)).toBe(true)
     expect(isOpenWAOneToOneChatId('63256345444412@g.us')).toBe(false)
     expect(isOpenWAOneToOneChatId('63256345444412@lid@c.us')).toBe(false)
     expect(isOpenWAOneToOneChatId('')).toBe(false)

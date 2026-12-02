@@ -21,6 +21,8 @@ type Scope = {
   sessionId: string
   phoneIdentity: string
   instanceId: string
+  sessionSnapshot: string
+  instanceSnapshot: string
 }
 class RouteFailure extends Error {
   constructor(readonly status: number, readonly code: string) { super(code) }
@@ -47,20 +49,28 @@ async function readScope(db: ReturnType<typeof supabaseAdmin>, accountId: string
   const [
     { data: conversation, error: conversationError },
     { data: connection, error: connectionError },
+    { data: membership, error: membershipError },
   ] = await Promise.all([
     db.from('conversations').select('contact_id').eq('account_id', accountId)
       .eq('id', thread.conversation_id).maybeSingle(),
     db.from('whatsapp_connections').select('id,status,session_id,phone_identity,instance_id')
       .eq('account_id', accountId).eq('id', connectionId).eq('provider', 'openwa')
       .is('archived_at', null).maybeSingle(),
+    db.from('whatsapp_channel_memberships').select('id,session_snapshot,instance_snapshot')
+      .eq('account_id', accountId).eq('provider', 'openwa').eq('channel_id', thread.channel_id)
+      .eq('connection_id', connectionId).eq('id', policy.membership_id).is('valid_until', null).maybeSingle(),
   ])
-  if (conversationError || connectionError) throw new RouteFailure(503, 'scope_unavailable')
+  if (conversationError || connectionError || membershipError) throw new RouteFailure(503, 'scope_unavailable')
   if (!conversation?.contact_id) throw new RouteFailure(409, 'contact_unavailable')
   if (!connection || !['ready', 'connected'].includes(connection.status)
       || typeof connection.session_id !== 'string' || !connection.session_id
       || typeof connection.phone_identity !== 'string' || !connection.phone_identity
       || typeof connection.instance_id !== 'string' || !connection.instance_id) {
     throw new RouteFailure(409, 'connection_not_ready')
+  }
+  if (!membership || membership.session_snapshot !== connection.session_id
+      || membership.instance_snapshot !== connection.instance_id) {
+    throw new RouteFailure(409, 'membership_changed')
   }
 
   const { data: contact, error: contactError } = await db.from('contacts')
@@ -77,6 +87,7 @@ async function readScope(db: ReturnType<typeof supabaseAdmin>, accountId: string
     connectionId, membershipId: policy.membership_id, contactId: contact.id,
     phone: contact.phone_normalized, sessionId: connection.session_id,
     phoneIdentity: connection.phone_identity, instanceId: connection.instance_id,
+    sessionSnapshot: membership.session_snapshot, instanceSnapshot: membership.instance_snapshot,
   }
 }
 
@@ -86,6 +97,7 @@ function sameScope(a: Scope, b: Scope): boolean {
     && a.membershipId === b.membershipId && a.contactId === b.contactId
     && a.phone === b.phone && a.sessionId === b.sessionId
     && a.phoneIdentity === b.phoneIdentity && a.instanceId === b.instanceId
+    && a.sessionSnapshot === b.sessionSnapshot && a.instanceSnapshot === b.instanceSnapshot
 }
 
 function lookupFailure(error: unknown): { status: number; code: string } {
@@ -143,7 +155,7 @@ export async function POST(request: Request, routeContext: Context) {
     const scope = await readScope(db, ctx.accountId, ctx.userId, threadId, connectionId)
 
     const { data: inbound, error: inboundError } = await db.from('messages')
-      .select('provider_chat_id').eq('account_id', ctx.accountId)
+      .select('id,provider_chat_id').eq('account_id', ctx.accountId)
       .eq('conversation_id', scope.conversationId).eq('provider', 'openwa')
       .eq('connection_id', connectionId).eq('sender_type', 'customer')
       .order('created_at', { ascending: false }).limit(1).maybeSingle()
@@ -151,7 +163,17 @@ export async function POST(request: Request, routeContext: Context) {
     if (inbound) {
       if (!isOpenWAOneToOneChatId(inbound.provider_chat_id)) return fail(409, 'identity_ambiguous')
       if (inbound.provider_chat_id.endsWith('@c.us')) {
-        return NextResponse.json({ verified: true, code: 'identity_already_resolved' }, { headers: noStore })
+        if (inbound.provider_chat_id.slice(0, -5) !== scope.phone) return fail(409, 'identity_mismatch')
+        const { data: provenance, error: provenanceError } = await db.from('inbox_message_memberships')
+          .select('message_id').eq('message_id', inbound.id).eq('account_id', ctx.accountId)
+          .eq('conversation_id', scope.conversationId).eq('thread_id', scope.threadId)
+          .eq('channel_id', scope.channelId).eq('provider', 'openwa')
+          .eq('connection_id', connectionId).eq('membership_id', scope.membershipId)
+          .eq('evidence_kind', 'verified_current_ingress').maybeSingle()
+        if (provenanceError) return fail(503, 'identity_history_unavailable')
+        if (provenance) {
+          return NextResponse.json({ verified: true, code: 'identity_already_resolved' }, { headers: noStore })
+        }
       }
     }
 
@@ -167,7 +189,7 @@ export async function POST(request: Request, routeContext: Context) {
     if (lookup.lid === null) {
       return NextResponse.json({ verified: false, code: 'identity_no_mapping' }, { headers: noStore })
     }
-    if (inbound && lookup.lid !== inbound.provider_chat_id) return fail(409, 'identity_mismatch')
+    if (inbound && inbound.provider_chat_id.endsWith('@lid') && lookup.lid !== inbound.provider_chat_id) return fail(409, 'identity_mismatch')
 
     const after = await readScope(db, ctx.accountId, ctx.userId, threadId, connectionId)
     if (!sameScope(scope, after)) return fail(409, 'membership_changed')
@@ -182,7 +204,7 @@ export async function POST(request: Request, routeContext: Context) {
     try { fingerprint = inboxRecipientPhoneFingerprint(ctx.accountId, scope.contactId, scope.phone) }
     catch { return fail(503, 'identity_fingerprint_key_unavailable') }
 
-    const { data: proofId, error: proofError } = await db.rpc('inbox_record_recipient_identity_proof', {
+    const { data: proofId, error: proofError } = await db.rpc('inbox_record_recipient_identity_proof_v2', {
       p_account: ctx.accountId,
       p_actor: ctx.userId,
       p_contact: scope.contactId,
@@ -192,6 +214,8 @@ export async function POST(request: Request, routeContext: Context) {
       p_native_lid: lookup.lid,
       p_phone_fingerprint: '\\x' + fingerprint,
       p_fingerprint_key_version: INBOX_RECIPIENT_PROOF_FINGERPRINT_KEY_VERSION,
+      p_session_snapshot: scope.sessionSnapshot,
+      p_instance_snapshot: scope.instanceSnapshot,
     })
     if (proofError || !validId(proofId)) {
       const message = typeof proofError?.message === 'string' ? proofError.message : ''

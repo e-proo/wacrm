@@ -31,11 +31,9 @@ export async function loadPolicyContext(db:SupabaseClient,s:PolicySelection):Pro
 // Read-only preview. No Pilot audit event, cap reservation, network dispatch,
 // credential serialization or mutation. The existing transport checks again.
 async function inspectOpenWAPolicy(db:SupabaseClient,s:PolicySelection,c:PolicyContext,afterReservation=false):Promise<PolicyReason|null>{
- const conn=c.connection_id,recipient=c.recipient
- if(!conn||!recipient)return 'recipient_unverified'
+ const conn=c.connection_id
+ if(!conn||!c.recipient)return 'recipient_unverified'
  try{
-  const actual=await resolveOpenWAConversationRecipient(db,{accountId:s.accountId,conversationId:c.conversation_id,connectionId:conn,fallbackPhone:c.contact_phone??''})
-  if(actual!==recipient)return 'recipient_unverified'
   await resolveOpenWAClient(db,s.accountId,conn)
   await assertOpenWAOperationalSendAllowed(db,s.accountId,conn)
  }catch(e){return e instanceof OpenWAPreDispatchDenied?'operational_denied':e instanceof WhatsAppTransportError&&e.code==='connection_restricted'?'recipient_unverified':'policy_unavailable'}
@@ -76,6 +74,17 @@ async function inspectOpenWAPolicy(db:SupabaseClient,s:PolicySelection,c:PolicyC
 export async function evaluateInboxPolicy(db:SupabaseClient,s:PolicySelection,options:{afterReservation?:boolean}={}):Promise<{context:PolicyContext;capabilities:InboxCapabilities}|null>{
  const c=await loadPolicyContext(db,s)
  if(!c)return null
+ if(c.provider==='openwa'&&c.connection_id&&c.membership_id){
+  try{
+   const actual=await resolveOpenWAConversationRecipient(db,{
+    accountId:s.accountId,conversationId:c.conversation_id,connectionId:c.connection_id,
+    channelId:c.channel_id,membershipId:c.membership_id,threadId:c.thread_id,
+    fallbackPhone:c.contact_phone??'',
+   })
+   if(c.recipient!==null&&c.recipient!==actual)c.recipient=null
+   else c.recipient=actual
+  }catch{c.recipient=null}
+ }
  const initial=deriveInboxCapabilities(c)
  let denial:PolicyReason|null=null
  if(c.provider==='openwa'&&initial.blocked_reason===null){
