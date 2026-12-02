@@ -23,6 +23,7 @@ function fixture(options: {
   instanceSnapshotMatch?: boolean
   contactPhone?: string
   channelIdentity?: string
+  connectionPhoneIdentity?: string
   rpcError?: boolean
 } = {}) {
   const rows: Record<string, unknown> = {
@@ -34,7 +35,7 @@ function fixture(options: {
     },
     whatsapp_connections: {
       id: 'conn-1', status: 'ready', session_id: options.snapshotsMatch === false ? 'new-session' : 'session-1',
-      instance_id: options.instanceSnapshotMatch === false ? 'new-instance' : 'instance-1', phone_identity: '+967700000001', archived_at: null,
+      instance_id: options.instanceSnapshotMatch === false ? 'new-instance' : 'instance-1', phone_identity: options.connectionPhoneIdentity ?? '+967700000001', archived_at: null,
     },
     whatsapp_channels: { id: 'channel-1', identity_key: options.channelIdentity ?? 'e164:967700000001' },
     messages: options.inbound === undefined ? { id: 'message-1', provider_chat_id: LID } : options.inbound,
@@ -132,6 +133,18 @@ describe('account-, connection- and membership-scoped OpenWA recipient', () => {
     const f = fixture({ channelIdentity: 'e164:967700000002', proof: LID })
     await expect(resolveOpenWAConversationRecipient(f.db, scoped)).rejects.toMatchObject({ code: 'connection_restricted' })
     expect(f.rpc).not.toHaveBeenCalled()
+  })
+
+  it('fails closed when the channel and connection own-number identities both change but the old proof no longer resolves', async () => {
+    const f = fixture({
+      channelIdentity: 'e164:967700000002',
+      connectionPhoneIdentity: '+967700000002',
+      proof: null,
+    })
+    await expect(resolveOpenWAConversationRecipient(f.db, scoped)).rejects.toMatchObject({ code: 'connection_restricted' })
+    expect(f.rpc).toHaveBeenCalledWith('inbox_resolve_recipient_identity_proof', expect.objectContaining({
+      p_channel: 'channel-1', p_connection: 'conn-1', p_membership: 'membership-1',
+    }))
   })
 
   it('invalidates proof after the OpenWA instance epoch changes', async () => {

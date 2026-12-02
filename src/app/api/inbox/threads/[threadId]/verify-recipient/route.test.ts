@@ -46,6 +46,7 @@ function fixture(options: { inbound?: string | null; provenance?: boolean } = {}
     contacts: { id: CONTACT, phone_normalized: PHONE },
     whatsapp_connections: { id: CONNECTION, status: 'ready', session_id: 'session-1', phone_identity: '+967700000001', instance_id: 'instance-1' },
     whatsapp_channel_memberships: { id: MEMBERSHIP, session_snapshot: 'session-1', instance_snapshot: 'instance-1', valid_until: null },
+    whatsapp_channels: { id: CHANNEL, identity_key: 'e164:967700000001' },
     messages: options.inbound ? { id: 'message-1', provider_chat_id: options.inbound } : null,
     inbox_message_memberships: options.provenance ? { message_id: 'message-1' } : null,
   }
@@ -123,11 +124,12 @@ describe('Inbox current-session reverse LID verification', () => {
     const result = await response.json()
     expect(result).toEqual({ verified: true, code: 'identity_verified', expires_in_seconds: 86400 })
     expect(h.resolveClient).toHaveBeenCalledWith(currentFixture.db, ACCOUNT, CONNECTION, { timeoutMs: 7000 })
-    expect(currentFixture.db.rpc).toHaveBeenCalledWith('inbox_record_recipient_identity_proof_v2', expect.objectContaining({
+    expect(currentFixture.db.rpc).toHaveBeenCalledWith('inbox_record_recipient_identity_proof_v3', expect.objectContaining({
       p_account: ACCOUNT, p_actor: ACTOR, p_contact: CONTACT, p_channel: CHANNEL,
       p_connection: CONNECTION, p_membership: MEMBERSHIP, p_native_lid: LID,
       p_phone_fingerprint: '\\x' + 'ab'.repeat(32), p_fingerprint_key_version: 1,
       p_session_snapshot: 'session-1', p_instance_snapshot: 'instance-1',
+      p_channel_identity_snapshot: 'e164:967700000001',
     }))
     expect(currentFixture.calls.some(call => call.table === 'messages')).toBe(true)
     expect(JSON.stringify(result)).not.toContain(LID)
@@ -205,6 +207,23 @@ describe('Inbox current-session reverse LID verification', () => {
       client: { lookupContactLid: vi.fn(async () => {
         const connection = currentFixture.rows.whatsapp_connections as { session_id: string }
         connection.session_id = 'session-rotated'
+        return { number: PHONE, lid: LID }
+      }) },
+    })
+    const response = await POST(makeRequest(), context)
+    expect(response.status).toBe(409)
+    expect(await response.json()).toEqual({ error: 'membership_changed' })
+    expect(currentFixture.db.rpc).not.toHaveBeenCalled()
+  })
+
+  it('does not persist when the channel own-number identity changes during provider lookup', async () => {
+    h.resolveClient.mockResolvedValue({
+      credentials: { credentialVersion: 'cred-v1', baseUrl: 'https://gateway.test' },
+      client: { lookupContactLid: vi.fn(async () => {
+        const channel = currentFixture.rows.whatsapp_channels as { identity_key: string }
+        const connection = currentFixture.rows.whatsapp_connections as { phone_identity: string }
+        channel.identity_key = 'e164:967700000002'
+        connection.phone_identity = '+967700000002'
         return { number: PHONE, lid: LID }
       }) },
     })

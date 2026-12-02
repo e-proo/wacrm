@@ -23,6 +23,7 @@ type Scope = {
   instanceId: string
   sessionSnapshot: string
   instanceSnapshot: string
+  channelIdentitySnapshot: string
 }
 class RouteFailure extends Error {
   constructor(readonly status: number, readonly code: string) { super(code) }
@@ -50,6 +51,7 @@ async function readScope(db: ReturnType<typeof supabaseAdmin>, accountId: string
     { data: conversation, error: conversationError },
     { data: connection, error: connectionError },
     { data: membership, error: membershipError },
+    { data: channel, error: channelError },
   ] = await Promise.all([
     db.from('conversations').select('contact_id').eq('account_id', accountId)
       .eq('id', thread.conversation_id).maybeSingle(),
@@ -59,8 +61,10 @@ async function readScope(db: ReturnType<typeof supabaseAdmin>, accountId: string
     db.from('whatsapp_channel_memberships').select('id,session_snapshot,instance_snapshot')
       .eq('account_id', accountId).eq('provider', 'openwa').eq('channel_id', thread.channel_id)
       .eq('connection_id', connectionId).eq('id', policy.membership_id).is('valid_until', null).maybeSingle(),
+    db.from('whatsapp_channels').select('id,identity_key').eq('account_id', accountId)
+      .eq('id', thread.channel_id).eq('provider', 'openwa').maybeSingle(),
   ])
-  if (conversationError || connectionError || membershipError) throw new RouteFailure(503, 'scope_unavailable')
+  if (conversationError || connectionError || membershipError || channelError) throw new RouteFailure(503, 'scope_unavailable')
   if (!conversation?.contact_id) throw new RouteFailure(409, 'contact_unavailable')
   if (!connection || !['ready', 'connected'].includes(connection.status)
       || typeof connection.session_id !== 'string' || !connection.session_id
@@ -70,6 +74,11 @@ async function readScope(db: ReturnType<typeof supabaseAdmin>, accountId: string
   }
   if (!membership || membership.session_snapshot !== connection.session_id
       || membership.instance_snapshot !== connection.instance_id) {
+    throw new RouteFailure(409, 'membership_changed')
+  }
+  if (!channel || typeof channel.identity_key !== 'string'
+      || !/^e164:[1-9][0-9]{6,14}$/.test(channel.identity_key)
+      || connection.phone_identity.replace(/^\+/, '') !== channel.identity_key.slice('e164:'.length)) {
     throw new RouteFailure(409, 'membership_changed')
   }
 
@@ -88,6 +97,7 @@ async function readScope(db: ReturnType<typeof supabaseAdmin>, accountId: string
     phone: contact.phone_normalized, sessionId: connection.session_id,
     phoneIdentity: connection.phone_identity, instanceId: connection.instance_id,
     sessionSnapshot: membership.session_snapshot, instanceSnapshot: membership.instance_snapshot,
+    channelIdentitySnapshot: channel.identity_key,
   }
 }
 
@@ -98,6 +108,7 @@ function sameScope(a: Scope, b: Scope): boolean {
     && a.phone === b.phone && a.sessionId === b.sessionId
     && a.phoneIdentity === b.phoneIdentity && a.instanceId === b.instanceId
     && a.sessionSnapshot === b.sessionSnapshot && a.instanceSnapshot === b.instanceSnapshot
+    && a.channelIdentitySnapshot === b.channelIdentitySnapshot
 }
 
 function lookupFailure(error: unknown): { status: number; code: string } {
@@ -204,7 +215,7 @@ export async function POST(request: Request, routeContext: Context) {
     try { fingerprint = inboxRecipientPhoneFingerprint(ctx.accountId, scope.contactId, scope.phone) }
     catch { return fail(503, 'identity_fingerprint_key_unavailable') }
 
-    const { data: proofId, error: proofError } = await db.rpc('inbox_record_recipient_identity_proof_v2', {
+    const { data: proofId, error: proofError } = await db.rpc('inbox_record_recipient_identity_proof_v3', {
       p_account: ctx.accountId,
       p_actor: ctx.userId,
       p_contact: scope.contactId,
@@ -216,6 +227,7 @@ export async function POST(request: Request, routeContext: Context) {
       p_fingerprint_key_version: INBOX_RECIPIENT_PROOF_FINGERPRINT_KEY_VERSION,
       p_session_snapshot: scope.sessionSnapshot,
       p_instance_snapshot: scope.instanceSnapshot,
+      p_channel_identity_snapshot: scope.channelIdentitySnapshot,
     })
     if (proofError || !validId(proofId)) {
       const message = typeof proofError?.message === 'string' ? proofError.message : ''
