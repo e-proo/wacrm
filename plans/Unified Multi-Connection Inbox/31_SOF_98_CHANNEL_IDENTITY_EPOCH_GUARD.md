@@ -39,9 +39,21 @@ The shared recipient resolver remains the same resolver used by policy and final
 
 ## 5. Verification state and authorization boundary
 
-**Implementation committed; CI/Migrations and TEST application are pending.** The commit is not yet considered verified or closed.
+**TEST migration applied; database-level verification passed. Full CI and clean Migrations replay remain pending.** The implementation is not yet considered CI-verified or closed.
 
 - TEST only is authorized for database application and acceptance.
 - No Production change.
 - No new live WhatsApp lookup and no message send. The reverse lookup and any send remain subject to separate explicit authorization.
 - Acceptance B remains pending until that authorization is provided.
+
+
+## 6. TEST evidence — 2026-12-02
+
+- Supabase TEST migration `sof_98_openwa_channel_identity_epoch_guard` applied successfully; remote migration version: `20261202160826`.
+- Passed on TEST: `inbox-recipient-proof-record-smoke.sql`, `verify-schema.sql`, `inbox-thread-recipient-result-smoke.sql`, `inbox-recipient-proof-atomic-open-smoke.sql`, `inbox-recipient-proof-lifecycle-smoke.sql`, `inbox-recipient-proof-scope-negative-smoke.sql`, `anon-security-definer-smoke.sql`, and `security-advisor-note001-completion-smoke.sql`.
+- A rollback-only channel identity mutation verified that the new trigger closes the active membership. The enclosing subtransaction rolled back; the original channel identity and active membership were restored.
+- Post-test readback: proof rows `0`; one active OpenWA membership; eleven historical OpenWA memberships. Service role can execute v3 writer/resolver; `anon` and `authenticated` cannot execute the writer or read the proof table; v2 writer is no longer executable by service role.
+- The lifecycle smoke used the historical membership set and left no proof rows. The channel-trigger rollback probe used the active membership and left it unchanged after rollback.
+- GitHub Actions returned no workflow run for implementation commit `8b66414f57cfa17313e712d956b5929d04e13072` or subsequent branch HEAD `ccf554d57fc59e954978a9bd8aadc3926245fe67`. Prior CI #1875 on `9f8eaa591d7399076b95540d1d1972b312bc0877` predates this change and is not evidence for it.
+- TEST readiness finding: the sole active OpenWA membership has a matching channel/connection phone identity and a session ID, but `whatsapp_connections.instance_id` and `membership.instance_snapshot` are null. SOF-95's current proof path requires a non-empty instance snapshot; therefore live verification cannot proceed on this connection yet, even if a separate live-lookup authorization is later given.
+- No live WhatsApp lookup, message send, or Production change was performed. NOTE-001 remains open; do not claim production readiness.
