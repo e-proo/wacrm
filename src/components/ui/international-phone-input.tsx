@@ -31,7 +31,7 @@ export type InternationalPhoneInputValue = {
  * only when their calling code matches the country visibly selected by the user. */
 export function parseInternationalPhoneInput(raw: string, targetCountry: CountryCode): InternationalPhoneInputValue {
   const value = raw.trim()
-  const digits = value.replace(/\\D/g, '')
+  const digits = value.replace(/\D/g, '')
   if (!digits) return { country: targetCountry, nationalNumber: '', e164: '', valid: false }
 
   let parsed = value.startsWith('+') ? parsePhoneNumberFromString(value) : undefined

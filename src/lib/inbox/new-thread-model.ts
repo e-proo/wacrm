@@ -14,7 +14,7 @@ export type NewThreadErrorKey =
   | 'actionNewThreadFailed'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const E164 = /^\\+[1-9][0-9]{6,14}$/
+const E164 = /^\+[1-9][0-9]{6,14}$/
 
 export type NewThreadRequestPayload = {
   recipient: { type: 'contact'; contactId: string } | { type: 'phone'; phone: string; name?: string }
@@ -37,7 +37,7 @@ export function buildNewThreadPayload(input: {
   }
   if (!E164.test(input.phone)) return null
   const name = input.name.trim()
-  if (name.length > 120 || /[\\u0000-\\u001f\\u007f]/.test(name)) return null
+  if (name.length > 120 || /[\u0000-\u001f\u007f]/.test(name)) return null
   return { recipient: { type: 'phone', phone: input.phone, ...(name ? { name } : {}) }, channelId: input.channelId, connectionId: input.connectionId }
 }
 
