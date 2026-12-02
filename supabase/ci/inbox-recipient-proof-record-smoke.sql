@@ -205,3 +205,120 @@ BEGIN
   RAISE NOTICE 'SOF98_CHANNEL_EPOCH_DYNAMIC_SMOKE_OK: membership closed, proofs revoked, rollback restored state';
 END
 $channel_epoch_smoke$;
+
+
+-- Dynamic TEST-only regression: NULL is an exact OpenWA instance snapshot
+-- when the gateway does not expose instanceId. A later NULL -> value transition
+-- must close the membership and make the old proof unresolvable. Roll back all
+-- synthetic proof and connection changes before leaving this smoke.
+DO $null_instance_epoch_smoke$
+DECLARE
+  v_account uuid;
+  v_channel uuid;
+  v_connection uuid;
+  v_membership uuid;
+  v_contact uuid;
+  v_actor uuid;
+  v_session text;
+  v_instance text;
+  v_channel_identity text;
+  v_lid text := '987654321012345@lid';
+  v_proof uuid;
+  v_fingerprint bytea := decode(repeat('ab', 32), 'hex');
+  v_resolved_lid text;
+  v_proofs_before bigint;
+BEGIN
+  SELECT ch.account_id, ch.id, w.id, m.id, c.id, p.user_id,
+         m.session_snapshot, m.instance_snapshot, ch.identity_key
+    INTO v_account, v_channel, v_connection, v_membership, v_contact, v_actor,
+         v_session, v_instance, v_channel_identity
+  FROM public.whatsapp_channels ch
+  JOIN public.whatsapp_channel_memberships m
+    ON m.account_id=ch.account_id AND m.provider=ch.provider AND m.channel_id=ch.id
+  JOIN public.whatsapp_connections w
+    ON w.account_id=m.account_id AND w.provider=m.provider AND w.id=m.connection_id
+  JOIN public.contacts c ON c.account_id=ch.account_id
+  JOIN public.profiles p
+    ON p.account_id=ch.account_id AND p.account_role::text IN ('owner','admin','agent')
+  WHERE ch.provider='openwa' AND m.valid_until IS NULL
+    AND w.status IN ('ready','connected') AND w.archived_at IS NULL
+  LIMIT 1;
+
+  IF NOT FOUND OR v_instance IS NOT NULL THEN
+    RAISE NOTICE 'SOF98_NULL_INSTANCE_DYNAMIC_SMOKE_SKIPPED: no active null-instance OpenWA fixture';
+    RETURN;
+  END IF;
+  IF v_session IS NULL OR v_channel_identity !~ '^e164:[1-9][0-9]{6,14}$' THEN
+    RAISE EXCEPTION 'SOF98_NULL_INSTANCE_SCOPE_INVALID';
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM wacrm_internal.inbox_recipient_identity_proofs
+    WHERE account_id=v_account AND channel_id=v_channel AND connection_id=v_connection
+      AND membership_id=v_membership AND revoked_at IS NULL AND superseded_at IS NULL
+  ) OR EXISTS (
+    SELECT 1 FROM wacrm_internal.inbox_recipient_identity_proofs
+    WHERE account_id=v_account AND channel_id=v_channel AND connection_id=v_connection
+      AND membership_id=v_membership AND native_lid=v_lid
+      AND revoked_at IS NULL AND superseded_at IS NULL
+  ) THEN
+    RAISE NOTICE 'SOF98_NULL_INSTANCE_DYNAMIC_SMOKE_SKIPPED: existing active proof fixture';
+    RETURN;
+  END IF;
+
+  SELECT count(*) INTO v_proofs_before FROM wacrm_internal.inbox_recipient_identity_proofs;
+
+  BEGIN
+    v_proof := public.inbox_record_recipient_identity_proof_v3(
+      v_account, v_actor, v_contact, v_channel, v_connection, v_membership,
+      v_lid, v_fingerprint, 1, v_session, v_instance, v_channel_identity
+    );
+
+    v_resolved_lid := public.inbox_resolve_recipient_identity_proof(
+      v_account, v_contact, v_channel, v_connection, v_membership,
+      v_fingerprint, 1, v_session, v_instance
+    );
+    IF v_resolved_lid IS DISTINCT FROM v_lid THEN
+      RAISE EXCEPTION 'SOF98_NULL_INSTANCE_PROOF_DID_NOT_RESOLVE';
+    END IF;
+
+    UPDATE public.whatsapp_connections
+    SET instance_id='sof98-null-instance-epoch-probe'
+    WHERE account_id=v_account AND provider='openwa' AND id=v_connection;
+
+    IF NOT EXISTS (
+      SELECT 1 FROM public.whatsapp_channel_memberships
+      WHERE id=v_membership AND valid_until IS NOT NULL
+    ) THEN
+      RAISE EXCEPTION 'SOF98_INSTANCE_TRANSITION_DID_NOT_CLOSE_MEMBERSHIP';
+    END IF;
+
+    v_resolved_lid := public.inbox_resolve_recipient_identity_proof(
+      v_account, v_contact, v_channel, v_connection, v_membership,
+      v_fingerprint, 1, v_session, v_instance
+    );
+    IF v_resolved_lid IS NOT NULL THEN
+      RAISE EXCEPTION 'SOF98_STALE_NULL_INSTANCE_PROOF_STILL_RESOLVES';
+    END IF;
+
+    RAISE EXCEPTION 'SOF98_EXPECTED_NULL_INSTANCE_ROLLBACK';
+  EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM <> 'SOF98_EXPECTED_NULL_INSTANCE_ROLLBACK' THEN RAISE; END IF;
+  END;
+
+  IF (SELECT instance_id FROM public.whatsapp_connections
+      WHERE account_id=v_account AND provider='openwa' AND id=v_connection) IS NOT NULL THEN
+    RAISE EXCEPTION 'SOF98_NULL_INSTANCE_ROLLBACK_DID_NOT_RESTORE_CONNECTION';
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM public.whatsapp_channel_memberships
+    WHERE id=v_membership AND valid_until IS NULL
+  ) THEN
+    RAISE EXCEPTION 'SOF98_NULL_INSTANCE_ROLLBACK_DID_NOT_RESTORE_MEMBERSHIP';
+  END IF;
+  IF (SELECT count(*) FROM wacrm_internal.inbox_recipient_identity_proofs) <> v_proofs_before THEN
+    RAISE EXCEPTION 'SOF98_NULL_INSTANCE_ROLLBACK_LEFT_PROOF';
+  END IF;
+
+  RAISE NOTICE 'SOF98_NULL_INSTANCE_SNAPSHOT_ROLLBACK_SMOKE_OK: null snapshot resolves; instance transition closes membership; rollback restores state';
+END
+$null_instance_epoch_smoke$;
