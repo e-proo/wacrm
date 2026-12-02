@@ -44,7 +44,7 @@ function fixture(options: { inbound?: string | null; provenance?: boolean } = {}
     inbox_threads: { id: THREAD, conversation_id: CONVERSATION, channel_id: CHANNEL },
     conversations: { contact_id: CONTACT },
     contacts: { id: CONTACT, phone_normalized: PHONE },
-    whatsapp_connections: { id: CONNECTION, status: 'ready', session_id: 'session-1', phone_identity: 'linked-phone', instance_id: 'instance-1' },
+    whatsapp_connections: { id: CONNECTION, status: 'ready', session_id: 'session-1', phone_identity: '+967700000001', instance_id: 'instance-1' },
     whatsapp_channel_memberships: { id: MEMBERSHIP, session_snapshot: 'session-1', instance_snapshot: 'instance-1', valid_until: null },
     messages: options.inbound ? { id: 'message-1', provider_chat_id: options.inbound } : null,
     inbox_message_memberships: options.provenance ? { message_id: 'message-1' } : null,
@@ -119,6 +119,7 @@ describe('Inbox current-session reverse LID verification', () => {
       p_account: ACCOUNT, p_actor: ACTOR, p_contact: CONTACT, p_channel: CHANNEL,
       p_connection: CONNECTION, p_membership: MEMBERSHIP, p_native_lid: LID,
       p_phone_fingerprint: '\\x' + 'ab'.repeat(32), p_fingerprint_key_version: 1,
+      p_session_snapshot: 'session-1', p_instance_snapshot: 'instance-1',
     }))
     expect(currentFixture.calls.some(call => call.table === 'messages')).toBe(true)
     expect(JSON.stringify(result)).not.toContain(LID)

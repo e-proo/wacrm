@@ -64,7 +64,7 @@ function fixture(options: {
     }
     return q
   })
-  const rpc = vi.fn(async () => ({ data: options.proof === undefined ? LID : options.proof, error: options.rpcError ? { message: 'INBOX_RECIPIENT_PROOF_CONFLICT' } : null }))
+  const rpc = vi.fn(async (_functionName: string, _args: Record<string, unknown>) => ({ data: options.proof === undefined ? LID : options.proof, error: options.rpcError ? { message: 'INBOX_RECIPIENT_PROOF_CONFLICT' } : null }))
   return { db: { from, rpc } as unknown as SupabaseClient, from, rpc, filtersByTable }
 }
 

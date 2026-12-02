@@ -60,6 +60,10 @@ function identityMessageKey(code:string):IdentityMessageKey{
  }
 }
 
+function headers(ctx:InboxContext):Record<string,string>{
+ return {'content-type':'application/json','x-wacrm-inbox-account':ctx.accountId,'x-wacrm-inbox-actor':ctx.userId}
+}
+
 function outcomeStorage(ctx:InboxContext,threadId:string){
  return 'wacrm:inbox-action:v1:'+ctx.accountId+':'+ctx.userId+':'+threadId
 }
