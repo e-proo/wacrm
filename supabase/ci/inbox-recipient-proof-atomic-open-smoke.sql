@@ -1,5 +1,5 @@
 -- SOF-94 TEST smoke: catalog, atomic RPC contract, RLS and ACL assertions.
--- Run against TEST after migrations 236-242. This file performs no data writes.
+-- Run against TEST after migrations 236-243. This file performs no data writes.
 DO $smoke$
 DECLARE
   v_table oid := to_regclass('wacrm_internal.inbox_recipient_identity_proofs');
