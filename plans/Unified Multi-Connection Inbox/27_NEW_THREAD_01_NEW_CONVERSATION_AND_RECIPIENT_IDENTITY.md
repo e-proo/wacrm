@@ -363,7 +363,7 @@ The TEST dashboard currently reports OpenWA v0.32.1, and the ready WACRM connect
 
 | Issue | Status | Current evidence / remaining gate |
 |---|---|---|
-| SOF-95 | In Progress | Typed reverse lookup and explicit Inbox route implemented. No live lookup performed. Current TEST connection has null `instance_id`, so the current proof route is not ready even before a live lookup authorization. |
+| SOF-95 | In Progress | Typed reverse lookup and explicit Inbox route implemented. No live lookup performed. OpenWA does not expose a separate instanceId in its current session-status contract; migration 244 supports null as an exact snapshot. Live lookup still requires separate authorization. |
 | SOF-96 | Done | Contact-or-phone thread API and atomic open/reuse path remain closed. |
 | SOF-97 | In Progress | International phone/new-conversation UI implemented; desktop/mobile, RTL/dark visual review and final CI remain pending. |
 | SOF-98 | In Progress | Shared resolver used by policy and final dispatch; channel identity epoch guard implemented and applied to TEST. Full CI/clean Migrations replay pending. |
@@ -372,18 +372,28 @@ The TEST dashboard currently reports OpenWA v0.32.1, and the ready WACRM connect
 
 ### SOF-98 channel identity epoch guard
 
-- Implementation commit: `8b66414f57cfa17313e712d956b5929d04e13072`.
-- Additive migration: `243_sof_98_openwa_channel_identity_epoch_guard.sql`.
-- TEST remote migration version: `20261202160826`.
+- Latest proof-path implementation commit: `4a46a3d071cd6b4944b12b5b28b7854ae8f60033`.
+- Additive migrations: `243_sof_98_openwa_channel_identity_epoch_guard.sql` and `244_sof_98_openwa_null_instance_snapshot_support.sql`.
+- TEST remote migration version for migration 244: `20261202161736`.
 - Proofs now persist exact `channel_identity_snapshot`; v3 writer is service-role-only; v2 writer is revoked; resolver requires the stored snapshot to equal current `whatsapp_channels.identity_key`.
 - Channel identity/account/provider changes close active memberships and revoke current OpenWA proofs transactionally. The verification route captures and rechecks the same snapshot around the explicit lookup.
-- TEST smokes passed: proof-record ACL, schema verification, SOF-96 result RPC, SOF-94 atomic-open/lifecycle/scope-negative, NOTE-001 anonymous definer and authenticated/definer/RLS checks. A rollback-only channel identity update closed the active membership inside the subtransaction and restored channel identity/membership on rollback. Proof rows remained zero.
-- TEST inventory after rollback: one OpenWA channel, one active membership, eleven historical memberships, zero proofs. The active channel identity matches connection phone identity; session ID is present; connection `instance_id` and membership `instance_snapshot` are null. The current SOF-95 route requires a non-empty instance snapshot and therefore remains blocked on this connection.
-- GitHub Actions has no run for implementation commit `8b66414f57cfa17313e712d956b5929d04e13072` or the subsequent branch commits checked through `99d4ead1e527a214d0228678fe25f1249bb13803`. Prior CI #1875 on `9f8eaa591d7399076b95540d1d1972b312bc0877` predates this change and is not evidence for it. Full CI and clean Migrations replay must run on the final HEAD before closure.
+- TEST smokes passed: proof-record ACL, schema verification, SOF-96 result RPC, SOF-94 atomic-open/lifecycle/scope-negative, NOTE-001 anonymous definer and authenticated/definer/RLS checks. Rollback-only channel-identity and nullable-instance tests verified membership/proof invalidation and full restoration. The null-instance test created/resolved a synthetic proof, changed instance_id, confirmed the old proof no longer resolved, then rolled back. Proof rows remained zero.
+- TEST inventory after rollback: one OpenWA channel, one active membership, eleven historical memberships, zero proofs. The active channel identity matches connection phone identity; session ID is present; connection `instance_id` and membership `instance_snapshot` are null as expected for the current OpenWA contract. Migration 244 binds that null value exactly; it is not a readiness blocker.
+- GitHub Actions has no run for proof-path implementation commit `4a46a3d071cd6b4944b12b5b28b7854ae8f60033` or SQL smoke update commit `99560de12ef38f46855ac58b35432f170183a6ea`. Prior CI #1875 on `9f8eaa591d7399076b95540d1d1972b312bc0877` predates these changes and is not evidence for them. Full CI and clean Migrations replay must run on the final HEAD before closure.
 - Supabase Security Advisor shows the intentional private proof-table `rls_enabled_no_policy` INFO and pre-existing `auth_leaked_password_protection` WARN. NOTE-001 remains open; do not claim production readiness.
 
 ### Acceptance boundary
 
 - Acceptance A and B remain independent. A's earlier TEST evidence is retained; B is not accepted.
 - No new live WhatsApp reverse lookup, no message send, no blind retry, and no Production migration/settings change was performed.
-- A separate authorization is still required for any live lookup or send. That authorization alone will not remove the current null-instance readiness blocker.
+- A separate authorization is still required for any live lookup or send. The null-instance snapshot is now supported; live operations remain unperformed.
+
+
+## 16. Nullable OpenWA instance snapshot correction — 2026-12-02
+
+- OpenWA session status exposes `sessionId`, `status` and `phoneIdentity`, not a separate `instanceId`; null is a valid provider state.
+- Migration `244_sof_98_openwa_null_instance_snapshot_support.sql` was applied to TEST, remote version `20261202161736`.
+- Guard, v3 writer and resolver use `IS NOT DISTINCT FROM` for connection, membership and proof instance snapshots. Null is accepted only when all three snapshots match exactly.
+- Route/resolver unit tests now cover null instance snapshots. The SQL rollback smoke created and resolved a synthetic proof with null instance, changed the connection instance to a value, verified membership closure and stale-proof rejection, then rolled back; proof rows remained zero.
+- SOF-95 no longer has a null-instance readiness blocker. Live reverse lookup remains unperformed and separately authorized.
+- Full CI and clean Migrations replay still have no run on the new HEAD; do not mark CI verified or close SOF-98/SOF-99/SOF-100 on this basis.
