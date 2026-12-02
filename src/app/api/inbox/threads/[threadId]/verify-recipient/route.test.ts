@@ -109,6 +109,14 @@ function makeRequest(body: unknown = { connectionId: CONNECTION }) {
 }
 
 describe('Inbox current-session reverse LID verification', () => {
+  it('scopes message history through the already account-scoped conversation id', async () => {
+    const response = await POST(makeRequest(), context)
+    expect(response.status).toBe(200)
+    const messageQuery = currentFixture.calls.find(call => call.table === 'messages')
+    expect(messageQuery?.filters).toMatchObject({ conversation_id: CONVERSATION, provider: 'openwa', connection_id: CONNECTION, sender_type: 'customer' })
+    expect(messageQuery?.filters).not.toHaveProperty('account_id')
+  })
+
   it('derives the phone from CRM and stores only a keyed fingerprint', async () => {
     const response = await POST(makeRequest(), context)
     expect(response.status).toBe(200)

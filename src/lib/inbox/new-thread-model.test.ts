@@ -19,7 +19,7 @@ describe('New Conversation recipient model', () => {
     expect(buildNewThreadPayload({ mode: 'phone', contactId: '', phone: '+967777123456', name: '', channelId: 'not-a-uuid', connectionId })).toBeNull()
   })
   it('rejects control characters and overlong contact names', () => {
-    expect(buildNewThreadPayload({ mode: 'phone', contactId: '', phone: '+967777123456', name: 'bad\\nname', channelId, connectionId })).toBeNull()
+    expect(buildNewThreadPayload({ mode: 'phone', contactId: '', phone: '+967777123456', name: 'bad\nname', channelId, connectionId })).toBeNull()
     expect(buildNewThreadPayload({ mode: 'phone', contactId: '', phone: '+967777123456', name: 'x'.repeat(121), channelId, connectionId })).toBeNull()
   })
   it('maps API failures to safe localized message keys', () => {

@@ -55,7 +55,7 @@ function fixture(options: {
         if (options.errorTable === table) return { data: null, error: { code: 'PGRST205' } }
         if (table === 'messages') {
           if (filters['connection_id!']) return { data: options.sibling ? { id: 'sibling-message' } : null, error: null }
-          if (filters['provider?']) return { data: options.unscoped ? { id: 'legacy-message' } : null, error: null }
+          if (Object.prototype.hasOwnProperty.call(filters, 'provider?')) return { data: options.unscoped ? { id: 'legacy-message' } : null, error: null }
           return { data: options.inbound === undefined ? rows.messages : options.inbound, error: null }
         }
         if (table === 'inbox_message_memberships') return { data: rows.inbox_message_memberships, error: null }

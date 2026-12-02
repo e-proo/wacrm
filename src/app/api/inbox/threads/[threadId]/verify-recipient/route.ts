@@ -155,7 +155,7 @@ export async function POST(request: Request, routeContext: Context) {
     const scope = await readScope(db, ctx.accountId, ctx.userId, threadId, connectionId)
 
     const { data: inbound, error: inboundError } = await db.from('messages')
-      .select('id,provider_chat_id').eq('account_id', ctx.accountId)
+      .select('id,provider_chat_id')
       .eq('conversation_id', scope.conversationId).eq('provider', 'openwa')
       .eq('connection_id', connectionId).eq('sender_type', 'customer')
       .order('created_at', { ascending: false }).limit(1).maybeSingle()
