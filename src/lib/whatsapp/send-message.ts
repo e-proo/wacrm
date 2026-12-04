@@ -25,10 +25,14 @@ export function resolveOpenWARecipientForDispatch(
  fallbackPhone: string,
  scopedInbox?: SendMessageParams['scopedInbox'],
 ): Promise<string> {
- return resolveOpenWAConversationRecipient(db,{
-  accountId,conversationId,connectionId,fallbackPhone,
-  ...(scopedInbox?{channelId:scopedInbox.channelId,membershipId:scopedInbox.membershipId,threadId:scopedInbox.threadId}:{}),
- })
+ return resolveOpenWAConversationRecipient(
+  db,
+  {
+   accountId,conversationId,connectionId,fallbackPhone,
+   ...(scopedInbox?{channelId:scopedInbox.channelId,membershipId:scopedInbox.membershipId,threadId:scopedInbox.threadId}:{}),
+  },
+  scopedInbox ? supabaseAdmin() : db,
+ )
 }
 
 export function validateSendMessageParams(params: { messageType: string; contentText?: string | null; mediaUrl?: string | null; templateName?: string | null; interactivePayload?: InteractiveMessagePayload | null }): void { const { messageType,contentText,mediaUrl,templateName,interactivePayload }=params; if(!messageType) throw new SendMessageError('bad_request','message_type is required',400); const isMediaKind=(MEDIA_KINDS as readonly string[]).includes(messageType); if(!(VALID_MESSAGE_TYPES as readonly string[]).includes(messageType)) throw new SendMessageError('bad_request',`Unsupported message_type "${messageType}"`,400); if(messageType==='text'&&!contentText) throw new SendMessageError('bad_request','content_text is required for text messages',400); if(messageType==='template'&&!templateName) throw new SendMessageError('bad_request','template_name is required for template messages',400); if(messageType==='interactive'){const result=validateInteractivePayload(interactivePayload);if(!result.ok) throw new SendMessageError('bad_request',result.error,400)} if(isMediaKind&&!mediaUrl) throw new SendMessageError('bad_request',`media_url is required for ${messageType} messages`,400); if(isMediaKind&&mediaUrl){let parsed:URL;try{parsed=new URL(mediaUrl)}catch{throw new SendMessageError('bad_request','media_url must be a valid URL',400)}if(parsed.protocol!=='https:')throw new SendMessageError('bad_request','media_url must use HTTPS',400)} if(isMediaKind&&messageType!=='audio'&&typeof contentText==='string'&&contentText.length>1024) throw new SendMessageError('bad_request','Caption exceeds the 1024-character limit',400) }

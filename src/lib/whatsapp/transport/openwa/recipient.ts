@@ -65,6 +65,7 @@ async function resolveLegacyRecipient(db: SupabaseClient, input: RecipientInput)
 async function resolveScopedRecipient(
   db: SupabaseClient,
   input: RecipientInput & RecipientScope & { contactId: string },
+  proofDb: SupabaseClient,
 ): Promise<string> {
   const phone = input.fallbackPhone.replace(/\D/g, '')
   if (!/^[1-9][0-9]{6,14}$/.test(phone)) {
@@ -152,7 +153,7 @@ async function resolveScopedRecipient(
   } catch (error) {
     unavailable('OpenWA recipient proof fingerprint key is unavailable', error)
   }
-  const { data: proof, error: proofError } = await db.rpc('inbox_resolve_recipient_identity_proof', {
+  const { data: proof, error: proofError } = await proofDb.rpc('inbox_resolve_recipient_identity_proof', {
     p_account: input.accountId,
     p_contact: input.contactId,
     p_channel: input.channelId,
@@ -202,9 +203,15 @@ async function resolveScopedRecipient(
  * Calls without Inbox membership context retain the existing non-Inbox routing
  * behavior; scoped Inbox calls additionally require current provenance or proof.
  */
+/**
+ * Resolve an OpenWA recipient using the caller-scoped client for all row reads.
+ * The optional proofDb is reserved for the server-only, service-role proof RPC;
+ * it must never be exposed to the browser or used as a replacement for scope filters.
+ */
 export async function resolveOpenWAConversationRecipient(
   db: SupabaseClient,
   input: RecipientInput,
+  proofDb: SupabaseClient = db,
 ): Promise<string> {
   const { data: conversation, error: conversationError } = await db.from('conversations')
     .select('id,contact_id')
@@ -220,7 +227,7 @@ export async function resolveOpenWAConversationRecipient(
   const threadId = input.threadId
   if (typeof channelId === 'string' && typeof membershipId === 'string' && typeof threadId === 'string') {
     if (typeof conversation.contact_id !== 'string') denied('OpenWA Inbox conversation has no CRM contact')
-    return resolveScopedRecipient(db, { ...input, channelId, membershipId, threadId, contactId: conversation.contact_id })
+    return resolveScopedRecipient(db, { ...input, channelId, membershipId, threadId, contactId: conversation.contact_id }, proofDb)
   }
   return resolveLegacyRecipient(db, input)
 }

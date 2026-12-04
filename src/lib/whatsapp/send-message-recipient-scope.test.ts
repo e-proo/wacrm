@@ -1,9 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-const { resolveRecipient } = vi.hoisted(() => ({ resolveRecipient: vi.fn() }))
+const { resolveRecipient, serviceRoleDb } = vi.hoisted(() => ({
+  resolveRecipient: vi.fn(),
+  serviceRoleDb: { role: 'service_role_test_double' },
+}))
 vi.mock('@/lib/whatsapp/transport/openwa/recipient', () => ({
   resolveOpenWAConversationRecipient: resolveRecipient,
+}))
+vi.mock('@/lib/flows/admin-client', () => ({
+  supabaseAdmin: () => serviceRoleDb,
 }))
 
 import { resolveOpenWARecipientForDispatch } from './send-message'
@@ -27,7 +33,7 @@ describe('final OpenWA dispatch recipient scope', () => {
       accountId: 'account-1', conversationId: 'conversation-1', connectionId: 'connection-1',
       fallbackPhone: '967700000001', channelId: 'channel-1',
       membershipId: 'membership-1', threadId: 'thread-1',
-    })
+    }, serviceRoleDb)
   })
 
   it('does not invent an Inbox membership scope for non-Inbox dispatch', async () => {
@@ -36,6 +42,6 @@ describe('final OpenWA dispatch recipient scope', () => {
     expect(resolveRecipient).toHaveBeenCalledWith(db, {
       accountId: 'account-1', conversationId: 'conversation-1',
       connectionId: 'connection-1', fallbackPhone: '967700000001',
-    })
+    }, db)
   })
 })

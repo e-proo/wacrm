@@ -96,6 +96,22 @@ describe('account-, connection- and membership-scoped OpenWA recipient', () => {
     }))
   })
 
+  it('uses a separate privileged client only for the server-only proof RPC', async () => {
+    const f = fixture({ proof: LID })
+    const privilegedRpc = vi.fn(async () => ({ data: LID, error: null }))
+    const proofDb = { rpc: privilegedRpc } as unknown as SupabaseClient
+
+    await expect(resolveOpenWAConversationRecipient(f.db, scoped, proofDb)).resolves.toBe(LID)
+
+    expect(f.from).toHaveBeenCalledWith('conversations')
+    expect(f.from).toHaveBeenCalledWith('contacts')
+    expect(f.rpc).not.toHaveBeenCalled()
+    expect(privilegedRpc).toHaveBeenCalledWith('inbox_resolve_recipient_identity_proof', expect.objectContaining({
+      p_account: 'acct-1', p_contact: 'contact-1', p_channel: 'channel-1',
+      p_connection: 'conn-1', p_membership: 'membership-1',
+    }))
+  })
+
   it('fails closed when the current-session proof conflicts with the historical LID', async () => {
     const f = fixture({ proof: '999999999999999@lid' })
     await expect(resolveOpenWAConversationRecipient(f.db, scoped)).rejects.toMatchObject({ code: 'connection_restricted' })
