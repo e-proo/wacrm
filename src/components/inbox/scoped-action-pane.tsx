@@ -29,7 +29,7 @@ export type ActiveActionScope={scope:ActionScope;capabilities:InboxCapabilities;
 type Mode='text'|'media'|'template'|'interactive'
 type Attachment=ScopedAttachment
 type TemplateDraft={name:string;language:string;body:string[];headerText?:string;buttonParams?:Record<number,string>}
-type Attempt={key:string;state:ScopedActionOutcome['state'];code?:string;mode?:Mode}
+type Attempt={key:string;state:ScopedActionOutcome['state'];code?:string;reason?:string;mode?:Mode}
 type SendPayload=Extract<ScopedActionRequest,{action:'send'}>['payload']
 type Props={
  row:ScopedRow;ctx:InboxContext;revision:number;selectedConnection:string|null;onSelectConnection:(v:string|null)=>void
@@ -70,7 +70,9 @@ function outcomeStorage(ctx:InboxContext,threadId:string){
 function cachedAttempt(key:string):Attempt|null{
  try{
   const raw=sessionStorage.getItem(key),v=JSON.parse(raw??'null') as Attempt|null
-  return v&&validId(v.key)&&['pending','uncertain','blocked','unconfirmed','denied'].includes(v.state)?v:null
+  if(!v||!validId(v.key)||!['pending','uncertain','blocked','unconfirmed','denied'].includes(v.state))return null
+  // Only a short technical code is kept; free text from an older build is dropped.
+  return typeof v.reason==='string'&&/^[a-z_]{1,64}$/.test(v.reason)?{...v,reason:v.reason}:{...v,reason:undefined}
  }catch{return null}
 }
 // Only the UUID/status are stored; never the contact, content, media,
@@ -215,7 +217,7 @@ export function ScopedActionPane({row,ctx,revision,selectedConnection,onSelectCo
    const result=await submitScopedAction(ctx,{scope,key:next.key,action:'send',payload:buildPayload()})
    if(result.state==='accepted'){
     finishAccepted(next.mode)
-   }else {persist({...next,state:result.state,code:result.code});if(result.state==='denied'||result.state==='blocked'){setPolicy(null);policyQueue.current?.wake(true)}}
+   }else {persist({...next,state:result.state,code:result.code,reason:result.reason});if(result.state==='denied'||result.state==='blocked'){setPolicy(null);policyQueue.current?.wake(true)}}
   }catch{persist({...next,state:'uncertain',code:'admission_unconfirmed'})}
   finally{sendLock.current=false;setBusy(false)}
  }
@@ -225,7 +227,7 @@ export function ScopedActionPane({row,ctx,revision,selectedConnection,onSelectCo
   try{
    const outcome=await inspectScopedAction(ctx,row.id,attempt.key)
    if(outcome.state==='accepted'){finishAccepted(attempt.mode)}
-   else persist({...attempt,state:outcome.state,code:outcome.code})
+   else persist({...attempt,state:outcome.state,code:outcome.code,reason:outcome.reason})
   }catch{persist({...attempt,state:'uncertain',code:'admission_unconfirmed'})}
   finally{setBusy(false)}
  }
@@ -342,7 +344,7 @@ export function ScopedActionPane({row,ctx,revision,selectedConnection,onSelectCo
   {mode==='template'&&isMeta&&<p className="text-xs text-muted-foreground" dir="auto">{template?template.name+' · '+template.language:t('actionSelectTemplate')}</p>}
   {mode==='interactive'&&isMeta&&<div className="max-h-44 overflow-y-auto rounded-lg border border-border p-2"><InteractiveBuilder value={interactive} onChange={setInteractive}/></div>}
   {attempt&&<div aria-live="polite" role="status" className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/60 px-3 py-2 text-xs">
-   <AlertTriangle className="size-4 shrink-0 text-muted-foreground"/><span className="min-w-0 flex-1">{t('actionState_'+attempt.state)}{attempt.code?' · '+attempt.code:''}</span>
+   <AlertTriangle className="size-4 shrink-0 text-muted-foreground"/><span className="min-w-0 flex-1">{t('actionState_'+attempt.state)}{attempt.code?' · '+attempt.code:''}{attempt.reason&&attempt.reason!==attempt.code?' · '+attempt.reason:''}</span>
    <Button size="sm" variant="outline" disabled={busy} onClick={()=>void inspect()}><RefreshCw className="me-1 size-3.5"/>{t('actionCheckOutcome')}</Button>
    {attempt.state==='blocked'&&<Button size="sm" variant="outline" disabled={busy} onClick={()=>persist(null)}>{t('actionNewAttempt')}</Button>}
   </div>}

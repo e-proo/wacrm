@@ -9,7 +9,9 @@ export type ScopedActionRequest=
  | {scope:ActionScope;key:string;action:'send';payload:{messageType:string;contentText?:string;mediaUrl?:string;filename?:string;templateName?:string;templateLanguage?:string;templateParams?:string[];templateMessageParams?:unknown;interactivePayload?:unknown;replyToMessageId?:string|null}}
  | {scope:ActionScope;key:string;action:'provider_read';messageId:string}
  | {scope:ActionScope;key:string;action:'reaction';messageId:string;emoji:string}
-export type ScopedActionOutcome={state:'accepted'|'pending'|'blocked'|'uncertain'|'denied'|'unconfirmed';code?:string;intent_id?:string;message_id?:string|null;replayed?:boolean}
+// `reason` is the server-classified cause of a proven local denial. It never
+// implies a provider request; it only explains why dispatch never started.
+export type ScopedActionOutcome={state:'accepted'|'pending'|'blocked'|'uncertain'|'denied'|'unconfirmed';code?:string;reason?:string;intent_id?:string;message_id?:string|null;replayed?:boolean}
 export class ScopedActionTransportUnknown extends Error{
  constructor(){super('Action outcome not confirmed; check the original request key before any new action');this.name='ScopedActionTransportUnknown'}
 }
@@ -20,7 +22,7 @@ function parseOutcome(v:unknown):ScopedActionOutcome {
  if(!v||typeof v!=='object')throw new ScopedActionTransportUnknown()
  const o=v as ScopedActionOutcome
  if(!['accepted','pending','blocked','uncertain','denied','unconfirmed'].includes(o.state))throw new ScopedActionTransportUnknown()
- return o
+ return typeof o.reason==='string'&&/^[a-z_]{1,64}$/.test(o.reason)?o:{...o,reason:undefined}
 }
 export async function submitScopedAction(ctx:InboxContext,request:ScopedActionRequest):Promise<ScopedActionOutcome>{
  if(!validId(request.key)||!validId(request.scope.threadId))throw new Error('Invalid scoped action identity')

@@ -11,6 +11,7 @@ vi.mock('./scoped-ui-gate',()=>({scopedInboxActionsEnabled:h.gate,scopedInboxEna
 vi.mock('./read-api',()=>({safeInboxMedia:()=>null}))
 import {performScopedAction,openScopedThread,getScopedAction} from './scoped-action-route'
 import {ForbiddenError} from '@/lib/auth/account'
+import {WhatsAppTransportError} from '@/lib/whatsapp/transport/types'
 const id=(n:number)=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0')
 const scope={threadId:id(1),channelId:id(2),connectionId:id(3),membershipId:id(4),provider:'openwa'}
 const body={scope,key:id(5),action:'send',payload:{messageType:'text',contentText:'fixture'}}
@@ -77,6 +78,17 @@ describe('explicit scoped action route',()=>{
   }
   expect(h.send).toHaveBeenCalledTimes(2)
   expect(h.fail).toHaveBeenCalledTimes(2)
+ })
+ it('reports the concrete local denial reason without a second dispatch',async()=>{
+  const log=vi.spyOn(console,'error').mockImplementation(()=>{})
+  h.send.mockRejectedValueOnce(new WhatsAppTransportError('connection_restricted','OpenWA route denied'))
+  h.fail.mockResolvedValueOnce('blocked')
+  const r=await performScopedAction(request(),scope.threadId)
+  expect(r.status).toBe(409)
+  expect(await r.json()).toMatchObject({state:'blocked',code:'pre_dispatch_denied',reason:'connection_restricted'})
+  expect(log).toHaveBeenCalledWith('[inbox-action] scoped action failed',expect.objectContaining({intent_id:id(6),action:'send',state:'blocked',reason:'connection_restricted'}))
+  expect(h.send).toHaveBeenCalledTimes(1)
+  log.mockRestore()
  })
 })
 

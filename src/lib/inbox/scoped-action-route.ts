@@ -3,6 +3,7 @@ import {requireRole,UnauthorizedError,ForbiddenError} from '@/lib/auth/account'
 import {supabaseAdmin} from '@/lib/automations/admin-client'
 import {checkRateLimit,rateLimitResponse,RATE_LIMITS} from '@/lib/rate-limit'
 import {sendMessageToConversation} from '@/lib/whatsapp/send-message'
+import {WhatsAppTransportError} from '@/lib/whatsapp/transport/types'
 import {allowsContent} from './provider-policy-model'
 import {evaluateInboxPolicy} from './provider-policy'
 import {claimInboxAction,failInboxAction} from './action-intents'
@@ -13,6 +14,16 @@ import {validId} from './scoped-list-model'
 const headers={'Cache-Control':'private, no-store, max-age=0','Vary':'Cookie'}
 const reply=(data:object,status=200)=>NextResponse.json(data,{status,headers})
 const fail=(status:number,code:string)=>reply({state:'denied',code},status)
+// A blocked action never reaches the provider, so the client only needs a stable
+// public code. The concrete cause must still be observable server-side: without
+// it every local denial looks identical and cannot be diagnosed.
+function failureReason(error:unknown){
+ if(error instanceof WhatsAppTransportError)return error.code
+ // SendMessageError carries the same stable `code` contract; read it structurally
+ // so classification never depends on class identity across module boundaries.
+ if(error&&typeof error==='object'&&'code'in error&&typeof (error as {code:unknown}).code==='string')return (error as {code:string}).code
+ return 'unexpected_error'
+}
 export async function performScopedAction(request:Request,threadId:string){
  try{
   const ctx=await requireRole('agent')
@@ -46,10 +57,12 @@ export async function performScopedAction(request:Request,threadId:string){
    }
    await runScopedNativeAction(db,ctx.supabase,actor,input,id,recipient)
    return reply({state:'accepted',intent_id:id,replayed:false})
-  }catch{
+  }catch(error){
    let state:'accepted'|'blocked'|'uncertain'='uncertain'
    try{state=await failInboxAction(db,actor,id)}catch{/* An unconfirmed outcome must never be reported as retryable. */}
-   return reply({state,intent_id:id,code:state==='blocked'?'pre_dispatch_denied':state==='uncertain'?'reconciliation_required':'accepted'},state==='accepted'?200:409)
+   const reason=failureReason(error)
+   console.error('[inbox-action] scoped action failed',{intent_id:id,action:input.kind,state,reason,detail:error instanceof Error?error.message.slice(0,200):String(error).slice(0,200)})
+   return reply({state,intent_id:id,code:state==='blocked'?'pre_dispatch_denied':state==='uncertain'?'reconciliation_required':'accepted',...(state==='blocked'?{reason}:{})},state==='accepted'?200:409)
   }
  }catch(e){return e instanceof UnauthorizedError?fail(401,'unauthorized'):e instanceof ForbiddenError?fail(403,'forbidden'):fail(503,'action_unavailable')}
 }
