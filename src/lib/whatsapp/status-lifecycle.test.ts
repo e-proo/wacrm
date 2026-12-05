@@ -29,6 +29,18 @@ describe('provider-neutral status lifecycle', () => {
     expect(parseOpenWAStatusEvent({ id: 'event-id', message: { id: 'true_123@lid_NATIVE', ack: 3 } }))
       .toMatchObject({ providerMessageId: 'true_123@lid_NATIVE', status: 'read' })
   })
+  it('preserves the exact live OpenWA provider ID and ignores a mismatching event ID', () => {
+    expect(parseOpenWAStatusEvent({
+      id: 'ack_event_not_the_message_id',
+      message: {
+        id: 'true_55950840987649@lid_3EB06F46699E9DEBAC8CF1',
+        ack: 2,
+      },
+    })).toEqual(expect.objectContaining({
+      providerMessageId: 'true_55950840987649@lid_3EB06F46699E9DEBAC8CF1',
+      status: 'delivered',
+    }))
+  })
   it('rejects unrecognized ACK values rather than guessing delivery', () => {
     expect(parseOpenWAStatusEvent({ messageId: 'm', ack: 0 })).toBeNull()
     expect(parseOpenWAStatusEvent({ messageId: 'm', ack: 99 })).toBeNull()

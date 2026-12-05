@@ -59,6 +59,9 @@ failure surfaced as the same generic `pre_dispatch_denied`.
 - `inbox-send-preflight.live.test.ts` (opt-in, `WACRM_INBOX_PREFLIGHT_LIVE=1`): runs the
   real pre-dispatch chain on TEST, stops before the reservation, and asserts the tables
   still reject non-service-role reads.
+- `status-lifecycle.test.ts`: regression for the live OpenWA provider ID
+  `true_55950840987649@lid_3EB06F46699E9DEBAC8CF1`; it proves that a mismatching webhook
+  event ID is not used as the message identity.
 
 ## 6. Verification state and authorization boundary
 
@@ -70,9 +73,26 @@ failure surfaced as the same generic `pre_dispatch_denied`.
   `blocked_reason=null` and recipient `55950840987649@lid`, and the final policy fence
   passed. The prior ingress-provenance row belongs to an expired membership
   (`5d6bb8b9-...`), so the current-session proof RPC is the active path.
-- Live message acceptance: not performed in this step; it requires one authorized send
-  from the Inbox followed by provider ACK, `messages` row and `provider_message_id`
-  verification. Production readiness is not claimed.
+- Live send on TEST (2026-12-05, user-authorized, one message): confirmed in the database
+  without a second send. Intent `c2a6fba2-c5e0-4014-8f0e-0ce93ff81af6` is
+  `accepted`, has `dispatch_started_at=2026-12-05 01:18:15.693747+00` and points to
+  message `b3e4fa49-c9e2-4ee6-9e37-248af38e21d3`. The message is `status=sent`,
+  `provider=openwa`, and has `provider_message_id=`
+  `true_55950840987649@lid_3EB06F46699E9DEBAC8CF1`.
+- Persistence and duplicate checks: exactly one `messages` row matches that provider
+  identifier; one canonical outbound row (`98c0dc3a-f9ea-4258-876f-158c65b05b45`)
+  links it through `source_message_id` and the same native/provider identifier.
+  The guardrail audit shows the expected `reserved` then `success` decisions at
+  01:18:11 and 01:18:18 UTC. No independent OpenWA ACK disposition was recorded for
+  this message; the available ACK audit and webhook rows are older or unrelated.
+- Acceptance boundary: implementation complete, TEST verified, and CI verified. The
+  live provider send is database-confirmed and the user reported delivery, but
+  independent Provider ACK evidence is still outstanding. `Production ready` is not
+  claimed.
+- Follow-up execution status: the new focused tests, typecheck, lint and new CI run are
+  not yet verified in this session because local `node`/`npm` execution returned
+  `Access is denied` and the GitHub remote check failed DNS. No commit, PR, migration,
+  permission change or additional send was performed.
 
 ## 7. CI verification (2026-12-05)
 
@@ -85,5 +105,7 @@ Both commits were pushed to `refactor/service-platform-v2`; head
 | [Migrations 47458344109](https://github.com/e-proo/wacrm/actions/runs/47458344109) (`Apply to a clean database`) | SUCCESS — no schema change, replay of the existing ledger |
 | [PR CI 47458337917](https://github.com/e-proo/wacrm/actions/runs/47458337917) | SUCCESS |
 
-Implementation complete and CI verified. TEST permissions and the pre-dispatch chain are
-verified read-only; live message acceptance remains outstanding.
+Implementation complete, TEST verified, and CI verified. The live send and persistence
+path are confirmed on TEST; independent Provider ACK/reconciliation evidence remains
+outstanding, so live acceptance is not fully proven and Production readiness is not
+claimed.
