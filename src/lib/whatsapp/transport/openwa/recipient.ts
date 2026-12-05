@@ -61,6 +61,10 @@ async function resolveLegacyRecipient(db: SupabaseClient, input: RecipientInput)
  * Current-ingress provenance wins; otherwise a current, unexpired, phone-bound
  * proof may resolve a historical LID. Cold phone fallback is allowed only when
  * this conversation has no OpenWA or unscoped inbound history.
+ * `db` is the caller-scoped client and is used for CRM rows that the actor may
+ * read under RLS. Channel, membership and ingress-provenance rows live in
+ * service-role-only tables, so they are read through `privilegedDb` with the
+ * same tenant/route filters applied.
  */
 async function resolveScopedRecipient(
   db: SupabaseClient,
@@ -121,7 +125,7 @@ async function resolveScopedRecipient(
   if (inboundError) unavailable('Cannot resolve OpenWA inbound chat identity', inboundError)
 
   if (inbound) {
-    const { data: provenance, error: provenanceError } = await db.from('inbox_message_memberships')
+    const { data: provenance, error: provenanceError } = await privilegedDb.from('inbox_message_memberships')
       .select('message_id')
       .eq('message_id', inbound.id)
       .eq('account_id', input.accountId)

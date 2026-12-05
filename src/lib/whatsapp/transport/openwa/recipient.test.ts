@@ -133,6 +133,32 @@ describe('account-, connection- and membership-scoped OpenWA recipient', () => {
     }))
   })
 
+  it('reads current-ingress provenance only through the privileged client', async () => {
+    const f = fixture({ provenance: true })
+
+    await expect(resolveOpenWAConversationRecipient(f.db, scoped, f.privilegedDb)).resolves.toBe(LID)
+
+    // inbox_message_memberships is service-role-only; a caller-scoped read fails
+    // with "permission denied" before any recipient can be resolved.
+    expect(f.from).not.toHaveBeenCalledWith('inbox_message_memberships')
+    expect(f.privilegedFrom).toHaveBeenCalledWith('inbox_message_memberships')
+    // The privileged read keeps every tenant and route filter of the caller path.
+    expect(f.filtersByTable.inbox_message_memberships?.[0]).toMatchObject({
+      message_id: 'message-1', account_id: 'acct-1', conversation_id: 'conv-1',
+      thread_id: 'thread-1', channel_id: 'channel-1', connection_id: 'conn-1',
+      membership_id: 'membership-1', provider: 'openwa', evidence_kind: 'verified_current_ingress',
+    })
+  })
+
+  it('never touches service-role-only tables through the caller-scoped client', async () => {
+    const f = fixture({ provenance: true })
+
+    await expect(resolveOpenWAConversationRecipient(f.db, scoped, f.privilegedDb)).resolves.toBe(LID)
+
+    const callerTables = f.from.mock.calls.map(([table]) => table)
+    expect(callerTables.filter((table) => ['whatsapp_channels', 'whatsapp_channel_memberships', 'inbox_message_memberships'].includes(table))).toEqual([])
+  })
+
   it('fails closed when the current-session proof conflicts with the historical LID', async () => {
     const f = fixture({ proof: '999999999999999@lid' })
     await expect(resolveOpenWAConversationRecipient(f.db, scoped)).rejects.toMatchObject({ code: 'connection_restricted' })
