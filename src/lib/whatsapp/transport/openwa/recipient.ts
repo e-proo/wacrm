@@ -65,7 +65,7 @@ async function resolveLegacyRecipient(db: SupabaseClient, input: RecipientInput)
 async function resolveScopedRecipient(
   db: SupabaseClient,
   input: RecipientInput & RecipientScope & { contactId: string },
-  proofDb: SupabaseClient,
+  privilegedDb: SupabaseClient,
 ): Promise<string> {
   const phone = input.fallbackPhone.replace(/\D/g, '')
   if (!/^[1-9][0-9]{6,14}$/.test(phone)) {
@@ -80,14 +80,14 @@ async function resolveScopedRecipient(
   ] = await Promise.all([
     db.from('contacts').select('id,phone_normalized')
       .eq('account_id', input.accountId).eq('id', input.contactId).maybeSingle(),
-    db.from('whatsapp_channel_memberships').select('id,channel_id,session_snapshot,instance_snapshot,valid_until')
+    privilegedDb.from('whatsapp_channel_memberships').select('id,channel_id,session_snapshot,instance_snapshot,valid_until')
       .eq('account_id', input.accountId).eq('provider', 'openwa')
       .eq('channel_id', input.channelId).eq('connection_id', input.connectionId)
       .eq('id', input.membershipId).is('valid_until', null).maybeSingle(),
     db.from('whatsapp_connections').select('id,status,session_id,instance_id,phone_identity,archived_at')
       .eq('account_id', input.accountId).eq('provider', 'openwa')
       .eq('id', input.connectionId).is('archived_at', null).maybeSingle(),
-    db.from('whatsapp_channels').select('id,identity_key')
+    privilegedDb.from('whatsapp_channels').select('id,identity_key')
       .eq('account_id', input.accountId).eq('provider', 'openwa')
       .eq('id', input.channelId).maybeSingle(),
   ])
@@ -153,7 +153,7 @@ async function resolveScopedRecipient(
   } catch (error) {
     unavailable('OpenWA recipient proof fingerprint key is unavailable', error)
   }
-  const { data: proof, error: proofError } = await proofDb.rpc('inbox_resolve_recipient_identity_proof', {
+  const { data: proof, error: proofError } = await privilegedDb.rpc('inbox_resolve_recipient_identity_proof', {
     p_account: input.accountId,
     p_contact: input.contactId,
     p_channel: input.channelId,
@@ -204,14 +204,15 @@ async function resolveScopedRecipient(
  * behavior; scoped Inbox calls additionally require current provenance or proof.
  */
 /**
- * Resolve an OpenWA recipient using the caller-scoped client for all row reads.
- * The optional proofDb is reserved for the server-only, service-role proof RPC;
- * it must never be exposed to the browser or used as a replacement for scope filters.
+ * Resolve an OpenWA recipient using the caller-scoped client for conversations,
+ * contacts and message-history reads. The server-only privileged client is used
+ * only for channel/membership metadata (service-role-only tables) and the proof
+ * RPC. Every privileged lookup retains the exact account and route scope filters.
  */
 export async function resolveOpenWAConversationRecipient(
   db: SupabaseClient,
   input: RecipientInput,
-  proofDb: SupabaseClient = db,
+  privilegedDb: SupabaseClient = db,
 ): Promise<string> {
   const { data: conversation, error: conversationError } = await db.from('conversations')
     .select('id,contact_id')
@@ -227,7 +228,7 @@ export async function resolveOpenWAConversationRecipient(
   const threadId = input.threadId
   if (typeof channelId === 'string' && typeof membershipId === 'string' && typeof threadId === 'string') {
     if (typeof conversation.contact_id !== 'string') denied('OpenWA Inbox conversation has no CRM contact')
-    return resolveScopedRecipient(db, { ...input, channelId, membershipId, threadId, contactId: conversation.contact_id }, proofDb)
+    return resolveScopedRecipient(db, { ...input, channelId, membershipId, threadId, contactId: conversation.contact_id }, privilegedDb)
   }
   return resolveLegacyRecipient(db, input)
 }

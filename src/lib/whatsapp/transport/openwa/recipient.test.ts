@@ -43,7 +43,7 @@ function fixture(options: {
     inbox_message_memberships: options.provenance ? { message_id: options.inbound?.id ?? 'message-1' } : null,
   }
   const filtersByTable: Record<string, Record<string, unknown>[]> = {}
-  const from = vi.fn((table: string) => {
+  const createFrom = () => vi.fn((table: string) => {
     const filters: Record<string, unknown> = {}
     const q = {
       select: vi.fn(() => q),
@@ -66,8 +66,15 @@ function fixture(options: {
     }
     return q
   })
+  const from = createFrom()
+  const privilegedFrom = createFrom()
   const rpc = vi.fn(async (_functionName: string, _args: Record<string, unknown>) => ({ data: options.proof === undefined ? LID : options.proof, error: options.rpcError ? { message: 'INBOX_RECIPIENT_PROOF_CONFLICT' } : null }))
-  return { db: { from, rpc } as unknown as SupabaseClient, from, rpc, filtersByTable }
+  const privilegedRpc = vi.fn(async (_functionName: string, _args: Record<string, unknown>) => ({ data: options.proof === undefined ? LID : options.proof, error: options.rpcError ? { message: 'INBOX_RECIPIENT_PROOF_CONFLICT' } : null }))
+  return {
+    db: { from, rpc } as unknown as SupabaseClient,
+    privilegedDb: { from: privilegedFrom, rpc: privilegedRpc } as unknown as SupabaseClient,
+    from, privilegedFrom, rpc, privilegedRpc, filtersByTable,
+  }
 }
 
 describe('account-, connection- and membership-scoped OpenWA recipient', () => {
@@ -96,17 +103,31 @@ describe('account-, connection- and membership-scoped OpenWA recipient', () => {
     }))
   })
 
-  it('uses a separate privileged client only for the server-only proof RPC', async () => {
+  it('uses the privileged client for server-only channel and membership reads plus the proof RPC', async () => {
     const f = fixture({ proof: LID })
-    const privilegedRpc = vi.fn(async () => ({ data: LID, error: null }))
-    const proofDb = { rpc: privilegedRpc } as unknown as SupabaseClient
 
-    await expect(resolveOpenWAConversationRecipient(f.db, scoped, proofDb)).resolves.toBe(LID)
+    await expect(resolveOpenWAConversationRecipient(f.db, scoped, f.privilegedDb)).resolves.toBe(LID)
 
+    // Conversation, contact and message history remain on the caller-scoped client.
     expect(f.from).toHaveBeenCalledWith('conversations')
     expect(f.from).toHaveBeenCalledWith('contacts')
+    expect(f.from).toHaveBeenCalledWith('messages')
+    expect(f.from).not.toHaveBeenCalledWith('whatsapp_channel_memberships')
+    expect(f.from).not.toHaveBeenCalledWith('whatsapp_channels')
+
+    // These tables are intentionally service-role-only; all reads remain tenant/route scoped.
+    expect(f.privilegedFrom).toHaveBeenCalledWith('whatsapp_channel_memberships')
+    expect(f.privilegedFrom).toHaveBeenCalledWith('whatsapp_channels')
+    expect(f.filtersByTable.whatsapp_channel_memberships?.[0]).toMatchObject({
+      account_id: 'acct-1', provider: 'openwa', channel_id: 'channel-1',
+      connection_id: 'conn-1', id: 'membership-1', 'valid_until?': null,
+    })
+    expect(f.filtersByTable.whatsapp_channels?.[0]).toMatchObject({
+      account_id: 'acct-1', provider: 'openwa', id: 'channel-1',
+    })
+
     expect(f.rpc).not.toHaveBeenCalled()
-    expect(privilegedRpc).toHaveBeenCalledWith('inbox_resolve_recipient_identity_proof', expect.objectContaining({
+    expect(f.privilegedRpc).toHaveBeenCalledWith('inbox_resolve_recipient_identity_proof', expect.objectContaining({
       p_account: 'acct-1', p_contact: 'contact-1', p_channel: 'channel-1',
       p_connection: 'conn-1', p_membership: 'membership-1',
     }))
