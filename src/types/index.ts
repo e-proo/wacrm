@@ -159,6 +159,8 @@ export type ConversationStatus = 'open' | 'pending' | 'closed';
 
 export interface Conversation {
   id: string;
+  /** Persisted tenant key (migration 017); older client-side projections may omit it. */
+  account_id?: string;
   user_id: string;
   contact_id: string;
   status: ConversationStatus;
@@ -187,7 +189,9 @@ export interface Conversation {
 // Notifications (migration 027)
 // ============================================================
 
-export type NotificationType = 'conversation_assigned';
+export type NotificationType =
+  | 'conversation_assigned'
+  | 'customer_intent_forwarded';
 
 export interface Notification {
   id: string;
@@ -392,7 +396,7 @@ export interface Deal {
 }
 
 export type BroadcastStatus = 'draft' | 'scheduled' | 'sending' | 'sent' | 'failed';
-export type RecipientStatus = 'pending' | 'sent' | 'delivered' | 'read' | 'replied' | 'failed';
+export type RecipientStatus = 'pending' | 'sending' | 'requires_reconciliation' | 'sent' | 'delivered' | 'read' | 'replied' | 'failed';
 
 export interface Broadcast {
   id: string;
@@ -447,6 +451,8 @@ export interface BroadcastRecipient {
    * Added in migration 038; null on rows created before it.
    */
   template_params?: string[] | null;
+  /** Immutable digits-only send destination, frozen at initial queue time. */
+  recipient_phone_snapshot?: string | null;
   created_at: string;
   contact?: Contact;
 }

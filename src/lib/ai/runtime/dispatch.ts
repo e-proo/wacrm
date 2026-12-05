@@ -1,33 +1,33 @@
 // Server-only by convention.
-import type { SupabaseClient } from '@supabase/supabase-js'
 import { supabaseAdmin } from '../admin-client'
 import { loadConversationAiState, loadRoutingSnapshotAdmin } from './repositories'
 import { routeInboundMessage } from './router'
-import { runAgentLoop } from './agent-loop'
 import { engineSendText } from '@/lib/automations/meta-send'
-import type { ChatMessage } from '../types'
+import { OpenWAPreDispatchDenied } from '@/lib/whatsapp/transport/guardrails'
+import { deliverActiveBusinessEventNotifications } from '@/lib/services/platform/business-event-delivery'
+import { loadAccountRuntimePolicy } from './runtime-policy'
+import { canonicalizeE164 } from './phone-e164'
 import {
-  executeCoverageCheckAvailability,
-  executeExchangeRatesGetCurrent,
-  executePricingCalculateQuote,
-  executeServicesGet,
-  executeServicesSearch,
-  executeServicesMatchRequest,
-  executeIntentsRecord,
-  executeIntentsSearch,
-  executeCoverageFindOffers,
-  executeCoverageGetRates,
-  executeCoverageProposeOffer,
-  type ToolContext,
-  type ToolResult,
-} from '../tools/executors'
-import { recordToolAttempt } from './tool-attempt-audit'
+  claimAgentExecution,
+  loadAgentExecutionRevision,
+  runClaimedAgentExecution,
+  type AgentExecutionContext,
+  type AgentExecutionResult,
+} from './execution'
+import { handleCoverageSupplierTaskReply } from '@/lib/services/coverage/supplier-task-workflow'
+import { evaluateCurrentTaskCompletion } from '../tasks/current-platform'
+import {
+  applyAgentHumanHandoff,
+  localizedAdminFallback,
+  localizedHandoffAcknowledgement,
+} from './handoff-service'
 import type {
   AccountId,
   AiAgentRevision,
   RoutingDecision,
   RoutingSnapshot,
-  ToolGrantPermission,
+  TaskReplyRoutingSignal,
+  TrustedAdminIdentity,
   Uuid,
 } from './multi-agent-types'
 
@@ -71,6 +71,10 @@ export interface MultiAgentPreCheckArgs {
   conversationId: Uuid
   senderAddress: string
   hasHumanAssignee: boolean
+  inboxId?: string | null
+  tags?: ReadonlyArray<string>
+  language?: string | null
+  taskReply?: TaskReplyRoutingSignal | null
 }
 
 export async function shouldRouteToMultiAgent(
@@ -78,10 +82,12 @@ export async function shouldRouteToMultiAgent(
 ): Promise<boolean> {
   try {
     const db = supabaseAdmin()
-    const [conversationAiState, snapshot] = await Promise.all([
+    const [conversationAiState, snapshot, policy] = await Promise.all([
       loadConversationAiState(db, args.conversationId),
       loadRoutingSnapshotAdmin(args.accountId),
+      loadAccountRuntimePolicy(db, args.accountId),
     ])
+    if (policy.killSwitch || !policy.multiAgentEnabled) return false
     const decision = routeInboundMessage(
       {
         accountId: args.accountId,
@@ -89,7 +95,11 @@ export async function shouldRouteToMultiAgent(
         senderAddress: args.senderAddress,
         conversationAiState,
         hasHumanAssignee: args.hasHumanAssignee,
-        multiAgentEnabled: true,
+        multiAgentEnabled: policy.multiAgentEnabled,
+        inboxId: args.inboxId ?? null,
+        tags: args.tags ?? [],
+        language: args.language ?? null,
+        taskReply: args.taskReply ?? null,
       },
       snapshot,
     )
@@ -98,6 +108,29 @@ export async function shouldRouteToMultiAgent(
     console.error('[ai dispatch] pre-check failed, falling back to legacy:', err)
     return false
   }
+}
+
+/**
+ * Resolve a trusted WhatsApp administrator BEFORE customer Flows and
+ * Automations run. Deliberately throws when the routing snapshot cannot be
+ * loaded so the webhook can fail closed instead of treating an unknown
+ * sender plane as a customer message.
+ */
+export async function resolveTrustedAdminIdentity(input: {
+  accountId: AccountId
+  senderAddress: string
+}): Promise<TrustedAdminIdentity | null> {
+  const canonical = canonicalizeE164(input.senderAddress)
+  if (!canonical) return null
+  const snapshot = await loadRoutingSnapshotAdmin(input.accountId)
+  return (
+    snapshot.trustedIdentities.find(
+      (identity) =>
+        identity.status === 'active' &&
+        identity.channel === 'whatsapp' &&
+        identity.normalizedAddress === canonical,
+    ) ?? null
+  )
 }
 
 export interface DispatchInboundArgs {
@@ -116,6 +149,10 @@ export interface DispatchInboundArgs {
   multiAgentEnabled: boolean
   /** Worker identity used to claim the run lease. */
   workerId: string
+  inboxId?: string | null
+  tags?: ReadonlyArray<string>
+  language?: string | null
+  taskReply?: TaskReplyRoutingSignal | null
 }
 
 export interface DispatchInboundResult {
@@ -144,6 +181,9 @@ export async function dispatchInboundToAiAgent(
     }
 
     const db = supabaseAdmin()
+    const policy = await loadAccountRuntimePolicy(db, args.accountId)
+    if (policy.killSwitch) return skip('account_kill_switch')
+    if (!policy.multiAgentEnabled) return skip('account_multi_agent_disabled')
 
     const conversationAiState = await loadConversationAiState(
       db,
@@ -159,7 +199,11 @@ export async function dispatchInboundToAiAgent(
         senderAddress: args.senderAddress,
         conversationAiState,
         hasHumanAssignee: args.hasHumanAssignee,
-        multiAgentEnabled: args.multiAgentEnabled,
+        multiAgentEnabled: args.multiAgentEnabled && policy.multiAgentEnabled,
+        inboxId: args.inboxId ?? null,
+        tags: args.tags ?? [],
+        language: args.language ?? null,
+        taskReply: args.taskReply ?? null,
       },
       snapshot,
     )
@@ -198,6 +242,12 @@ async function createAgentRunRow(
   args: DispatchInboundArgs,
   decision: Extract<RoutingDecision, { action: 'route' }>,
 ): Promise<Uuid | null> {
+  if (decision.taskReply) {
+    // Reply correlation already created the run atomically with the target
+    // transition. Reuse that durable row instead of racing create_agent_run.
+    return decision.taskReply.runId
+  }
+
   const db = supabaseAdmin()
   const { data, error } = await db.rpc('create_agent_run', {
     p_account_id: args.accountId,
@@ -217,6 +267,103 @@ async function createAgentRunRow(
   return data as Uuid | null
 }
 
+/**
+ * Resume a durable queued run outside the webhook request. All routing
+ * references come from the frozen ai_agent_runs row; conversation/contact
+ * reads are only used to reconstruct send/context metadata.
+ */
+export async function resumeQueuedAgentRun(
+  runId: Uuid,
+  workerId: string,
+): Promise<'succeeded' | 'handoff' | 'failed' | 'lost'> {
+  const db = supabaseAdmin()
+  const { data: run, error: runError } = await db
+    .from('ai_agent_runs')
+    .select(
+      'id, account_id, conversation_id, inbound_message_id, ai_agent_id, agent_revision_id, provider_connection_id, route_id, route_reason, plane, status, run_mode, task_id, task_target_id, trigger_type, trigger_ref, counterparty_role',
+    )
+    .eq('id', runId)
+    .maybeSingle()
+  if (runError) throw runError
+  if (!run) return 'lost'
+  if (run.status === 'succeeded') return 'succeeded'
+  if (run.status !== 'queued' && run.status !== 'claimed') return 'lost'
+  if (run.run_mode !== 'inbound' || !run.inbound_message_id) return 'lost'
+
+  const [conversationRes, configRes, snapshot] = await Promise.all([
+    db
+      .from('conversations')
+      .select('id, contact_id, assigned_agent_id')
+      .eq('id', run.conversation_id)
+      .maybeSingle(),
+    db
+      .from('whatsapp_config')
+      .select('user_id')
+      .eq('account_id', run.account_id)
+      .maybeSingle(),
+    loadRoutingSnapshotAdmin(run.account_id),
+  ])
+  if (conversationRes.error) throw conversationRes.error
+  if (configRes.error) throw configRes.error
+  if (!conversationRes.data) return 'failed'
+
+  const contactId = conversationRes.data.contact_id as string | null
+  const { data: contact, error: contactError } = contactId
+    ? await db
+        .from('contacts')
+        .select('phone')
+        .eq('account_id', run.account_id)
+        .eq('id', contactId)
+        .maybeSingle()
+    : { data: null, error: null }
+  if (contactError) throw contactError
+
+  const taskReply: TaskReplyRoutingSignal | undefined =
+    run.trigger_type === 'task_reply' &&
+    run.task_id &&
+    run.task_target_id
+      ? {
+          runId: run.id,
+          taskId: run.task_id,
+          taskTargetId: run.task_target_id,
+          agentId: run.ai_agent_id,
+          revisionId: run.agent_revision_id,
+          providerConnectionId: run.provider_connection_id,
+          counterpartyRole: run.counterparty_role ?? 'task_counterparty',
+          correlationMethod: run.trigger_ref ?? 'durable_worker_resume',
+        }
+      : undefined
+
+  const decision: Extract<RoutingDecision, { action: 'route' }> = {
+    action: 'route',
+    plane: run.plane as 'admin' | 'customer',
+    agentId: run.ai_agent_id,
+    revisionId: run.agent_revision_id,
+    providerConnectionId: run.provider_connection_id,
+    reason: run.route_reason ?? 'durable_worker_resume',
+    routeId: run.route_id,
+    ...(taskReply ? { taskReply } : {}),
+  }
+  return executeAgentRun(
+    {
+      accountId: run.account_id,
+      conversationId: run.conversation_id,
+      inboundMessageId: run.inbound_message_id,
+      contactId,
+      configOwnerUserId: configRes.data?.user_id ?? null,
+      senderAddress: contact?.phone ?? '',
+      hasHumanAssignee: Boolean(conversationRes.data.assigned_agent_id),
+      multiAgentEnabled: true,
+      workerId,
+      taskReply,
+    },
+    runId,
+    decision,
+    snapshot,
+    workerId,
+  )
+}
+
 async function executeAgentRun(
   args: DispatchInboundArgs,
   runId: Uuid,
@@ -225,197 +372,378 @@ async function executeAgentRun(
   workerId: string,
 ): Promise<'succeeded' | 'handoff' | 'failed' | 'lost'> {
   const db = supabaseAdmin()
-  const claimed = await db.rpc('claim_agent_run', {
-    p_run_id: runId,
-    p_claimed_by: workerId,
-    // Lease must comfortably exceed AI_REQUEST_TIMEOUT_MS (default
-    // 30s; reasoning models are configured to 120s) — a lease that
-    // expires mid-run lets the recovery worker reclaim the run and
-    // duplicate an in-flight provider call.
-    p_lease_secs: 300,
-  })
-  if (claimed.error) {
-    console.error('[ai dispatch] claim_agent_run failed:', claimed.error)
-    return 'lost'
-  }
-  if (claimed.data !== 'claimed') {
+
+  const claim = await claimAgentExecution({ runId, workerId, leaseSeconds: 300 })
+  if (claim !== 'claimed') {
     console.info('[ai dispatch] claim lost (another worker?) run=' + runId.slice(0, 8))
     return 'lost'
   }
   console.info('[ai dispatch] claimed run=' + runId.slice(0, 8))
 
-  // Load the frozen revision snapshot for this run. No join: the
-  // purpose comes from the routing snapshot via the caller (the two
-  // tables share TWO FKs, so an embedded ai_agents(...) is ambiguous
-  // to PostgREST — PGRST201).
-  const { data: revision, error: revErr } = await db
-    .from('ai_agent_revisions')
-    .select(
-      'id, agent_id, status, model, system_prompt, response_style, language_policy, temperature, max_output_tokens, max_tool_rounds, max_ai_replies_per_conversation, handoff_human_member_id',
-    )
-    .eq('id', decision.revisionId)
-    .maybeSingle()
-  if (revErr || !revision) {
-    console.error('[ai dispatch] revision load failed:', revErr)
-    await markRun(db, args.accountId, runId, 'failed', 'REVISION_NOT_FOUND')
-    return 'failed'
-  }
-  // Map the snake_case row onto the camelCase revision type
-  // EXPLICITLY. A blind `as AiAgentRevision` cast silently yields
-  // undefined for maxToolRounds => the tool loop executed ZERO
-  // rounds => 'failed' with no error (this exact bug).
-  const rawRev = revision as {
-    id: string
-    agent_id: string
-    status: string
-    model: string
-    system_prompt: string | null
-    response_style: string
-    language_policy: string
-    temperature: number | null
-    max_output_tokens: number | null
-    max_tool_rounds: number
-    max_ai_replies_per_conversation: number
-    handoff_human_member_id: string | null
-  }
-  const rev: AiAgentRevision = {
-    id: rawRev.id,
+  const revisionResult = await loadAgentExecutionRevision({
     accountId: args.accountId,
-    agentId: rawRev.agent_id ?? decision.agentId,
-    revisionNumber: 0,
-    status: (rawRev.status as AiAgentRevision['status']) ?? 'published',
+    agentId: decision.agentId,
+    revisionId: decision.revisionId,
     providerConnectionId: decision.providerConnectionId,
-    model: rawRev.model,
-    systemPrompt: rawRev.system_prompt,
-    responseStyle: (rawRev.response_style as AiAgentRevision['responseStyle']) ?? 'balanced',
-    languagePolicy: rawRev.language_policy ?? 'auto',
-    temperature: rawRev.temperature ?? null,
-    maxOutputTokens: rawRev.max_output_tokens ?? null,
-    maxToolRounds: rawRev.max_tool_rounds ?? 0,
-    maxAiRepliesPerConversation: rawRev.max_ai_replies_per_conversation ?? 3,
-    handoffHumanMemberId: rawRev.handoff_human_member_id ?? null,
-    settings: {},
-    createdAt: '',
-    publishedAt: null,
-    publishedBy: null,
-    rejectionReason: null,
-  }
-  console.info(
-    `[ai dispatch] revision=${rev.id.slice(0, 8)} model=${rev.model} rounds=${rev.maxToolRounds} prompt=${rev.systemPrompt ? rev.systemPrompt.length + 'ch' : 'empty'}`,
-  )
-
-  // Conversation history for grounding. NOTE the real column
-  // names: sender_type ('customer'|'agent'|'bot') and content_text
-  // — NOT role/content. bot+agent senders map to 'assistant'.
-  const { data: convMsgs, error: msgErr } = await db
-    .from('messages')
-    .select('sender_type, content_text, created_at')
-    .eq('conversation_id', args.conversationId)
-    .order('created_at', { ascending: true })
-  if (msgErr) {
-    console.error('[ai dispatch] messages load failed:', msgErr)
-    await markRun(db, args.accountId, runId, 'failed', 'MESSAGES_LOAD_FAILED')
+  })
+  if (!revisionResult.ok) {
+    await markRun(db, args.accountId, runId, 'failed', revisionResult.error)
     return 'failed'
   }
-  const history: ChatMessage[] = (convMsgs ?? [])
-    .slice(-20)
-    .map((m) => {
-      const r = m as { sender_type: string; content_text: string | null }
-      return {
-        role: (r.sender_type === 'customer' ? 'user' : 'assistant') as ChatMessage['role'],
-        content: String(r.content_text ?? ''),
-      }
-    })
-    .filter((m) => m.content.trim().length > 0)
-  console.info(
-    `[ai dispatch] history=${history.length} msgs, purpose=${snapshot.agents.find((entry: { agent: { id: string; purpose: string } }) => entry.agent.id === decision.agentId)?.agent.purpose ?? 'custom'}`,
-  )
+  const revision = revisionResult.revision
 
-  // The send needs an audit identity — fail BEFORE claiming a
-  // reply slot or marking succeeded.
+  // Sending is inbound-entrypoint policy, not part of the generic execution
+  // runtime. Fail before generation if this channel cannot audit a send.
   if (!args.configOwnerUserId) {
     console.error('[ai dispatch] no configOwnerUserId — cannot send')
     await markRun(db, args.accountId, runId, 'failed', 'NO_CONFIG_OWNER')
     return 'failed'
   }
 
-  // Per-conversation reply cap — same atomic slot claim the legacy
-  // path uses, so both paths share one budget per thread.
-  const { data: slot, error: slotErr } = await db.rpc('claim_ai_reply_slot', {
-    conversation_id: args.conversationId,
-    max_replies: rev.maxAiRepliesPerConversation ?? 3,
-  })
-  if (slotErr) {
-    console.error('[ai dispatch] claim_ai_reply_slot failed:', slotErr)
-    await markRun(db, args.accountId, runId, 'failed', 'SLOT_CLAIM_FAILED')
-    return 'failed'
-  }
-  if (slot !== true) {
-    console.info('[ai dispatch] reply slot lost/cap reached run=' + runId.slice(0, 8))
-    await markRun(db, args.accountId, runId, 'failed', 'REPLY_SLOT_LOST')
-    return 'failed'
+  // Preserve the existing customer reply-cap semantics for ordinary inbound
+  // support. A correlated Task reply belongs to the Task Platform and is
+  // bounded by target/task attempt + follow-up policies instead.
+  if (decision.plane === 'customer' && !decision.taskReply) {
+    const { data: slot, error: slotErr } = await db.rpc('claim_ai_reply_slot', {
+      conversation_id: args.conversationId,
+      max_replies: revision.maxAiRepliesPerConversation ?? 3,
+    })
+    if (slotErr) {
+      console.error('[ai dispatch] claim_ai_reply_slot failed:', slotErr)
+      await markRun(db, args.accountId, runId, 'failed', 'SLOT_CLAIM_FAILED')
+      return 'failed'
+    }
+    if (slot !== true) {
+      console.info('[ai dispatch] reply slot lost/cap reached run=' + runId.slice(0, 8))
+      await markRun(db, args.accountId, runId, 'failed', 'REPLY_SLOT_LOST')
+      return 'failed'
+    }
+  } else if (decision.taskReply) {
+    console.info(
+      '[ai dispatch] task reply uses task limits run=' + runId.slice(0, 8),
+    )
+  } else {
+    console.info(
+      '[ai dispatch] admin plane bypasses customer reply cap run=' +
+        runId.slice(0, 8),
+    )
   }
 
-  const loop = await runAgentLoop({
+  const trustedAdmin =
+    decision.plane === 'admin'
+      ? snapshot.trustedIdentities.find(
+          (identity) =>
+            identity.status === 'active' &&
+            identity.normalizedAddress === canonicalizeE164(args.senderAddress),
+        ) ?? null
+      : null
+
+  const context: AgentExecutionContext = {
     accountId: args.accountId,
     runId,
+    mode: 'inbound',
     agentId: decision.agentId,
-    agentPurpose:
-      snapshot.agents.find((entry: { agent: { id: string; purpose: string } }) => entry.agent.id === decision.agentId)?.agent
-        .purpose ?? 'custom',
-    revision: rev,
-    messages: history,
+    revisionId: decision.revisionId,
+    conversationId: args.conversationId,
     contactId: args.contactId,
-  })
-  console.info(
-    `[ai dispatch] loop=${loop.status} tools=${loop.toolCalls.length} text=${loop.text ? loop.text.length + 'ch' : 'null'}`,
-  )
+    taskId: decision.taskReply?.taskId ?? null,
+    taskTargetId: decision.taskReply?.taskTargetId ?? null,
+    plane: decision.plane,
+    counterpartyRole:
+      decision.taskReply?.counterpartyRole ??
+      (decision.plane === 'admin' ? 'administrator' : 'customer'),
+    channel: 'whatsapp',
+    sourceMessageId: args.inboundMessageId,
+  }
 
-  // Handoff → mirror the legacy behaviour: stop auto-replying and
-  // leave the thread for a human.
-  if (loop.status === 'handoff') {
-    await db
-      .from('conversations')
-      .update({ ai_autoreply_disabled: true })
-      .eq('id', args.conversationId)
+  // Coverage supplier replies have a durable, operator-reviewable business
+  // protocol: amount → negotiated commission → settlement details → explicit
+  // confirmation → native Change Request. Plain model prose is not evidence
+  // that a quote was submitted or approved. Historic non-Coverage Tasks still
+  // use the regular native-tool agent loop.
+  let supplierTurn: Awaited<ReturnType<typeof handleCoverageSupplierTaskReply>> = null
+  if (decision.taskReply) {
+    try {
+      supplierTurn = await handleCoverageSupplierTaskReply({
+        accountId: args.accountId,
+        taskId: decision.taskReply.taskId,
+        taskTargetId: decision.taskReply.taskTargetId,
+        runId, contactId: args.contactId,
+        conversationId: args.conversationId,
+        sourceMessageId: args.inboundMessageId,
+      })
+    } catch (error) {
+      console.error('[ai dispatch] supplier Task workflow failed:', error)
+      await markRun(db, args.accountId, runId, 'failed', 'SUPPLIER_WORKFLOW_FAILED')
+      return 'failed'
+    }
+  }
+  const execution: AgentExecutionResult = supplierTurn
+    ? {
+        status: 'message_ready',
+        customerMessage: supplierTurn.text,
+        taskOutcome: supplierTurn.outcome ?? null,
+        nextActionHint: null, toolCalls: [], error: null,
+        usage: { inputTokens: 0, outputTokens: 0 },
+        latestUserMessage: '',
+      }
+    : await runClaimedAgentExecution({
+        context,
+        revision,
+        trustedAdminIdentityId: trustedAdmin?.id ?? null,
+        trustedAdminCapabilities: trustedAdmin?.allowedCapabilities ?? [],
+      })
+
+  if (decision.taskReply && execution.taskOutcome) {
+    const outcomeState = await db.rpc('record_agent_task_target_outcome', {
+      p_run_id: runId,
+      p_outcome: execution.taskOutcome.outcome,
+      p_detail: execution.taskOutcome.detail,
+    })
+
+    if (outcomeState.error || outcomeState.data !== true) {
+      console.error(
+        '[ai dispatch] task target outcome persistence failed:',
+        outcomeState.error,
+      )
+
+      const paused = await db.rpc('pause_agent_task_targets_for_human', {
+        p_account_id: args.accountId,
+        p_conversation_id: args.conversationId,
+        p_actor_id: 'task-outcome-state-guard',
+        p_reason: 'task_target_outcome_persist_failed',
+      })
+      if (paused.error) {
+        console.error(
+          '[ai dispatch] task outcome fail-closed pause failed:',
+          paused.error,
+        )
+      }
+
+      await markRun(
+        db,
+        args.accountId,
+        runId,
+        'failed',
+        'TASK_TARGET_OUTCOME_PERSIST_FAILED',
+      )
+      return 'failed'
+    }
+
+    try {
+      await evaluateCurrentTaskCompletion(decision.taskReply.taskId)
+    } catch (completionError) {
+      console.error(
+        '[ai dispatch] task completion policy evaluation after target outcome failed:',
+        completionError,
+      )
+    }
+  }
+
+  // Proposal tools may commit customer-facing business events transactionally
+  // before the model produces its final reply. Flush only events correlated to
+  // this run so the durable business event remains the authoritative response.
+  let correlatedBusinessEventMessageId: string | null = null
+  if (
+    decision.plane === 'customer' &&
+    execution.toolCalls.some((call) => call.ok)
+  ) {
+    try {
+      const delivery = await deliverActiveBusinessEventNotifications({
+        accountId: args.accountId,
+        userId: args.configOwnerUserId,
+        correlationId: runId,
+        limit: 20,
+      })
+      if (delivery.claimed > 0) {
+        console.info(
+          `[ai dispatch] correlated business events claimed=${delivery.claimed} sent=${delivery.sent} reconcile=${delivery.reconciliation} failed=${delivery.failed}`,
+        )
+      }
+      if (delivery.sent > 0 && delivery.lastLocalMessageId) {
+        correlatedBusinessEventMessageId = delivery.lastLocalMessageId
+      }
+    } catch (deliveryError) {
+      console.error('[ai dispatch] correlated business event delivery failed:', deliveryError)
+    }
+  }
+
+  const latestInbound = execution.latestUserMessage
+
+  if (execution.status === 'needs_human' && decision.plane === 'customer') {
+    const summary = `AI handoff after customer message: ${latestInbound}`
+    try {
+      const handoff = await applyAgentHumanHandoff({
+        db,
+        accountId: args.accountId,
+        runId,
+        conversationId: args.conversationId,
+        contactId: args.contactId,
+        targetUserId: revision.handoffHumanMemberId,
+        summary,
+      })
+      console.info(
+        `[ai dispatch] handoff assigned=${handoff.assignedUserId ?? 'none'} changed=${handoff.assignmentChanged} explicit_notification=${handoff.explicitNotificationCreated}`,
+      )
+    } catch (handoffErr) {
+      console.error('[ai dispatch] handoff assignment failed:', handoffErr)
+      await markRun(db, args.accountId, runId, 'failed', 'HANDOFF_ASSIGNMENT_FAILED')
+      return 'failed'
+    }
+
+    if (args.contactId) {
+      try {
+        await engineSendText({
+          accountId: args.accountId,
+          userId: args.configOwnerUserId,
+          conversationId: args.conversationId,
+          contactId: args.contactId,
+          text: localizedHandoffAcknowledgement(latestInbound),
+          aiAgentRunId: runId,
+        })
+      } catch (sendErr) {
+        console.error('[ai dispatch] handoff acknowledgement send failed:', sendErr)
+      }
+    }
     await markRun(db, args.accountId, runId, 'handoff_requested')
     return 'handoff'
   }
 
-  if (loop.status === 'failed' || !loop.text) {
-    await markRun(db, args.accountId, runId, 'failed', loop.error ?? 'EMPTY_REPLY')
+  // A trusted administrator is already the human authority. Model-level
+  // customer handoff semantics must never turn an admin message into silence.
+  const effectiveText =
+    execution.status === 'needs_human' && decision.plane === 'admin'
+      ? execution.customerMessage || localizedAdminFallback(latestInbound)
+      : execution.customerMessage
+
+  if (execution.status === 'failed' || !effectiveText) {
+    await markRun(
+      db,
+      args.accountId,
+      runId,
+      'failed',
+      execution.error ?? 'EMPTY_REPLY',
+    )
     return 'failed'
   }
 
-  // Persist the run as succeeded BEFORE the network send so a
-  // crash mid-send still leaves the answer auditable (and the
-  // idempotency key prevents any retry from double-sending).
-  await db
+  if (correlatedBusinessEventMessageId) {
+    const { data: completed, error: completeErr } = await db
+      .from('ai_agent_runs')
+      .update({
+        status: 'succeeded',
+        completed_at: new Date().toISOString(),
+        outbound_message_id: correlatedBusinessEventMessageId,
+        input_tokens: execution.usage.inputTokens,
+        output_tokens: execution.usage.outputTokens,
+        error_code: null,
+      })
+      .eq('id', runId)
+      .eq('status', 'claimed')
+      .select('id')
+      .maybeSingle()
+    if (completeErr || !completed) {
+      console.error('[ai dispatch] business-event run completion CAS failed:', completeErr)
+      return 'lost'
+    }
+    console.info(
+      `[ai dispatch] business event already replied run=${runId.slice(0, 8)} local_message=${correlatedBusinessEventMessageId.slice(0, 8)}; suppressing model reply`,
+    )
+    return 'succeeded'
+  }
+
+  console.info('[ai dispatch] sending reply via WhatsApp...')
+  let sent: Awaited<ReturnType<typeof engineSendText>>
+  try {
+    sent = await engineSendText({
+      accountId: args.accountId,
+      userId: args.configOwnerUserId,
+      conversationId: args.conversationId,
+      contactId: args.contactId ?? '',
+      text: effectiveText,
+      aiAgentRunId: runId,
+    })
+  } catch (sendErr) {
+    if (sendErr instanceof OpenWAPreDispatchDenied) {
+      // Policy denial is before provider dispatch. Persist a useful, stable
+      // failure code instead of losing the diagnosis as generic SEND_FAILED.
+      console.warn('[ai dispatch] WhatsApp pre-dispatch denied', {
+        run: runId.slice(0, 8), code: sendErr.denialReason ?? sendErr.code,
+        message: sendErr.message,
+        providerDispatchAttempted: false,
+      })
+      const code = sendErr.denialReason === 'pilot_recipient_not_allowlisted'
+        ? 'PILOT_RECIPIENT_NOT_APPROVED'
+        : 'OPENWA_PRE_DISPATCH_DENIED'
+      await markRun(db, args.accountId, runId, 'failed', code)
+    } else {
+      console.error('[ai dispatch] WhatsApp send failed:', sendErr)
+      await markRun(db, args.accountId, runId, 'failed', 'SEND_FAILED')
+    }
+    return 'failed'
+  }
+
+  if (decision.taskReply) {
+    const taskReplyState = await db.rpc('complete_agent_task_reply_turn', {
+      p_run_id: runId,
+      p_local_message_id: sent.local_message_id,
+    })
+    if (taskReplyState.error || taskReplyState.data !== true) {
+      console.error(
+        '[ai dispatch] task reply target state persistence failed:',
+        taskReplyState.error,
+      )
+
+      // A reply already left the transport boundary. Fail closed by pausing
+      // this conversation's Task Targets so the orchestrator cannot emit a
+      // second automated follow-up from stale state.
+      const paused = await db.rpc('pause_agent_task_targets_for_human', {
+        p_account_id: args.accountId,
+        p_conversation_id: args.conversationId,
+        p_actor_id: 'task-reply-state-guard',
+        p_reason: 'task_reply_state_persist_failed',
+      })
+      if (paused.error) {
+        console.error(
+          '[ai dispatch] task reply fail-closed pause failed:',
+          paused.error,
+        )
+      }
+
+      await markRun(
+        db,
+        args.accountId,
+        runId,
+        'failed',
+        'TASK_REPLY_STATE_PERSIST_FAILED',
+      )
+      return 'failed'
+    }
+  }
+
+  const { data: completed, error: completeErr } = await db
     .from('ai_agent_runs')
-    .update({ status: 'succeeded', completed_at: new Date().toISOString() })
+    .update({
+      status: 'succeeded',
+      completed_at: new Date().toISOString(),
+      outbound_message_id: sent.local_message_id,
+      input_tokens: execution.usage.inputTokens,
+      output_tokens: execution.usage.outputTokens,
+      error_code: null,
+    })
     .eq('id', runId)
     .eq('status', 'claimed')
-
-  // LIVE SEND via the shared engine channel (service-role scoped,
-  // account-verified contact + WhatsApp config, phone-variant
-  // retry built in).
-  console.info('[ai dispatch] sending reply via WhatsApp...')
-  const sent = await engineSendText({
-    accountId: args.accountId,
-    userId: args.configOwnerUserId,
-    conversationId: args.conversationId,
-    contactId: args.contactId ?? '',
-    text: loop.text,
-  })
-
-  await db
-    .from('ai_agent_runs')
-    .update({ outbound_message_id: sent.whatsapp_message_id })
-    .eq('id', runId)
+    .select('id')
+    .maybeSingle()
+  if (completeErr || !completed) {
+    console.error('[ai dispatch] run completion CAS failed:', completeErr)
+    return 'lost'
+  }
   console.info(`[ai dispatch] SENT run=${runId.slice(0, 8)} wa_id=${sent.whatsapp_message_id}`)
 
   return 'succeeded'
 }
+
 
 async function markRun(
   db: ReturnType<typeof supabaseAdmin>,
@@ -458,242 +786,8 @@ async function markRun(
 // whether it can echo the message verbatim to the customer.
 // ------------------------------------------------------------
 
-export interface ToolInvocation {
-  toolKey: string
-  /** Permission the model claims it needs. Must be 'read' for
-   *  every tool Phase 3 ships. */
-  permission: ToolGrantPermission
-  args: Record<string, unknown>
-  /** Round number in the agent's loop, starting at 1. */
-  round: number
-}
-
-export interface ToolExecutionOutcome {
-  toolKey: string
-  round: number
-  result: ToolResult
-  toolFound: boolean
-  granted: boolean
-  roundsExhausted: boolean
-}
-
-export async function executeTool(
-  ctx: ToolContext & { revision: AiAgentRevision | null },
-  invocation: ToolInvocation,
-): Promise<ToolExecutionOutcome> {
-  const baseOutcome = {
-    toolKey: invocation.toolKey,
-    round: invocation.round,
-  }
-
-  const audit = async (input: {
-    status: 'accepted' | 'denied' | 'succeeded' | 'failed'
-    errorCode?: string
-    toolVersion?: number
-    durationMs?: number
-  }) => recordToolAttempt({
-    accountId: ctx.accountId,
-    runId: ctx.runId,
-    agentId: ctx.agentId ?? null,
-    revisionId: ctx.revisionId ?? ctx.revision?.id ?? null,
-    toolKey: invocation.toolKey,
-    toolVersion: input.toolVersion ?? 1,
-    round: invocation.round,
-    permission: invocation.permission,
-    status: input.status,
-    errorCode: input.errorCode,
-    args: invocation.args,
-    durationMs: input.durationMs,
-  })
-
-  // Tool-round cap is enforced from the revision (maxToolRounds).
-  const maxRounds = ctx.revision?.maxToolRounds ?? 0
-  if (maxRounds === 0) {
-    await audit({ status: 'denied', errorCode: 'TOOL_ROUNDS_DISABLED' })
-    return {
-      ...baseOutcome,
-      result: {
-        ok: false,
-        data: null,
-        safe_to_show: true,
-        code: 'TOOL_ROUNDS_DISABLED',
-        message:
-          'This agent does not have tool rounds enabled. Reschedule or ask a human.',
-      },
-      toolFound: false,
-      granted: false,
-      roundsExhausted: true,
-    }
-  }
-  if (invocation.round > maxRounds) {
-    await audit({ status: 'denied', errorCode: 'TOOL_ROUNDS_EXHAUSTED' })
-    return {
-      ...baseOutcome,
-      result: {
-        ok: false,
-        data: null,
-        safe_to_show: true,
-        code: 'TOOL_ROUNDS_EXHAUSTED',
-        message: 'Tool rounds exhausted.',
-      },
-      toolFound: false,
-      granted: false,
-      roundsExhausted: true,
-    }
-  }
-
-  const { getRegisteredTool, isGrantAllowed } = await import('./tool-registry')
-  const tool = getRegisteredTool(invocation.toolKey)
-  if (!tool) {
-    await audit({ status: 'denied', errorCode: 'UNKNOWN_TOOL' })
-    return {
-      ...baseOutcome,
-      result: {
-        ok: false,
-        data: null,
-        safe_to_show: true,
-        code: 'UNKNOWN_TOOL',
-        message: `Tool "${invocation.toolKey}" is not registered.`,
-      },
-      toolFound: false,
-      granted: false,
-      roundsExhausted: false,
-    }
-  }
-
-  // DENY BY DEFAULT — the RUNNING REVISION must carry a grant for
-  // this exact tool. The doc comment promised this check for phases
-  // now and a half of shipping; without it a prompt-injected tool
-  // call to ANY registered tool would execute.
-  const grantedLvl = ctx.grants?.[invocation.toolKey]
-  if (!grantedLvl) {
-    await audit({ status: 'denied', errorCode: 'TOOL_NOT_GRANTED', toolVersion: tool.version })
-    return {
-      ...baseOutcome,
-      result: {
-        ok: false,
-        data: null,
-        safe_to_show: true,
-        code: 'TOOL_NOT_GRANTED',
-        message: `Tool "${invocation.toolKey}" is not part of this assistant's capabilities.`,
-      },
-      toolFound: true,
-      granted: false,
-      roundsExhausted: false,
-    }
-  }
-  const RANK: Record<ToolGrantPermission, number> = { read: 1, propose: 2, execute: 3 }
-  if (RANK[invocation.permission] > RANK[grantedLvl]) {
-    await audit({ status: 'denied', errorCode: 'TOOL_GRANT_LEVEL_DENIED', toolVersion: tool.version })
-    return {
-      ...baseOutcome,
-      result: {
-        ok: false,
-        data: null,
-        safe_to_show: true,
-        code: 'TOOL_GRANT_LEVEL_DENIED',
-        message: `Tool "${invocation.toolKey}" is granted at level "${grantedLvl}", not "${invocation.permission}".`,
-      },
-      toolFound: true,
-      granted: false,
-      roundsExhausted: false,
-    }
-  }
-
-  if (!isGrantAllowed(tool, invocation.permission)) {
-    await audit({ status: 'denied', errorCode: 'TOOL_PERMISSION_DENIED', toolVersion: tool.version })
-    return {
-      ...baseOutcome,
-      result: {
-        ok: false,
-        data: null,
-        safe_to_show: true,
-        code: 'TOOL_PERMISSION_DENIED',
-        message: `Tool "${invocation.toolKey}" cannot be used with permission "${invocation.permission}".`,
-      },
-      toolFound: true,
-      granted: false,
-      roundsExhausted: false,
-    }
-  }
-
-  const startedAt = Date.now()
-  let result: ToolResult
-  try {
-    switch (invocation.toolKey) {
-      case 'services.search':
-        result = await executeServicesSearch(ctx, invocation.args as never)
-        break
-      case 'services.get':
-        result = await executeServicesGet(ctx, invocation.args as never)
-        break
-      case 'pricing.calculate_quote':
-        result = await executePricingCalculateQuote(ctx, invocation.args as never)
-        break
-      case 'exchange_rates.get_current':
-        result = await executeExchangeRatesGetCurrent(
-          ctx,
-          invocation.args as never,
-        )
-        break
-      case 'coverage.check_availability':
-        result = await executeCoverageCheckAvailability(ctx, invocation.args as never)
-        break
-      case 'coverage.find_offers':
-        result = await executeCoverageFindOffers(ctx, invocation.args as never)
-        break
-      case 'coverage.get_rates':
-        result = await executeCoverageGetRates(ctx, invocation.args as never)
-        break
-      case 'coverage.propose_offer':
-        result = await executeCoverageProposeOffer(ctx, invocation.args as never)
-        break
-      case 'services.match_request':
-        result = await executeServicesMatchRequest(ctx, invocation.args as never)
-        break
-      case 'intents.record':
-        result = await executeIntentsRecord(ctx, invocation.args as never)
-        break
-      case 'intents.search':
-        result = await executeIntentsSearch(ctx, invocation.args as never)
-        break
-      default:
-        result = {
-          ok: false,
-          data: null,
-          safe_to_show: true,
-          code: 'UNKNOWN_TOOL',
-          message: `Tool "${invocation.toolKey}" is not registered.`,
-        }
-    }
-  } catch (err) {
-    console.error(
-      `[ai dispatch] tool ${invocation.toolKey} crashed:`,
-      err,
-    )
-    result = {
-      ok: false,
-      data: null,
-      safe_to_show: false,
-      code: 'TOOL_INTERNAL_ERROR',
-      message: 'Tool execution failed unexpectedly.',
-    }
-  }
-
-  await audit({
-    status: result.ok ? 'succeeded' : 'failed',
-    errorCode: result.ok ? undefined : result.code,
-    toolVersion: tool.version,
-    durationMs: Date.now() - startedAt,
-  })
-  return {
-    ...baseOutcome,
-    result,
-    toolFound: true,
-    granted: true,
-    roundsExhausted: false,
-  }
-}
+export { executeTool } from './tool-execution'
+export type { ToolInvocation, ToolExecutionOutcome } from './tool-execution'
 
 // ------------------------------------------------------------
 // Re-exports
