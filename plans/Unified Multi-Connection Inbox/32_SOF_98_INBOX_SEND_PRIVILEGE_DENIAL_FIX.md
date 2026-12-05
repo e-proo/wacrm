@@ -73,3 +73,17 @@ failure surfaced as the same generic `pre_dispatch_denied`.
 - Live message acceptance: not performed in this step; it requires one authorized send
   from the Inbox followed by provider ACK, `messages` row and `provider_message_id`
   verification. Production readiness is not claimed.
+
+## 7. CI verification (2026-12-05)
+
+Both commits were pushed to `refactor/service-platform-v2`; head
+`61e5740941e76efe1694ef5128e1ab3b95f7fc55`.
+
+| Run | Result |
+| --- | --- |
+| [CI 47458343944](https://github.com/e-proo/wacrm/actions/runs/47458343944) (`Lint, typecheck, test, build`) | SUCCESS — 335 test files passed, 16 skipped |
+| [Migrations 47458344109](https://github.com/e-proo/wacrm/actions/runs/47458344109) (`Apply to a clean database`) | SUCCESS — no schema change, replay of the existing ledger |
+| [PR CI 47458337917](https://github.com/e-proo/wacrm/actions/runs/47458337917) | SUCCESS |
+
+Implementation complete and CI verified. TEST permissions and the pre-dispatch chain are
+verified read-only; live message acceptance remains outstanding.
