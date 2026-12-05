@@ -89,23 +89,26 @@ failure surfaced as the same generic `pre_dispatch_denied`.
   live provider send is database-confirmed and the user reported delivery, but
   independent Provider ACK evidence is still outstanding. `Production ready` is not
   claimed.
-- Follow-up execution status: the new focused tests, typecheck, lint and new CI run are
-  not yet verified in this session because local `node`/`npm` execution returned
-  `Access is denied` and the GitHub remote check failed DNS. No commit, PR, migration,
-  permission change or additional send was performed.
+- Follow-up execution status: local `node`/`npm` remained unavailable, so verification
+  was run on GitHub after the authorized push of commit
+  `f8a68e1378fe456da450904f2cf497ce8d8cfebc`. No migration, permission change or
+  additional send was performed.
 
 ## 7. CI verification (2026-12-05)
 
-Both commits were pushed to `refactor/service-platform-v2`; head
-`61e5740941e76efe1694ef5128e1ab3b95f7fc55`.
+The authorized ACK regression/report commit was pushed to `refactor/service-platform-v2`;
+head `f8a68e1378fe456da450904f2cf497ce8d8cfebc`.
 
 | Run | Result |
 | --- | --- |
 | [CI 47458343944](https://github.com/e-proo/wacrm/actions/runs/47458343944) (`Lint, typecheck, test, build`) | SUCCESS — 335 test files passed, 16 skipped |
 | [Migrations 47458344109](https://github.com/e-proo/wacrm/actions/runs/47458344109) (`Apply to a clean database`) | SUCCESS — no schema change, replay of the existing ledger |
 | [PR CI 47458337917](https://github.com/e-proo/wacrm/actions/runs/47458337917) | SUCCESS |
+| [Push CI 47462263836](https://github.com/e-proo/wacrm/actions/runs/47462263836) (`Lint, typecheck, test, build`) | SUCCESS — lint, typecheck, security gates, tests and build passed |
+| [PR CI 47462273146](https://github.com/e-proo/wacrm/actions/runs/47462273146) (`Lint, typecheck, test, build`) | SUCCESS — lint, typecheck, security gates, tests and build passed |
+| [Migrations 47462273130](https://github.com/e-proo/wacrm/actions/runs/47462273130) (`Apply to a clean database`) | SUCCESS — no schema change |
 
-Implementation complete, TEST verified, and CI verified. The live send and persistence
-path are confirmed on TEST; independent Provider ACK/reconciliation evidence remains
-outstanding, so live acceptance is not fully proven and Production readiness is not
-claimed.
+Implementation complete, TEST verified, and CI verified on commit `f8a68e13`. The live
+send and persistence path are confirmed on TEST; independent Provider ACK/reconciliation
+evidence remains outstanding, so live acceptance is not fully proven and Production
+readiness is not claimed.
