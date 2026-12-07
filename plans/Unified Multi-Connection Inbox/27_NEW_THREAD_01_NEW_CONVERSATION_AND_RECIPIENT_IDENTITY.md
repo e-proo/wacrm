@@ -544,3 +544,29 @@ Proceed to SOF-98 review: verify that policy preview and final dispatch consume 
 **SOF-98 remains In Progress / not closed.** At audited HEAD `63e345edabe352204f37403090ae31ae52f8f355`, GitHub reports no push or pull-request Actions run and commit status has zero checks (`pending`). Focused SOF-98 tests, full CI and clean Migrations replay have not been executed/verified on this exact HEAD. Existing CI results on older commits do not transfer. The user's recent local run covered only the three SOF-97 suites plus typecheck, not SOF-98's full test set.
 
 No live reverse-LID lookup, additional WhatsApp send, TEST mutation or Production change was performed during this audit. Live acceptance remains under its separate authorization gate; this review does not claim Production readiness.
+
+
+## SOF-98 local verification and closure — 2026-12-08
+
+**Verified implementation HEAD:** `bb96c0c6c532efe4b7d64ab8b68676004c7efdcc` (the user's Windows working tree fast-forwarded to this exact branch tip before running the checks).
+
+### User-provided local verification
+
+- Focused SOF-98 Vitest suites: **7 files passed, 107 tests passed**:
+  - `recipient.test.ts`
+  - `provider-policy.test.ts`
+  - `send-message-recipient-scope.test.ts`
+  - `send-message.test.ts`
+  - `scoped-action-route.test.ts`
+  - `client.test.ts`
+  - `inbox-send-privilege.source.test.ts`
+- `npm run typecheck`: passed (`tsc --noEmit`, no diagnostics shown).
+- `npm run lint`: completed with **0 errors and 91 warnings**. Warnings include pre-existing project-wide unused-variable/React Hook/image warnings; two warnings remain in `scoped-new-thread-dialog.tsx` and were not part of SOF-98 runtime changes.
+
+### Closure decision
+
+**SOF-98: implementation complete + source audit PASS + focused local TEST verified.** DoD is met: one shared resolver contract, exact recipient revalidation at final dispatch, fail-closed unresolved identity behavior, and idempotency/ambiguous-outcome regression coverage.
+
+GitHub Actions verification remains **not evidenced** on this HEAD: no push/PR workflow run was returned and commit status had zero checks (`pending`). This is recorded separately and is not represented as CI passed. No schema migration was introduced by SOF-98, so no new migration replay was required for this task.
+
+SOF-98 is closed in Linear. The next task is **SOF-99 — Security, concurrency and provider regression suite**. No live Reverse-LID lookup, WhatsApp send, TEST mutation or Production change was performed.
