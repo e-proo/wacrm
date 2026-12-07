@@ -172,8 +172,8 @@ describe('OW-13 admin-only emergency stop visibility', () => {
     expect(payload).toEqual({
       connections: [
         { id: 'conn-1', provider: 'openwa', display_name: 'Primary', phone_identity: '15550000111', status: 'ready', has_session: true, engine: 'whatsapp-web.js', provider_metadata: { onboarding_reconciliation_required: true, onboarding_stage: 'gateway_start', onboarding_failure_code: 'retryable_provider_failure' }, gateway_base_url: 'https://gateway.example.com', webhook_url: 'https://crm.example.com/api/whatsapp/openwa/webhook', outbound_review: { unreviewed_count: 2, reviewed_uncertain_count: 1 }, guardrail: { manual_paused: true, pilot_enabled: false } },
-        { id: 'conn-2', provider: 'openwa', display_name: undefined, phone_identity: undefined, status: 'ready', has_session: false, engine: undefined, gateway_base_url: null, webhook_url: null, outbound_review: { unreviewed_count: 0, reviewed_uncertain_count: 0 }, guardrail: { manual_paused: true, pilot_enabled: true } },
-        { id: 'conn-3', provider: 'openwa', display_name: undefined, phone_identity: undefined, status: 'ready', has_session: false, engine: undefined, gateway_base_url: null, webhook_url: null, outbound_review: { unreviewed_count: 0, reviewed_uncertain_count: 0 }, guardrail: { manual_paused: true, pilot_enabled: true } },
+        { id: 'conn-2', provider: 'openwa', display_name: null, phone_identity: null, status: 'ready', has_session: false, engine: null, gateway_base_url: null, webhook_url: null, outbound_review: { unreviewed_count: 0, reviewed_uncertain_count: 0 }, guardrail: { manual_paused: true, pilot_enabled: true } },
+        { id: 'conn-3', provider: 'openwa', display_name: null, phone_identity: null, status: 'ready', has_session: false, engine: null, gateway_base_url: null, webhook_url: null, outbound_review: { unreviewed_count: 0, reviewed_uncertain_count: 0 }, guardrail: { manual_paused: true, pilot_enabled: true } },
       ],
       gateway_settings: { rotation_allowed: process.env.NEXT_PUBLIC_SUPABASE_URL === 'https://pqirsnfupofhulmewakq.supabase.co' },
       pilot: { enforced: process.env.OPENWA_PILOT_MODE === 'enforce' ||
