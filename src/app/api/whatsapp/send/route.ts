@@ -19,6 +19,15 @@ import {
   SendMessageError,
 } from '@/lib/whatsapp/send-message'
 
+function safeSendLogCode(error: unknown): string {
+  if (error instanceof WhatsAppTransportError || error instanceof SendMessageError) return error.code
+  if (error && typeof error === 'object' && 'code' in error) {
+    const code = (error as { code?: unknown }).code
+    if (typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code)) return code
+  }
+  return 'internal_error'
+}
+
 // The dashboard's outbound-send endpoint. It owns auth, per-user rate
 // limiting, and the two ways the UI targets a thread — an existing
 // `conversation_id` (inbox) or a `contact_id` (Contact detail →
@@ -215,7 +224,7 @@ export async function POST(request: Request) {
   } catch (error) {
     // requireRole throws Unauthorized/Forbidden; toErrorResponse maps
     // those to 401/403 and collapses anything else to a generic 500.
-    console.error('Error in WhatsApp send POST:', error)
+    console.error('Error in WhatsApp send POST:', { code: safeSendLogCode(error) })
     return toErrorResponse(error)
   }
 }
@@ -255,7 +264,7 @@ async function findOrCreateConversation(
     .single()
 
   if (error) {
-    console.error('Error creating conversation for contact send:', error.message)
+    console.error('Error creating conversation for contact send:', { code: safeSendLogCode(error) })
     return null
   }
 

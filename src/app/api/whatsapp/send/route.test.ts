@@ -6,11 +6,13 @@ const messageUpdates: Array<Record<string, unknown>> = []
 let existingConversation: Record<string, unknown> | null = null
 let contactRow: Record<string, unknown> | null = null
 let callerRole = 'admin'
+let dbFailure: Error | null = null
 let createdConversation: Record<string, unknown> | null = null
 const CONTACT = { id: 'contact-1', account_id: 'acct-1', phone: '+15551234567' }
 
 function makeSupabaseMock() {
   function builder(table: string) {
+    if (dbFailure) throw dbFailure
     let didInsert = false
     let didUpdate = false
     const selectResult = () => {
@@ -60,7 +62,7 @@ function postContactTemplate(overrides: Record<string, unknown> = {}) {
 
 function reset() {
   conversationInserts.length = 0; messageInserts.length = 0; messageUpdates.length = 0
-  existingConversation = null; createdConversation = null; contactRow = CONTACT; callerRole = 'admin'; supabaseMock = makeSupabaseMock(); sendTemplateMessage.mockClear()
+  existingConversation = null; createdConversation = null; contactRow = CONTACT; callerRole = 'admin'; dbFailure = null; supabaseMock = makeSupabaseMock(); sendTemplateMessage.mockClear()
 }
 
 describe('POST /api/whatsapp/send — contact_id template path', () => {
@@ -85,4 +87,17 @@ describe('POST /api/whatsapp/send — role enforcement', () => {
   beforeEach(() => { reset(); existingConversation = { id: 'conv-existing', account_id: 'acct-1', contact_id: 'contact-1', contact: CONTACT } }); afterEach(() => vi.clearAllMocks())
   it('refuses a viewer with 403 and never reaches Meta', async () => { callerRole = 'viewer'; const res = await postContactTemplate(); expect(res.status).toBe(403); expect(sendTemplateMessage).not.toHaveBeenCalled(); expect(messageInserts).toHaveLength(0) })
   it('allows an agent through', async () => { callerRole = 'agent'; const res = await postContactTemplate(); expect(res.status).toBe(200); expect(sendTemplateMessage).toHaveBeenCalledTimes(1) })
+  it('logs only a safe category when a database lookup error contains private provider identifiers', async () => {
+    dbFailure = new Error('private-session-id native_jid=123456789012345@lid api_key=secret')
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const res = await postContactTemplate()
+      expect(res.status).toBe(500)
+      expect(log).toHaveBeenCalledWith('Error in WhatsApp send POST:', { code: 'internal_error' })
+      const logged = JSON.stringify(log.mock.calls)
+      expect(logged).not.toContain('private-session-id')
+      expect(logged).not.toContain('123456789012345@lid')
+      expect(logged).not.toContain('api_key=secret')
+    } finally { log.mockRestore() }
+  })
 })
