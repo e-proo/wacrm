@@ -56,6 +56,29 @@ export function parseInternationalPhoneInput(raw: string, targetCountry: Country
   return { country: targetCountry, nationalNumber, e164: valid && national ? national.number : '', valid }
 }
 
+/** Build the value emitted by the input. International parsing is opt-in so
+ * existing callers keep interpreting digits in their selected country. */
+export function getInternationalPhoneInputValue(
+  raw: string,
+  targetCountry: CountryCode,
+  allowInternationalInput = false,
+): InternationalPhoneInputValue {
+  if (allowInternationalInput) return parseInternationalPhoneInput(raw, targetCountry)
+
+  const digits = raw.replace(/\D/g, '')
+  if (!digits) return { country: targetCountry, nationalNumber: '', e164: '', valid: false }
+
+  const nationalNumber = new AsYouType(targetCountry).input(digits)
+  const parsed = parsePhoneNumberFromString(nationalNumber, targetCountry)
+  const valid = Boolean(parsed?.isValid())
+  return {
+    country: targetCountry,
+    nationalNumber,
+    e164: valid && parsed ? parsed.number : '',
+    valid,
+  }
+}
+
 interface CountryOption {
   code: CountryCode
   name: string
@@ -123,18 +146,11 @@ export function InternationalPhoneInput({
   }, [])
 
   function emit(raw: string, targetCountry = country) {
-    const digits = raw.replace(/\D/g, '')
-    const formatted = digits ? new AsYouType(targetCountry).input(digits) : ''
-    setNationalNumber(formatted)
-    if (!digits) {
-      setValid(false)
-      onChange('')
-      return
-    }
-    const parsed = parsePhoneNumberFromString(formatted, targetCountry)
-    const isValid = Boolean(parsed?.isValid())
-    setValid(isValid)
-    onChange(isValid && parsed ? parsed.number : '')
+    const value = getInternationalPhoneInputValue(raw, targetCountry, allowInternationalInput)
+    if (allowInternationalInput) setCountry(value.country)
+    setNationalNumber(value.nationalNumber)
+    setValid(value.valid)
+    onChange(value.e164)
   }
 
   function choose(nextCountry: CountryCode) {
