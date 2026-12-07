@@ -398,6 +398,31 @@ describe('OpenWA upstream REST contract', () => {
     })
   })
 
+  it('redacts native JIDs, provider chat IDs, session and instance identifiers from raw payloads', () => {
+    expect(redactOpenWAValue({
+      sessionId: 'session-secret', session_id: 'session-secret',
+      instanceId: 'instance-secret', nativeJid: '123456789012345@lid',
+      provider_chat_id: '123456789012345@lid', chatId: '123456789012345@lid', jid: '123456789012345@lid',
+      safeStatus: 'ready',
+    })).toEqual({
+      sessionId: '[REDACTED]', session_id: '[REDACTED]',
+      instanceId: '[REDACTED]', nativeJid: '[REDACTED]',
+      provider_chat_id: '[REDACTED]', chatId: '[REDACTED]', jid: '[REDACTED]',
+      safeStatus: 'ready',
+    })
+  })
+
+  it('does not retain a gateway session identifier in the status raw payload', async () => {
+    const client = new OpenWAClient({
+      baseUrl: 'https://openwa.example.com', apiKey: 'key',
+      fetchImpl: vi.fn(async () => response(200, { id: 'private-session-id', status: 'ready', phone: '15550000111' })) as unknown as typeof fetch,
+    })
+    const status = await client.getSessionStatus('private-session-id')
+    expect(status.sessionId).toBe('private-session-id')
+    expect(status.raw?.id).toBe('[REDACTED]')
+    expect(JSON.stringify(status.raw)).not.toContain('private-session-id')
+  })
+
   it('uses the deployed reverse-LID route and validates the exact phone response', async () => {
     const fetchImpl = vi.fn(async (...args: Parameters<typeof fetch>) => {
       expect((args[0] as URL).pathname).toBe('/api/sessions/session%2Fone/contacts/967700000001/lid')

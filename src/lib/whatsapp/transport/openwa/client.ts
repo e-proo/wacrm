@@ -39,7 +39,7 @@ export function validateOpenWAWebhookUrl(value: string): URL {
   }
   return url
 }
-export function redactOpenWAValue(value: unknown): unknown { if (Array.isArray(value)) return value.map(redactOpenWAValue); if (!value || typeof value !== 'object') return value; return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([key,item]) => [key, /token|secret|authorization|api[-_]?key|cookie|qr|signed.?url/i.test(key) ? REDACTED : redactOpenWAValue(item)])) }
+export function redactOpenWAValue(value: unknown): unknown { if (Array.isArray(value)) return value.map(redactOpenWAValue); if (!value || typeof value !== 'object') return value; return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([key,item]) => [key, /token|secret|authorization|api[-_]?key|cookie|qr|signed.?url|session.?id|instance.?id|native.?jid|provider.?chat.?id|chat.?id|^jid$/i.test(key) ? REDACTED : redactOpenWAValue(item)])) }
 function mapHttpError(status: number, safeCode?: string): WhatsAppTransportError { if (status === 400 || status === 404 || status === 422) return new WhatsAppTransportError('invalid_request', `OpenWA request rejected (${status}${safeCode ? `; code=${safeCode}` : ''})`); if (status === 401 || status === 403) return new WhatsAppTransportError('authentication_or_configuration', `OpenWA authentication failed (${status})`); if (status === 409) return new WhatsAppTransportError('connection_restricted', 'OpenWA connection state rejected the request'); if (status === 429) return new WhatsAppTransportError('rate_limited', 'OpenWA rate limit reached'); if (status >= 500) return new WhatsAppTransportError('retryable_provider_failure', `OpenWA provider failure (${status})`); return new WhatsAppTransportError('permanent_provider_failure', `OpenWA request failed (${status})`) }
 /** Only expose a whitelisted *shape* of upstream error code. Never forward
  * arbitrary gateway response text, URLs, bearer secrets or HTML to users. */
@@ -89,7 +89,7 @@ function sessionFromGateway(response: Record<string, unknown>): OpenWASessionSta
     sessionId: typeof response.id === 'string' ? response.id : undefined,
     status: requiredString(response, ['status'], 'OpenWA session status is missing'),
     phoneIdentity: typeof response.phone === 'string' ? response.phone : undefined,
-    raw: redactOpenWAValue(response) as Record<string, unknown>,
+    raw: redactOpenWAValue({ ...response, id: REDACTED }) as Record<string, unknown>,
   }
 }
 export class OpenWAClient {

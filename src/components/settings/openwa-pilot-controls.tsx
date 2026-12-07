@@ -56,7 +56,7 @@ interface PilotState extends Record<string, unknown> {
   }
 }
 
-type RelatedConnection = { id: string; status: string; sessionId: string | null }
+type RelatedConnection = { id: string; status: string }
 type PilotAction = 'prepare' | 'limits' | 'grant_batch' | 'activate' | 'stop' | 'disable' | 'disable_paused' | 'enable'
 type PilotStep = 'protected' | 'pending' | 'needsStop' | 'verify' | 'prepare' | 'approve' | 'start' | 'active' | 'multiple' | 'normal'
 
@@ -438,7 +438,6 @@ export function OpenWAPilotControls({
               {relatedConnections.map((connection) => <li key={connection.id} className="rounded-md border bg-background p-2">
                 <div className="font-medium">{connection.id === connectionId ? w('devPilotChosenSession') : w('devPilotOtherSession')} · {connection.status}</div>
                 <div className="break-all text-muted-foreground">WACRM: {connection.id}</div>
-                <div className="break-all text-muted-foreground">OpenWA: {connection.sessionId || '—'}</div>
               </li>)}
             </ul>
             <p className="mt-2 text-xs text-muted-foreground">{w('devPilotDuplicateCompare')}</p>

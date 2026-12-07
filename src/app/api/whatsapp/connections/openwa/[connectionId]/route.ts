@@ -91,7 +91,7 @@ export async function POST(request: Request, context: Context) {
             'Could not update the session name; refresh the connection before retrying', nameError)
         }
       }
-      return NextResponse.json({ updated: true, sessionId: connection.session_id }, { headers: noStore })
+      return NextResponse.json({ updated: true }, { headers: noStore })
     }
 
     if (body.action === 'configure_webhook') {

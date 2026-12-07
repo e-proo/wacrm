@@ -26,7 +26,7 @@ interface OpenWAConnection {
   display_name: string | null
   phone_identity: string | null
   status: string
-  session_id: string | null
+  has_session: boolean
   engine: string | null
   gateway_base_url?: string | null
   webhook_url?: string | null
@@ -191,7 +191,7 @@ export function OpenWAConnections({
     }
     if (gatewayChanged) {
       if (!gatewayRotationAllowed) return toast.error(w('sessionGatewayTestOnly'))
-      if (!editingConnection.session_id) return toast.error(w('sessionGatewayMissingId'))
+      if (!editingConnection.has_session) return toast.error(w('sessionGatewayMissingId'))
       if (!url || !editApiKey.trim()) return toast.error(w('sessionGatewayKeyRequired'))
     }
     setBusy(`save_settings:${editingConnection.id}`)
@@ -355,7 +355,7 @@ export function OpenWAConnections({
   const relatedPilotConnections = selectedPilotConnection?.phone_identity
     ? connections.filter((c) => c.phone_identity === selectedPilotConnection.phone_identity &&
       ['ready', 'connected'].includes(c.status)).map((c) => ({
-      id: c.id, status: c.status, sessionId: c.session_id,
+      id: c.id, status: c.status,
     }))
     : []
 
@@ -434,7 +434,7 @@ export function OpenWAConnections({
         {connection.phone_identity && connections.filter((item) => item.phone_identity === connection.phone_identity).length > 1 && <Alert>
           <AlertDescription>
             {w('duplicatePhoneNotice')}
-            <span className="block mt-1 break-all text-xs">{w('connectionReference')}: {connection.id} · Session: {connection.session_id || '—'}</span>
+            <span className="block mt-1 break-all text-xs">{w('connectionReference')}: {connection.id}</span>
           </AlertDescription>
         </Alert>}
         {connection.guardrail?.manual_paused && <Alert variant="destructive">
@@ -456,7 +456,7 @@ export function OpenWAConnections({
           </Button>
           {['creating', 'waiting_qr', 'authenticating', 'disconnected'].includes(connection.status) && <Button variant="outline" size="sm" onClick={() => showQr(connection.id)}><QrCode className="mr-2 h-4 w-4" />{w('showQr')}</Button>}
           {['disconnected', 'failed'].includes(connection.status) && <Button variant="outline" size="sm" onClick={() => action(connection.id, 'reconnect')}><RotateCcw className="mr-2 h-4 w-4" />{w('reconnect')}</Button>}
-          {connection.session_id && connection.status !== 'logged_out' && <Button variant="outline" size="sm" onClick={() => action(connection.id, 'configure_webhook')} disabled={busy === `configure_webhook:${connection.id}`}><Webhook className="mr-2 h-4 w-4" />{w('configureWebhook')}</Button>}
+          {connection.has_session && connection.status !== 'logged_out' && <Button variant="outline" size="sm" onClick={() => action(connection.id, 'configure_webhook')} disabled={busy === `configure_webhook:${connection.id}`}><Webhook className="mr-2 h-4 w-4" />{w('configureWebhook')}</Button>}
           {connection.status !== 'logged_out' && <Button variant="outline" size="sm" onClick={() => action(connection.id, 'logout')}><LogOut className="mr-2 h-4 w-4" />{w('logout')}</Button>}
           {connection.guardrail?.manual_paused
             ? !pilotDevMode && <Button variant="outline" size="sm" onClick={() => action(connection.id, 'resume')} disabled={busy !== null}>

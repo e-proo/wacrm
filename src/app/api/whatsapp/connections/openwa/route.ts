@@ -32,7 +32,7 @@ export async function GET() {
     const { accountId, userDb, adminDb } = await requireOpenWASessionAdmin()
     const { data, error } = await userDb
       .from('whatsapp_connections')
-      .select('id, display_name, phone_identity, status, session_id, instance_id, engine, provider_metadata, connected_at, disconnected_at, restricted_at, created_at, updated_at')
+      .select('id, display_name, phone_identity, status, session_id, engine, provider_metadata, connected_at, disconnected_at, restricted_at, created_at, updated_at')
       .eq('account_id', accountId)
       .eq('provider', 'openwa')
       .is('archived_at', null)
@@ -82,14 +82,33 @@ export async function GET() {
     const guardrailByConnection = new Map((guardrails ?? []).map((row) => [row.connection_id, row] as const))
     // A new OpenWA session without a guardrail row is fail-closed: the UI
     // must not claim sending is enabled before explicit TEST pilot setup.
-    const connections = (data ?? []).map((row) => ({
-      ...row, gateway_base_url: gatewayByConnection.get(row.id)?.base_url ?? null,
-      webhook_url: gatewayByConnection.get(row.id)?.webhook_url ?? null,
-      outbound_review: reviewsByConnection.get(row.id), guardrail: {
-        manual_paused: guardrailByConnection.get(row.id)?.manual_paused !== false,
-        pilot_enabled: guardrailByConnection.get(row.id)?.pilot_enabled !== false,
-      },
-    }))
+    const connections = (data ?? []).map((row) => {
+      const metadata = row.provider_metadata && typeof row.provider_metadata === 'object' && !Array.isArray(row.provider_metadata)
+        ? row.provider_metadata as Record<string, unknown> : {}
+      const safeProviderMetadata = metadata.onboarding_reconciliation_required === true ? {
+        onboarding_reconciliation_required: true,
+        ...(typeof metadata.onboarding_stage === 'string' ? { onboarding_stage: metadata.onboarding_stage.slice(0, 64) } : {}),
+        ...(typeof metadata.onboarding_failure_code === 'string' && /^[a-z0-9_]{1,64}$/i.test(metadata.onboarding_failure_code)
+          ? { onboarding_failure_code: metadata.onboarding_failure_code } : {}),
+      } : null
+      return {
+        id: row.id,
+        provider: 'openwa',
+        display_name: row.display_name,
+        phone_identity: row.phone_identity,
+        status: row.status,
+        has_session: Boolean(row.session_id),
+        engine: row.engine,
+        ...(safeProviderMetadata ? { provider_metadata: safeProviderMetadata } : {}),
+        gateway_base_url: gatewayByConnection.get(row.id)?.base_url ?? null,
+        webhook_url: gatewayByConnection.get(row.id)?.webhook_url ?? null,
+        outbound_review: reviewsByConnection.get(row.id),
+        guardrail: {
+          manual_paused: guardrailByConnection.get(row.id)?.manual_paused !== false,
+          pilot_enabled: guardrailByConnection.get(row.id)?.pilot_enabled !== false,
+        },
+      }
+    })
     const devMode = isOpenWATestProject()
     return NextResponse.json({ connections, gateway_settings: { rotation_allowed: devMode }, pilot: {
       enforced: openWAPilotEnforcementEnabled(),
@@ -166,7 +185,7 @@ export async function POST(request: Request) {
         .eq('id', connectionId).eq('account_id', accountId).eq('provider', 'openwa')
       if (updateError) throw updateError
 
-      return NextResponse.json({ connection: { id: connectionId, session_id: created.sessionId, status, engine: null } }, { status: 201, headers: noStore })
+      return NextResponse.json({ connection: { id: connectionId, has_session: Boolean(created.sessionId), status, engine: null } }, { status: 201, headers: noStore })
     } catch (error) {
       // A successful POST may have created a remote session even if the
       // response timed out, and a start failure may leave it running.

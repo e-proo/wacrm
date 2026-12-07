@@ -69,6 +69,10 @@ describe('OpenWA session create outcome safety', () => {
   it('returns 201 and persists the remote session before start', async () => {
     const response = await POST(request())
     expect(response.status).toBe(201)
+    const payload = await response.json()
+    expect(payload.connection).toMatchObject({ has_session: true, status: 'waiting_qr', engine: null })
+    expect(payload.connection).not.toHaveProperty('session_id')
+    expect(JSON.stringify(payload)).not.toContain('gateway-session-1')
     expect(h.createSession).toHaveBeenCalledTimes(1)
     expect(h.startSession).toHaveBeenCalledWith('gateway-session-1', expect.any(String))
     expect(h.updates).toEqual([
@@ -130,7 +134,11 @@ describe('OW-13 admin-only emergency stop visibility', () => {
       select: () => connQuery,
       eq: (field: string, value: unknown) => { connectionFilters.push([field, value]); return connQuery },
       is: () => connQuery,
-      order: async () => ({ data: [{ id: 'conn-1', status: 'ready', provider: 'openwa' }, { id: 'conn-2', status: 'ready', provider: 'openwa' }, { id: 'conn-3', status: 'ready', provider: 'openwa' }], error: null }),
+      order: async () => ({ data: [
+        { id: 'conn-1', status: 'ready', provider: 'openwa', display_name: 'Primary', phone_identity: '15550000111', session_id: 'private-session-id', instance_id: 'private-instance-id', engine: 'whatsapp-web.js', provider_metadata: { onboarding_reconciliation_required: true, onboarding_stage: 'gateway_start', onboarding_failure_code: 'retryable_provider_failure', session_id: 'nested-session-id', native_jid: '123456789012345@lid', api_key: 'must-not-leak' } },
+        { id: 'conn-2', status: 'ready', provider: 'openwa', session_id: null },
+        { id: 'conn-3', status: 'ready', provider: 'openwa', session_id: null },
+      ], error: null }),
     }
     const guardrailQuery: Record<string, unknown> = {
       select: () => guardrailQuery,
@@ -163,9 +171,9 @@ describe('OW-13 admin-only emergency stop visibility', () => {
     const payload = await response.json()
     expect(payload).toEqual({
       connections: [
-        { id: 'conn-1', status: 'ready', provider: 'openwa', gateway_base_url: 'https://gateway.example.com', webhook_url: 'https://crm.example.com/api/whatsapp/openwa/webhook', outbound_review: { unreviewed_count: 2, reviewed_uncertain_count: 1 }, guardrail: { manual_paused: true, pilot_enabled: false } },
-        { id: 'conn-2', status: 'ready', provider: 'openwa', gateway_base_url: null, webhook_url: null, outbound_review: { unreviewed_count: 0, reviewed_uncertain_count: 0 }, guardrail: { manual_paused: true, pilot_enabled: true } },
-        { id: 'conn-3', status: 'ready', provider: 'openwa', gateway_base_url: null, webhook_url: null, outbound_review: { unreviewed_count: 0, reviewed_uncertain_count: 0 }, guardrail: { manual_paused: true, pilot_enabled: true } },
+        { id: 'conn-1', provider: 'openwa', display_name: 'Primary', phone_identity: '15550000111', status: 'ready', has_session: true, engine: 'whatsapp-web.js', provider_metadata: { onboarding_reconciliation_required: true, onboarding_stage: 'gateway_start', onboarding_failure_code: 'retryable_provider_failure' }, gateway_base_url: 'https://gateway.example.com', webhook_url: 'https://crm.example.com/api/whatsapp/openwa/webhook', outbound_review: { unreviewed_count: 2, reviewed_uncertain_count: 1 }, guardrail: { manual_paused: true, pilot_enabled: false } },
+        { id: 'conn-2', provider: 'openwa', display_name: undefined, phone_identity: undefined, status: 'ready', has_session: false, engine: undefined, gateway_base_url: null, webhook_url: null, outbound_review: { unreviewed_count: 0, reviewed_uncertain_count: 0 }, guardrail: { manual_paused: true, pilot_enabled: true } },
+        { id: 'conn-3', provider: 'openwa', display_name: undefined, phone_identity: undefined, status: 'ready', has_session: false, engine: undefined, gateway_base_url: null, webhook_url: null, outbound_review: { unreviewed_count: 0, reviewed_uncertain_count: 0 }, guardrail: { manual_paused: true, pilot_enabled: true } },
       ],
       gateway_settings: { rotation_allowed: process.env.NEXT_PUBLIC_SUPABASE_URL === 'https://pqirsnfupofhulmewakq.supabase.co' },
       pilot: { enforced: process.env.OPENWA_PILOT_MODE === 'enforce' ||
@@ -183,6 +191,11 @@ describe('OW-13 admin-only emergency stop visibility', () => {
     expect(gatewayFilters).toContainEqual(['account_id', 'acct-1'])
     expect(gatewayFilters).toContainEqual(['provider', 'openwa'])
     expect(JSON.stringify(payload)).not.toContain('api_key')
+    expect(JSON.stringify(payload)).not.toContain('private-session-id')
+    expect(JSON.stringify(payload)).not.toContain('private-instance-id')
+    expect(JSON.stringify(payload)).not.toContain('nested-session-id')
+    expect(JSON.stringify(payload)).not.toContain('123456789012345@lid')
+    expect(JSON.stringify(payload)).not.toContain('must-not-leak')
     expect(response.headers.get('cache-control')).toContain('no-store')
   })
 

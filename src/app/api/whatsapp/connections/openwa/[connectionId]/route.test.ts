@@ -36,6 +36,30 @@ function request(action = 'remove_from_wacrm') {
   })
 }
 
+describe('OpenWA session settings response privacy', () => {
+  it('does not return the server-only session ID when updating a connection name', async () => {
+    const updates: Array<Record<string, unknown>> = []
+    const query: Record<string, unknown> = {
+      select: () => query,
+      eq: () => query,
+      is: () => query,
+      update: (value: Record<string, unknown>) => { updates.push(value); return query },
+      maybeSingle: async () => ({ data: { session_id: 'private-session-id' }, error: null }),
+    }
+    const from = vi.fn(() => query)
+    h.auth.mockResolvedValue({ accountId: ACCOUNT, user: { id: ACTOR }, adminDb: { from } })
+    const response = await POST(new Request('https://localhost/', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'update_settings', display_name: 'Safe session name' }),
+    }), context())
+    expect(response.status).toBe(200)
+    const payload = await response.json()
+    expect(payload).toEqual({ updated: true })
+    expect(JSON.stringify(payload)).not.toContain('private-session-id')
+    expect(updates).toEqual([{ display_name: 'Safe session name' }])
+  })
+})
+
 describe('OpenWA session removal from WACRM', () => {
   beforeEach(() => {
     vi.clearAllMocks()
