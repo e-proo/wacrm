@@ -225,7 +225,7 @@ export function InternationalPhoneInput({
           value={nationalNumber}
           onChange={(event) => emit(event.target.value)}
           aria-label={ariaLabel}
-          placeholder={arabic ? 'اكتب الرقم أو الصقه مع رمز الدولة' : 'Enter the number or paste it with country code'}
+          placeholder={arabic ? 'أدخل الرقم المحلي فقط' : 'Enter local number only'}
           className="h-10 min-w-0 flex-1 bg-transparent px-3 text-sm outline-none disabled:cursor-not-allowed disabled:opacity-50"
           dir="ltr"
         />
