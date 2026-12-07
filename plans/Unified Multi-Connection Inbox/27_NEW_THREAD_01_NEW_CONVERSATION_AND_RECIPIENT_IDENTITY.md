@@ -474,3 +474,38 @@ Do not close SOF-92 until the SOF-95 live verification decision, SOF-97 visual/c
   - `db6072fc454bdb7b0f01677ca562e75fc23508bc` — assert dialog accessibility contract
 - Verification boundary: source changes are committed, but local Vitest execution, GitHub CI on the new HEAD, and visual browser acceptance have not yet been evidenced. Do not mark SOF-97 Done yet.
 - Visual acceptance still required: RTL/LTR, mobile/desktop, dark/light, keyboard/focus, loading/error/success, contact/phone mode interaction, and confirmation that open-only behavior never creates a message/send intent. No live WhatsApp lookup/send and no Production changes were performed.
+
+
+## 19. SOF-97 local verification and UI acceptance — 2026-12-08
+
+### Exact source state
+
+- Branch: `refactor/service-platform-v2`
+- HEAD at this reconciliation: `8c8c812beb3b5833c2a8411e4a252580c92cb92d`
+- Phone input and Arabic/English copy updates are included on this HEAD:
+  - `7b4f3d2a46971e519dc420ae028f605b5f3bddda` — local-only phone placeholder
+  - `04ed72d056b62bf89bce1b115bb922a83073d30c` — Arabic country-first/local-number copy
+  - `8c8c812beb3b5833c2a8411e4a252580c92cb92d` — English country-first/local-number copy
+
+### User-run verification
+
+The user pulled this exact branch update on the Windows development machine and reported:
+
+- Focused Vitest: 3 files passed, 15 tests passed:
+  - `src/components/ui/international-phone-input.test.ts`
+  - `src/components/inbox/scoped-new-thread-dialog.test.tsx`
+  - `src/lib/inbox/new-thread-model.test.ts`
+- `npm run typecheck`: passed with no TypeScript errors.
+- The supplied RTL Arabic dark-theme screenshot confirms the country selector visibly owns the calling code (`YE +967`), the phone field prompts for local digits only, and the helper text explains country-first entry while retaining explicit international paste support.
+- This is local user-run evidence, not GitHub Actions evidence. GitHub Actions push and pull_request queries for this exact HEAD returned no runs; combined commit status has no checks.
+
+### Acceptance decision
+
+- SOF-97 is accepted for its scoped UI implementation and local verification: country-first local number entry, optional international paste detection, selected-country E.164 normalization, explicit channel/connection controls, existing-contact/new-number modes, and open-without-send boundary.
+- The supplied screenshot is a visual review of the Arabic RTL dark-theme default dialog state. It does not independently evidence every dynamic state (loading/error/success), a populated ready channel/connection selection, or all LTR/light/desktop variants. Those are retained as broader package regression/acceptance observations rather than represented as tested by this screenshot.
+- Status may move to Done for the SOF-97 implementation task, but this does not close SOF-92, does not certify full visual matrix or CI on this HEAD, and does not imply TEST/live/production acceptance.
+- No live reverse lookup, WhatsApp send, TEST mutation, or Production change was performed in this SOF-97 closeout.
+
+### Next execution focus
+
+Proceed to SOF-98 review: verify that policy preview and final dispatch consume the same exact recipient under the same account/thread/channel/connection/membership scope; review unresolved-LID fail-closed behavior, idempotency reservation and ambiguous-outcome reconciliation. Keep SOF-98 In Progress until its complete DoD and relevant tests/CI/TEST evidence are reconciled.
