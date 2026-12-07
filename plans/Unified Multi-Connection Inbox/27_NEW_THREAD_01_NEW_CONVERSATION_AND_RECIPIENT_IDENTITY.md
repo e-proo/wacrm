@@ -509,3 +509,38 @@ The user pulled this exact branch update on the Windows development machine and 
 ### Next execution focus
 
 Proceed to SOF-98 review: verify that policy preview and final dispatch consume the same exact recipient under the same account/thread/channel/connection/membership scope; review unresolved-LID fail-closed behavior, idempotency reservation and ambiguous-outcome reconciliation. Keep SOF-98 In Progress until its complete DoD and relevant tests/CI/TEST evidence are reconciled.
+
+
+## SOF-98 source audit reconciliation — 2026-12-08
+
+**Audited branch HEAD before this documentation update:** `63e345edabe352204f37403090ae31ae52f8f355`.
+
+### Shared resolver and exact route
+
+- `src/lib/whatsapp/transport/openwa/recipient.ts` exports the single `resolveOpenWAConversationRecipient` contract. Both `evaluateInboxPolicy` and `resolveOpenWARecipientForDispatch` call it; no parallel resolver was found.
+- Policy preview is invoked by `src/app/api/inbox/threads/[threadId]/capabilities/route.ts` using `supabaseAdmin()`. Final scoped dispatch passes the explicit Inbox `channelId/membershipId/threadId` and a privileged client for service-role-only channel, membership and ingress-provenance rows. The ordinary caller-scoped client continues to read the account-scoped conversation, contact and message history.
+- The dispatch path rejects a resolved recipient that differs from the reserved scoped Inbox recipient. It then calls `assertInboxSendPolicy` before reservation and again at the provider boundary after reservation; the second pass rechecks current conversation/channel/connection/membership/recipient/policy and does not charge the capacity reservation twice.
+- OpenWA adapter invokes `beforeProviderDispatch` immediately before the gateway call. This is the final policy/intent fence, not merely a UI preview check.
+
+### Fail-closed and identity epoch evidence
+
+- Current ingress can be used only with exact account/conversation/thread/channel/connection/membership provenance and a valid one-to-one native JID.
+- Historical LID requires the current proof RPC bound to account/contact/channel/connection/membership, keyed current-phone fingerprint, session snapshot, nullable instance snapshot and channel identity snapshot.
+- An inbound identity without current provenance/proof is denied. Cold phone fallback is allowed only when there is no inbound history on the selected, sibling or legacy-unscoped route.
+- Session/instance and channel own-number identity changes invalidate membership/proof. Migrations 242–244 are additive; prior execution notes record TEST application and rollback-only SQL smoke evidence. No applied migration was edited.
+- Service-role-only reads are routed through the privileged client with account and exact route filters; no browser grants/RLS relaxation was introduced by the resolver path.
+
+### Idempotency and ambiguous outcome
+
+- Scoped sends reserve the message/intent before provider dispatch. `inbox_begin_action_dispatch` permits one dispatch marker; it rejects an already-started intent and binds the reservation to the exact recipient and route.
+- The OpenWA adapter requires a stable idempotency key. The HTTP client maps send timeout, malformed response, network failure, 409 and 5xx to `ambiguous_outcome`; it does not automatically retry the send.
+- The current OpenWA gateway contract does not expose a lookup by Idempotency-Key. `reconcileOutbound` therefore reports an ambiguous outcome requiring operator reconciliation rather than treating a missing lookup as proof of failure. The send path preserves the reservation for reconciliation and does not blindly resend.
+- Existing tests cover scoped intent single-dispatch/blocked-vs-uncertain behavior, the shared resolver's fail-closed branches, recipient scope passed by final dispatch, and the OpenWA client's no-retry ambiguous handling. The tests are complementary; they are not a single end-to-end assertion spanning preview response through provider invocation.
+
+### Review conclusion and remaining gate
+
+**Source implementation review: PASS.** The resolver/policy/dispatch contract, identity fail-closed behavior, final policy fence, reservation and ambiguous-outcome behavior meet the source-level SOF-98 intent. No additional runtime code change was justified by this audit.
+
+**SOF-98 remains In Progress / not closed.** At audited HEAD `63e345edabe352204f37403090ae31ae52f8f355`, GitHub reports no push or pull-request Actions run and commit status has zero checks (`pending`). Focused SOF-98 tests, full CI and clean Migrations replay have not been executed/verified on this exact HEAD. Existing CI results on older commits do not transfer. The user's recent local run covered only the three SOF-97 suites plus typecheck, not SOF-98's full test set.
+
+No live reverse-LID lookup, additional WhatsApp send, TEST mutation or Production change was performed during this audit. Live acceptance remains under its separate authorization gate; this review does not claim Production readiness.
