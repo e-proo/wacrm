@@ -397,3 +397,62 @@ The TEST dashboard currently reports OpenWA v0.32.1, and the ready WACRM connect
 - Route/resolver unit tests now cover null instance snapshots. The SQL rollback smoke created and resolved a synthetic proof with null instance, changed the connection instance to a value, verified membership closure and stale-proof rejection, then rolled back; proof rows remained zero.
 - SOF-95 no longer has a null-instance readiness blocker. Live reverse lookup remains unperformed and separately authorized.
 - Full CI and clean Migrations replay still have no run on the new HEAD; do not mark CI verified or close SOF-98/SOF-99/SOF-100 on this basis.
+
+## 17. Current evidence reconciliation — 2026-12-07
+
+This section supersedes stale pending/implementation statements in earlier dated snapshots above. Historical entries are retained as an audit trail; use this section for the current status.
+
+### Source of truth
+
+- Repository: `e-proo/wacrm`
+- Branch: `refactor/service-platform-v2`
+- Audited HEAD: `7a200404873862bc6ffa3e336158a32be615a799`
+- Supabase TEST: `pqirsnfupofhulmewakq` (`ACTIVE_HEALTHY`)
+- No Production mutation, live reverse lookup, or live WhatsApp send was performed as part of this reconciliation.
+
+### Implementation and CI evidence
+
+- GitHub Push CI #1901 / run `47463011670`: SUCCESS on the audited HEAD.
+- GitHub Pull Request CI #1902 / run `47463019236`: SUCCESS on the audited HEAD.
+- GitHub Migrations #631 / run `47463019443`: SUCCESS; clean-database migration job completed.
+- Each run's job completed successfully: `Lint, typecheck, test, build` for both CI runs; `Apply to a clean database` for Migrations.
+- The final commit is documentation-only relative to its parent; the successful runs are nevertheless attached to this exact final HEAD.
+
+### Current implementation assessment
+
+- SOF-93: Done; the existing OpenWA reverse phone-to-LID Gateway contract was audited and reused. No parallel Gateway endpoint was introduced.
+- SOF-94: Done; additive schema, private proof storage, atomic contact/conversation/thread opening and TEST evidence are present.
+- SOF-95: The typed reverse-lookup helper, explicit Inbox verification route, CRM-derived phone, same-session/current-membership guards, typed failure outcomes and rate limit are implemented. Automated tests and CI are present. Live verification on the current TEST session has not been performed in this reconciliation; retain the issue as In Progress pending its remaining acceptance review.
+- SOF-96: Done; contact-or-phone API is implemented with backward-compatible contact handling and no message/send intent on thread open.
+- SOF-97: Both existing-contact and international-phone modes, explicit channel/connection selection, created/reused result and no-send behavior are present in `ScopedNewThreadDialog`. Component coverage is limited and visual acceptance (RTL/LTR, mobile/desktop, dark/light and key error/success states) is not evidenced as complete. Keep In Progress.
+- SOF-98: `resolveOpenWAConversationRecipient` is shared by Inbox provider policy and final send path, with a final scope/policy recheck and recipient-scope regression coverage. Keep In Progress until the issue's complete exact-destination/idempotency/reconciliation DoD is reviewed and recorded; do not describe the shared resolver itself as still absent.
+- SOF-99: Broad unit/API/SQL regression coverage exists for identity scope, proof lifecycle, membership/session/channel changes, sibling connections, null/timeout/forbidden outcomes, rate limiting, concurrency and no-send-on-open. Keep In Progress until the complete security/concurrency/provider matrix and TEST evidence are explicitly reconciled against the issue DoD.
+- SOF-100: Acceptance A has prior TEST evidence recorded in Linear (new/existing phone, plus/no-plus normalization, concurrent open and no-send). Acceptance B remains open: no current-session live verification and valid proof have been accepted here, and no Provider ACK/reconciliation acceptance is claimed.
+
+### TEST inventory observed during this audit
+
+Read-only SQL observed:
+- `whatsapp_connections`: 28
+- `whatsapp_channels`: 2
+- `whatsapp_channel_memberships`: 19
+- `inbox_threads`: 5
+- `wacrm_internal.inbox_recipient_identity_proofs`: 5
+
+All five proof rows were expired at audit time; none were currently valid, revoked or superseded. Therefore row presence is not evidence of a currently usable recipient proof. The single current OpenWA membership matched the connection's current session and channel identity. A null instance snapshot matched null exactly and is supported by migration 244; it is not itself a readiness blocker.
+
+The proof table has RLS enabled, no browser grants, and service-role-only table grants. Security Advisor currently reports an INFO finding for this intentionally private RLS-enabled/no-policy table and a WARN for disabled leaked-password protection. NOTE-001 remains open; this package must not be called Production ready.
+
+### Current Linear status and closure rule
+
+Linear remains authoritative for workflow status:
+- SOF-92 In Progress
+- SOF-93 Done
+- SOF-94 Done
+- SOF-95 In Progress
+- SOF-96 Done
+- SOF-97 In Progress
+- SOF-98 In Progress
+- SOF-99 In Progress
+- SOF-100 In Progress
+
+Do not close SOF-92 until the SOF-95 live verification decision, SOF-97 visual/component acceptance, SOF-98 resolver DoD review, SOF-99 complete regression evidence, and SOF-100 Acceptance B are resolved and recorded. CI/Migrations are verified on the audited HEAD, but CI success alone does not close live acceptance. Any live reverse lookup or WhatsApp send remains subject to a separate explicit authorization. Production remains out of scope.
