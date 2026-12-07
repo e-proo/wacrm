@@ -456,3 +456,21 @@ Linear remains authoritative for workflow status:
 - SOF-100 In Progress
 
 Do not close SOF-92 until the SOF-95 live verification decision, SOF-97 visual/component acceptance, SOF-98 resolver DoD review, SOF-99 complete regression evidence, and SOF-100 Acceptance B are resolved and recorded. CI/Migrations are verified on the audited HEAD, but CI success alone does not close live acceptance. Any live reverse lookup or WhatsApp send remains subject to a separate explicit authorization. Production remains out of scope.
+
+## 18. SOF-97 execution update — 2026-12-07
+
+- Execution started on `refactor/service-platform-v2`; current implementation HEAD after this update is recorded in GitHub.
+- Audited the existing phone input path and found that `allowInternationalInput` was accepted by the component but was not used by its input emission handler. The component therefore did not route pasted international values through the already-tested international parser.
+- Added `getInternationalPhoneInputValue` as the shared emission decision: international parsing is enabled only for callers opting into `allowInternationalInput`; existing callers retain selected-country national parsing. When enabled, a valid explicit international value updates the selected country and emits the parsed E.164 value.
+- Added unit coverage for explicit international paste/country selection, matching unprefixed calling code, and backward-compatible default behavior.
+- Expanded the existing `ScopedNewThreadDialog` server-rendered contract test to assert recipient-mode accessibility semantics, explicit channel selection, and the no-send/no-verification-on-open boundary.
+- Files changed:
+  - `src/components/ui/international-phone-input.tsx`
+  - `src/components/ui/international-phone-input.test.ts`
+  - `src/components/inbox/scoped-new-thread-dialog.test.tsx`
+- Commits:
+  - `f48e08e07030411900f994072a7a28668e418d85` — wire international phone paste parsing
+  - `a4ce47ab2a1a979c9804cbb80dd8374386116b6f` — cover phone input emission
+  - `db6072fc454bdb7b0f01677ca562e75fc23508bc` — assert dialog accessibility contract
+- Verification boundary: source changes are committed, but local Vitest execution, GitHub CI on the new HEAD, and visual browser acceptance have not yet been evidenced. Do not mark SOF-97 Done yet.
+- Visual acceptance still required: RTL/LTR, mobile/desktop, dark/light, keyboard/focus, loading/error/success, contact/phone mode interaction, and confirmation that open-only behavior never creates a message/send intent. No live WhatsApp lookup/send and no Production changes were performed.
