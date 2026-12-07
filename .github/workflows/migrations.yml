@@ -93,6 +93,8 @@ jobs:
         run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/inbox-recipient-proof-record-smoke.sql
       - name: SOF-96 service-only recipient thread result RPC smoke
         run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/inbox-thread-recipient-result-smoke.sql
+      - name: SOF-99 real two-session recipient-open concurrency smoke
+        run: bash supabase/ci/inbox-recipient-open-concurrency-smoke.sh
       - name: NOTE-001 anonymous SECURITY DEFINER / RLS safety smoke
         run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/anon-security-definer-smoke.sql
       - name: NOTE-001 authenticated definer, service-only RLS, vector and path security smoke

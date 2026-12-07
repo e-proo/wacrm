@@ -120,6 +120,7 @@ function lookupFailure(error: unknown): { status: number; code: string } {
       case 'unsupported_route': return { status: 501, code: 'identity_lookup_unsupported' }
       case 'permission_denied': return { status: 403, code: 'identity_lookup_forbidden' }
       case 'engine_unavailable': return { status: 503, code: 'identity_lookup_unavailable' }
+      case 'gateway_not_ready': return { status: 503, code: 'identity_gateway_not_ready' }
       case 'timeout': return { status: 504, code: 'identity_lookup_timeout' }
       case 'rate_limited': return { status: 429, code: 'identity_lookup_rate_limited' }
       case 'invalid_response': return { status: 502, code: 'identity_lookup_invalid_response' }

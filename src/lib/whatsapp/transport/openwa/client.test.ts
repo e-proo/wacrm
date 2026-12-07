@@ -448,6 +448,30 @@ describe('OpenWA upstream REST contract', () => {
       .rejects.toMatchObject({ reason })
   })
 
+  it('classifies an explicit gateway_not_ready response without exposing provider details', async () => {
+    const client = new OpenWAClient({
+      baseUrl: 'https://openwa.example.com', apiKey: 'private-api-key',
+      fetchImpl: vi.fn(async () => response(503, {
+        error: 'gateway_not_ready', details: 'private-api-key and native jid must not leak',
+      })) as unknown as typeof fetch,
+    })
+    await expect(client.lookupContactLid('session-1', '967700000001'))
+      .rejects.toMatchObject({
+        reason: 'gateway_not_ready',
+        message: 'OpenWA reverse identity lookup failed: gateway_not_ready',
+      })
+  })
+
+  it('keeps a gateway_not_ready response ambiguous for a send', async () => {
+    const client = new OpenWAClient({
+      baseUrl: 'https://openwa.example.com', apiKey: 'key',
+      fetchImpl: vi.fn(async () => response(503, { error: 'gateway_not_ready' })) as unknown as typeof fetch,
+    })
+    await expect(client.sendText({
+      sessionId: 'session-1', to: '967700000001', text: 'hello', idempotencyKey: 'stable-key',
+    })).rejects.toMatchObject({ code: 'ambiguous_outcome' })
+  })
+
   it('classifies a read-only reverse lookup timeout separately from an ambiguous send', async () => {
     const fetchImpl = vi.fn((_input: RequestInfo | URL, init?: RequestInit) =>
       new Promise<Response>((_resolve, reject) => {

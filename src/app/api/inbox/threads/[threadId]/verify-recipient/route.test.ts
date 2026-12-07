@@ -204,6 +204,7 @@ describe('Inbox current-session reverse LID verification', () => {
     ['permission_denied', 403, 'identity_lookup_forbidden'],
     ['unsupported_route', 501, 'identity_lookup_unsupported'],
     ['engine_unavailable', 503, 'identity_lookup_unavailable'],
+    ['gateway_not_ready', 503, 'identity_gateway_not_ready'],
   ] as const)('maps %s without writing a proof', async (reason, status, code) => {
     h.resolveClient.mockResolvedValue({
       credentials: { credentialVersion: 'cred-v1', baseUrl: 'https://gateway.test' },

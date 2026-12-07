@@ -21,7 +21,7 @@ export interface OpenWADownloadMediaResult { buffer: Buffer; contentType: string
 export interface OpenWAReconciliationResult { found: boolean; providerMessageId?: string; status?: string; raw?: Record<string, unknown> }
 export interface OpenWAReverseLidLookupResult { number: string; lid: string | null }
 export type OpenWAReverseLookupFailureCode =
-  | 'unsupported_route' | 'permission_denied' | 'engine_unavailable'
+  | 'unsupported_route' | 'permission_denied' | 'engine_unavailable' | 'gateway_not_ready'
   | 'timeout' | 'rate_limited' | 'invalid_response' | 'provider_unavailable'
 export class OpenWAReverseLookupError extends Error {
   constructor(readonly reason: OpenWAReverseLookupFailureCode) {
@@ -51,7 +51,8 @@ async function safeOpenWAErrorCode(response: Response): Promise<string | undefin
     const data = value as Record<string, unknown>
     const nested = data.error && typeof data.error === 'object' && !Array.isArray(data.error)
       ? data.error as Record<string, unknown> : null
-    const code = typeof data.code === 'string' ? data.code : nested?.code
+    const code = typeof data.code === 'string' ? data.code
+      : typeof data.error === 'string' ? data.error : nested?.code
     if (typeof code !== 'string' || !/^[a-z][a-z0-9_]{2,48}$/i.test(code)) return undefined
     return code.toUpperCase()
   } catch {
@@ -115,6 +116,12 @@ export class OpenWAClient {
         // Read ONLY the bounded machine-readable error code for diagnostics,
         // never raw gateway errors or URLs that might expose private media.
         const safeCode = await safeOpenWAErrorCode(response)
+        // A read-only lookup can distinguish an explicit gateway drain/startup
+        // response. Never apply this shortcut to sends: their outcome remains
+        // ambiguous on every 5xx, including a gateway-not-ready response.
+        if (!canHaveSent && safeCode === 'GATEWAY_NOT_READY') {
+          throw new WhatsAppTransportError('retryable_provider_failure', 'OpenWA gateway is not ready')
+        }
         // OpenWA may explicitly indicate uncertain outcomes even with a 4xx.
         // A 409/5xx response to a send is always ambiguous, never retried.
         const outcomeUnknown = safeCode === 'IDEMPOTENCY_OUTCOME_UNKNOWN'
@@ -164,6 +171,9 @@ export class OpenWAClient {
     } catch (error) {
       if (error instanceof OpenWAReverseLookupError) throw error
       if (error instanceof WhatsAppTransportError) {
+        if (error.code === 'retryable_provider_failure' && error.message === 'OpenWA gateway is not ready') {
+          throw new OpenWAReverseLookupError('gateway_not_ready')
+        }
         if (error.code === 'authentication_or_configuration') throw new OpenWAReverseLookupError('permission_denied')
         if (error.code === 'rate_limited') throw new OpenWAReverseLookupError('rate_limited')
         if (error.code === 'invalid_request' && error.message.includes('(404')) {
