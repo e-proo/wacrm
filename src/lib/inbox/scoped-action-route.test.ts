@@ -138,7 +138,7 @@ describe('explicit new-thread and status-only recovery',()=>{
 
  it('normalizes plus and no-plus international numbers to the same E.164 key',async()=>{
   await openScopedThread(open({recipient:{type:'phone',phone:'+967777123456'},channelId:scope.channelId,connectionId:scope.connectionId}))
-  await openScopedThread(open({recipient:{type:'phone',phone:'967777777777'},channelId:scope.channelId,connectionId:scope.connectionId}))
+  await openScopedThread(open({recipient:{type:'phone',phone:'967777123456'},channelId:scope.channelId,connectionId:scope.connectionId}))
   const calls=h.rpc.mock.calls.filter(call=>call[0]==='inbox_open_thread_for_recipient_result')
   expect(calls).toHaveLength(2)
   expect(calls[0][1].p_phone).toBe('+967777123456')

@@ -8,7 +8,7 @@ export type IdentityVerificationResult =
   | 'identityVerifyContactUnavailable' | 'identityVerifyConflict' | 'identityVerifyUnavailable'
 
 export function shouldShowRecipientIdentityVerification(input: {
-  provider: string
+  provider: string | null
   blockedReason: string | null | undefined
   hasSelectedConnection: boolean
   selectedReady: boolean
