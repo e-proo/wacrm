@@ -198,11 +198,11 @@ export async function POST(request: Request, routeContext: Context) {
     const resolved = await resolveOpenWAClient(db, ctx.accountId, connectionId, { timeoutMs: 7000 })
     if (!resolved.credentials.credentialVersion) return fail(503, 'identity_credentials_version_unavailable')
     const lookup = await resolved.client.lookupContactLid(scope.sessionId, scope.phone, 7000)
-    if (lookup.lid === null) {
-      return NextResponse.json({ verified: false, code: 'identity_no_mapping' }, { headers: noStore })
-    }
-    if (inbound && inbound.provider_chat_id.endsWith('@lid') && lookup.lid !== inbound.provider_chat_id) return fail(409, 'identity_mismatch')
 
+    // Revalidate the complete account/channel/membership/session scope and the
+    // credential epoch before interpreting any provider result. A null mapping
+    // or historical-LID mismatch is still a provider round-trip and must not
+    // bypass the post-lookup stale-scope fence.
     const after = await readScope(db, ctx.accountId, ctx.userId, threadId, connectionId)
     if (!sameScope(scope, after)) return fail(409, 'membership_changed')
     const credentialsAfter = await resolveOpenWACredentials(db, ctx.accountId, connectionId)
@@ -211,6 +211,11 @@ export async function POST(request: Request, routeContext: Context) {
         || credentialsAfter.baseUrl !== resolved.credentials.baseUrl) {
       return fail(409, 'connection_credentials_changed')
     }
+
+    if (lookup.lid === null) {
+      return NextResponse.json({ verified: false, code: 'identity_no_mapping' }, { headers: noStore })
+    }
+    if (inbound && inbound.provider_chat_id.endsWith('@lid') && lookup.lid !== inbound.provider_chat_id) return fail(409, 'identity_mismatch')
 
     let fingerprint: string
     try { fingerprint = inboxRecipientPhoneFingerprint(ctx.accountId, scope.contactId, scope.phone) }
