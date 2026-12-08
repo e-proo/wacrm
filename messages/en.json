@@ -465,6 +465,7 @@
       "identityVerifyButton": "Verify recipient identity",
       "identityVerifyLoading": "Checking this recipient on the selected session…",
       "identityVerifyVerified": "Identity proof saved for this exact session. The send policy rechecks it on every send; any session or phone change blocks dispatch.",
+      "identityVerifyExpired": "The 24-hour identity proof has expired. Verify this recipient again before sending.",
       "identityVerifyAlreadyResolved": "This recipient already has a verified phone identity on this session.",
       "identityVerifyNoMapping": "This session returned no phone-to-LID mapping. Sending remains blocked.",
       "identityVerifyMismatch": "The current session returned an identity that conflicts with conversation history. Sending remains blocked.",

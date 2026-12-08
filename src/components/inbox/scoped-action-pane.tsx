@@ -13,6 +13,7 @@ import type {InboxCapabilities} from '@/lib/inbox/provider-policy-model'
 import {validateInteractivePayload,type InteractiveMessagePayload} from '@/lib/whatsapp/interactive'
 import {InteractiveBuilder,blankButtonsPayload} from '@/components/interactive/interactive-builder'
 import {TemplatePicker} from './template-picker'
+import {RecipientIdentityVerification,shouldShowRecipientIdentityVerification,type IdentityVerificationResult} from './recipient-identity-verification'
 import {QuickReplyPicker} from './quick-reply-picker'
 import {ReplyQuote} from './reply-quote'
 import {ScopedVoiceRecorder} from './scoped-voice-recorder'
@@ -35,14 +36,7 @@ type Props={
  row:ScopedRow;ctx:InboxContext;revision:number;selectedConnection:string|null;onSelectConnection:(v:string|null)=>void
  reply:HistoryMessage|null;onClearReply:()=>void;onScopeChange:(value:ActiveActionScope|null)=>void;onRefresh:()=>void
 }
-type IdentityMessageKey =
-  | 'identityVerifyVerified' | 'identityVerifyAlreadyResolved' | 'identityVerifyNoMapping'
-  | 'identityVerifyMismatch' | 'identityVerifyTimeout' | 'identityVerifyForbidden'
-  | 'identityVerifyUnsupported' | 'identityVerifyRateLimited' | 'identityVerifyInvalidResponse'
-  | 'identityVerifySessionChanged' | 'identityVerifyContactUnavailable'
-  | 'identityVerifyConflict' | 'identityVerifyUnavailable'
-
-function identityMessageKey(code:string):IdentityMessageKey{
+function identityMessageKey(code:string):IdentityVerificationResult{
  switch(code){
   case 'identity_verified':return 'identityVerifyVerified'
   case 'identity_already_resolved':return 'identityVerifyAlreadyResolved'
@@ -56,6 +50,7 @@ function identityMessageKey(code:string):IdentityMessageKey{
   case 'membership_changed':case 'connection_credentials_changed':case 'connection_not_ready':case 'channel_not_active':return 'identityVerifySessionChanged'
   case 'identity_history_unavailable':case 'contact_unavailable':case 'contact_phone_unavailable':return 'identityVerifyContactUnavailable'
   case 'identity_conflict':return 'identityVerifyConflict'
+  case 'identity_proof_expired':return 'identityVerifyExpired'
   default:return 'identityVerifyUnavailable'
  }
 }
@@ -110,9 +105,20 @@ export function ScopedActionPane({row,ctx,revision,selectedConnection,onSelectCo
  const composerT=useTranslations('Inbox.composer')
  const [attempt,setAttempt]=useState<Attempt|null>(()=>cachedAttempt(key))
  const [identityBusy,setIdentityBusy]=useState(false)
- const [identityResult,setIdentityResult]=useState<IdentityMessageKey|null>(null)
+ const [identityResult,setIdentityResult]=useState<IdentityVerificationResult|null>(null)
+ const [identityProofExpiresAt,setIdentityProofExpiresAt]=useState<number|null>(null)
  useEffect(()=>{saveScopedDraft(draftKey,{mode,text,caption})},[draftKey,mode,text,caption])
- useEffect(()=>{setIdentityResult(null)},[row.id,selectedConnection])
+ useEffect(()=>{setIdentityResult(null);setIdentityProofExpiresAt(null)},[row.id,row.contact.phone,selectedConnection])
+ useEffect(()=>{
+  if(identityProofExpiresAt===null||Date.now()<identityProofExpiresAt)return
+  setIdentityProofExpiresAt(null)
+  setIdentityResult('identityVerifyExpired')
+  // Expiry is a local UX hint only; invalidate the preview and ask the server
+  // for a fresh policy before re-enabling any action.
+  setPolicy(null)
+  policyQueue.current?.wake(true)
+  onRefresh()
+ },[tick,identityProofExpiresAt,onRefresh])
  useEffect(()=>{
   if(!containsUnsentDraft({mode,text,caption})&&!attachment)return
   const protect=(event:BeforeUnloadEvent)=>{event.preventDefault();event.returnValue=''}
@@ -150,6 +156,7 @@ export function ScopedActionPane({row,ctx,revision,selectedConnection,onSelectCo
  const selected=connections.find(c=>c.id===selectedConnection)
  const active=freshPolicy(policy,policyKey,tick,online)
  const c=active?.capabilities??null
+ const showIdentityVerification=shouldShowRecipientIdentityVerification({provider:row.provider,blockedReason:c?.blocked_reason,hasSelectedConnection:Boolean(selectedConnection),selectedReady:Boolean(selected?.ready),selectedArchived:Boolean(selected?.archived),result:identityResult})
  useEffect(()=>{
   if(!active||!channelId||!selectedConnection||!active.capabilities.membership_id||!selected?.ready||selected.archived){onScopeChange(null);return}
   onScopeChange({scope:{threadId,channelId,connectionId:selectedConnection,membershipId:active.capabilities.membership_id,provider:active.capabilities.provider},capabilities:active.capabilities,expiresAt:active.seen+POLICY_PREVIEW_MAX_AGE_MS})
@@ -193,17 +200,21 @@ export function ScopedActionPane({row,ctx,revision,selectedConnection,onSelectCo
     headers:headers(ctx),
     body:JSON.stringify({connectionId:selectedConnection}),
    })
-   const payload=await response.json().catch(()=>null) as {verified?:unknown;code?:unknown;error?:unknown}|null
+   const payload=await response.json().catch(()=>null) as {verified?:unknown;code?:unknown;error?:unknown;expires_in_seconds?:unknown}|null
    if(response.ok&&payload?.verified===true){
+    const expiresIn=payload.code==='identity_verified'&&typeof payload.expires_in_seconds==='number'&&Number.isFinite(payload.expires_in_seconds)&&payload.expires_in_seconds>0?Math.min(payload.expires_in_seconds,86400):null
+    setIdentityProofExpiresAt(expiresIn===null?null:Date.now()+expiresIn*1000)
     setIdentityResult(identityMessageKey(typeof payload.code==='string'?payload.code:'identity_verified'))
     policyQueue.current?.wake(true);onRefresh()
    }else if(response.ok&&payload?.code==='identity_no_mapping'){
+    setIdentityProofExpiresAt(null)
     setIdentityResult('identityVerifyNoMapping')
    }else{
+    setIdentityProofExpiresAt(null)
     const code=typeof payload?.error==='string'?payload.error:response.status===429?'identity_lookup_rate_limited':response.status===504?'identity_lookup_timeout':response.status===403?'identity_lookup_forbidden':'identity_lookup_unavailable'
     setIdentityResult(identityMessageKey(code))
    }
-  }catch{setIdentityResult('identityVerifyUnavailable')}
+  }catch{setIdentityProofExpiresAt(null);setIdentityResult('identityVerifyUnavailable')}
   finally{setIdentityBusy(false)}
  }
  async function send(){
@@ -288,11 +299,16 @@ export function ScopedActionPane({row,ctx,revision,selectedConnection,onSelectCo
    {!c.dispatch_enabled&&<span>{t('actionDisabled')}</span>}
    {c.dispatch_enabled&&c.ready&&!c.blocked_reason&&<span className="inline-flex items-center gap-1"><ShieldCheck className="size-3"/>{t('actionVerified')}</span>}
   </div>}
-  {row.provider==='openwa'&&c?.blocked_reason==='recipient_unverified'&&selectedConnection&&selected?.ready&&!selected.archived&&identityResult!=='identityVerifyVerified'&&identityResult!=='identityVerifyAlreadyResolved'&&<div className="space-y-2 rounded-lg border border-border bg-muted/30 p-3 text-xs">
-   <p className="text-muted-foreground">{t('identityVerifyNotice')}</p>
-   <Button type="button" variant="outline" className="min-h-11" disabled={identityBusy||busy||Boolean(attempt)||!online} onClick={()=>void verifyRecipient()}>{identityBusy?t('identityVerifyLoading'):t('identityVerifyButton')}</Button>
-  </div>}
-  {identityResult&&<p role="status" aria-live="polite" className="text-xs text-muted-foreground">{t(identityResult)}</p>}
+  <RecipientIdentityVerification
+   show={showIdentityVerification}
+   busy={identityBusy}
+   disabled={busy||Boolean(attempt)||!online}
+   notice={t('identityVerifyNotice')}
+   buttonLabel={t('identityVerifyButton')}
+   loadingLabel={t('identityVerifyLoading')}
+   resultLabel={identityResult?t(identityResult):null}
+   onVerify={()=>void verifyRecipient()}
+  />
   {reply&&<ReplyQuote authorLabel={t('reply')+' · '+(reply.sender_type==='customer'?(row.contact.name||row.contact.phone):t('outgoing'))} preview={quotePreview(reply,t('replyNotLoaded'))} onDismiss={onClearReply}/>}
   {/* Original composer layout: compact attachment menu, more menu, one text row.
       Each choice stages a file only; scoped send admission remains authoritative. */}

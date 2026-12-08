@@ -12,7 +12,7 @@ vi.mock('@/lib/flows/admin-client', () => ({
   supabaseAdmin: () => serviceRoleDb,
 }))
 
-import { resolveOpenWARecipientForDispatch } from './send-message'
+import { assertScopedInboxDispatchMatchesPolicy, resolveOpenWARecipientForDispatch } from './send-message'
 
 const db = {} as SupabaseClient
 
@@ -34,6 +34,22 @@ describe('final OpenWA dispatch recipient scope', () => {
       fallbackPhone: '967700000001', channelId: 'channel-1',
       membershipId: 'membership-1', threadId: 'thread-1',
     }, serviceRoleDb)
+  })
+
+  it('rejects a final resolver destination that differs from the policy-approved recipient before dispatch', () => {
+    const scopedInbox = {
+      userId: 'user-1', threadId: 'thread-1', channelId: 'channel-1',
+      membershipId: 'membership-1', intentId: 'intent-1', provider: 'openwa' as const,
+      recipient: '63256345444412@lid',
+    }
+    expect(() => assertScopedInboxDispatchMatchesPolicy({
+      requestedConnectionId: 'connection-1', resolvedConnectionId: 'connection-1',
+      resolvedProvider: 'openwa', resolvedRecipient: '63256345444413@lid', scopedInbox,
+    })).toThrow()
+    expect(() => assertScopedInboxDispatchMatchesPolicy({
+      requestedConnectionId: 'connection-1', resolvedConnectionId: 'connection-1',
+      resolvedProvider: 'openwa', resolvedRecipient: '63256345444412@lid', scopedInbox,
+    })).not.toThrow()
   })
 
   it('does not invent an Inbox membership scope for non-Inbox dispatch', async () => {

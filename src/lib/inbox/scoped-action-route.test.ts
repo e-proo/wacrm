@@ -145,9 +145,15 @@ describe('explicit new-thread and status-only recovery',()=>{
   expect(calls[1][1].p_phone).toBe('+967777777777')
  })
 
- it('rejects local ambiguous phones and forged account/actor fields before database access',async()=>{
+ it('rejects local ambiguous and internationally invalid phones plus forged account/actor fields before database access',async()=>{
   const invalid=await openScopedThread(open({recipient:{type:'phone',phone:'0777777777'},channelId:scope.channelId,connectionId:scope.connectionId}))
   expect(invalid.status).toBe(400)
+  for(const phone of ['+9991234567','+11234567890']){
+   const invalidInternational=await openScopedThread(open({recipient:{type:'phone',phone},channelId:scope.channelId,connectionId:scope.connectionId}))
+   expect(invalidInternational.status).toBe(400)
+  }
+  expect(h.from).not.toHaveBeenCalled()
+  expect(h.rpc).not.toHaveBeenCalled()
   const forged=await openScopedThread(open({recipient:{type:'contact',contactId:id(13)},channelId:scope.channelId,connectionId:scope.connectionId,account_id:id(8)}))
   expect(forged.status).toBe(400)
   expect(h.rpc).not.toHaveBeenCalled()

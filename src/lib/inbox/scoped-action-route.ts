@@ -11,6 +11,7 @@ import {parseScopedAction,type ScopedActionInput} from './scoped-action-input'
 import {runScopedNativeAction} from './scoped-native-actions'
 import {scopedInboxActionsEnabled,scopedInboxEnabled} from './scoped-ui-gate'
 import {validId} from './scoped-list-model'
+import {normalizeValidInternationalPhone} from './international-phone'
 const headers={'Cache-Control':'private, no-store, max-age=0','Vary':'Cookie'}
 const reply=(data:object,status=200)=>NextResponse.json(data,{status,headers})
 const fail=(status:number,code:string)=>reply({state:'denied',code},status)
@@ -127,8 +128,8 @@ function parseOpenThreadInput(value: unknown): {
   if (recipient.type === 'phone'
       && (exactKeys(recipient, ['type', 'phone']) || exactKeys(recipient, ['type', 'phone', 'name']))
       && typeof recipient.phone === 'string') {
-    const digits = recipient.phone.startsWith('+') ? recipient.phone.slice(1) : recipient.phone
-    if (!/^[1-9][0-9]{6,14}$/.test(digits)) return null
+    const normalizedPhone = normalizeValidInternationalPhone(recipient.phone)
+    if (!normalizedPhone) return null
     let name: string | null = null
     if (recipient.name !== undefined) {
       if (typeof recipient.name !== 'string' || recipient.name.trim().length > 120
@@ -138,7 +139,7 @@ function parseOpenThreadInput(value: unknown): {
     return {
       channelId: p.channelId,
       connectionId: p.connectionId,
-      recipient: { type: 'phone', phone: '+' + digits, name },
+      recipient: { type: 'phone', phone: normalizedPhone, name },
       legacyProvider: null,
     }
   }
