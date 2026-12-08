@@ -166,6 +166,36 @@ describe('Inbox current-session reverse LID verification', () => {
     expect(currentFixture.db.rpc).not.toHaveBeenCalled()
   })
 
+  it('revalidates membership after a null reverse-LID result before returning no-mapping', async () => {
+    h.policy.mockResolvedValueOnce({
+      provider: 'openwa', connection_id: CONNECTION, membership_id: MEMBERSHIP,
+      conversation_id: CONVERSATION, ready: true, can_operate: true,
+    }).mockResolvedValueOnce({
+      provider: 'openwa', connection_id: CONNECTION, membership_id: '77777777-7777-4777-8777-777777777777',
+      conversation_id: CONVERSATION, ready: true, can_operate: true,
+    })
+    h.resolveClient.mockResolvedValue({
+      credentials: { credentialVersion: 'cred-v1', baseUrl: 'https://gateway.test' },
+      client: { lookupContactLid: vi.fn().mockResolvedValue({ number: PHONE, lid: null }) },
+    })
+    const response = await POST(makeRequest(), context)
+    expect(response.status).toBe(409)
+    expect(await response.json()).toEqual({ error: 'membership_changed' })
+    expect(currentFixture.db.rpc).not.toHaveBeenCalled()
+  })
+
+  it('revalidates the credential epoch after a null reverse-LID result', async () => {
+    h.resolveClient.mockResolvedValue({
+      credentials: { credentialVersion: 'cred-v1', baseUrl: 'https://gateway.test' },
+      client: { lookupContactLid: vi.fn().mockResolvedValue({ number: PHONE, lid: null }) },
+    })
+    h.resolveCredentials.mockResolvedValueOnce({ credentialVersion: 'cred-v2', baseUrl: 'https://gateway.test' })
+    const response = await POST(makeRequest(), context)
+    expect(response.status).toBe(409)
+    expect(await response.json()).toEqual({ error: 'connection_credentials_changed' })
+    expect(currentFixture.db.rpc).not.toHaveBeenCalled()
+  })
+
   it('treats a phone JID as already resolved only with current membership provenance', async () => {
     currentFixture = fixture({ inbound: '967700000001@c.us', provenance: true })
     h.admin.mockImplementation(() => currentFixture.db)
