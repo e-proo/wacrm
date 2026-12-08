@@ -125,24 +125,24 @@ describe('explicit new-thread and status-only recovery',()=>{
 
  it('supports the phone recipient union and returns created contact metadata without sending',async()=>{
   h.rpc.mockResolvedValueOnce({data:{contact_id:id(13),conversation_id:id(11),thread_id:id(14),contact_resolution:'created'},error:null})
-  const req=open({recipient:{type:'phone',phone:'+967777777777',name:'New contact'},channelId:scope.channelId,connectionId:scope.connectionId})
+  const req=open({recipient:{type:'phone',phone:'+967777123456',name:'New contact'},channelId:scope.channelId,connectionId:scope.connectionId})
   const r=await openScopedThread(req)
   expect(r.status).toBe(200)
   expect(await r.json()).toMatchObject({contact_id:id(13),conversation_id:id(11),thread_id:id(14),contact_resolution:'created',send_ready:true,send_blocked_reason:null})
   expect(h.rpc).toHaveBeenCalledWith('inbox_open_thread_for_recipient_result',expect.objectContaining({
-   p_contact:null,p_phone:'+967777777777',p_name:'New contact',p_channel:scope.channelId,p_connection:scope.connectionId,p_membership:scope.membershipId,
+   p_contact:null,p_phone:'+967777123456',p_name:'New contact',p_channel:scope.channelId,p_connection:scope.connectionId,p_membership:scope.membershipId,
   }))
   expect(h.send).not.toHaveBeenCalled()
   expect(h.native).not.toHaveBeenCalled()
  })
 
  it('normalizes plus and no-plus international numbers to the same E.164 key',async()=>{
-  await openScopedThread(open({recipient:{type:'phone',phone:'+967777777777'},channelId:scope.channelId,connectionId:scope.connectionId}))
+  await openScopedThread(open({recipient:{type:'phone',phone:'+967777123456'},channelId:scope.channelId,connectionId:scope.connectionId}))
   await openScopedThread(open({recipient:{type:'phone',phone:'967777777777'},channelId:scope.channelId,connectionId:scope.connectionId}))
   const calls=h.rpc.mock.calls.filter(call=>call[0]==='inbox_open_thread_for_recipient_result')
   expect(calls).toHaveLength(2)
-  expect(calls[0][1].p_phone).toBe('+967777777777')
-  expect(calls[1][1].p_phone).toBe('+967777777777')
+  expect(calls[0][1].p_phone).toBe('+967777123456')
+  expect(calls[1][1].p_phone).toBe('+967777123456')
  })
 
  it('rejects local ambiguous and internationally invalid phones plus forged account/actor fields before database access',async()=>{
@@ -183,7 +183,7 @@ describe('explicit new-thread and status-only recovery',()=>{
 
  it('keeps concurrent new-phone opens behind the atomic idempotent RPC and never sends',async()=>{
   h.rpc.mockImplementation(async()=>({data:{contact_id:id(13),conversation_id:id(11),thread_id:id(14),contact_resolution:'reused'},error:null}))
-  const payload={recipient:{type:'phone',phone:'+967777777777',name:'Concurrent customer'},channelId:scope.channelId,connectionId:scope.connectionId}
+  const payload={recipient:{type:'phone',phone:'+967777123456',name:'Concurrent customer'},channelId:scope.channelId,connectionId:scope.connectionId}
   const [first,second]=await Promise.all([openScopedThread(open(payload)),openScopedThread(open(payload))])
   expect(first.status).toBe(200)
   expect(second.status).toBe(200)
