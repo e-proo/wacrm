@@ -184,7 +184,8 @@ describe('OpenWA TEST tunnel URL rotation for an existing session', () => {
     const response = await POST(request(), context())
     const data = await response.json()
     expect(response.status, JSON.stringify(data)).toBe(200)
-    expect(data).toMatchObject({ updated: true, sessionId: 'gateway-session-1' })
+    expect(data).toEqual({ updated: true })
+    expect(data).not.toHaveProperty('sessionId')
     expect(h.status).toHaveBeenCalledWith('gateway-session-1', CONNECTION)
     expect(h.updates).toEqual([expect.objectContaining({
       base_url: 'https://new-quick-tunnel.trycloudflare.com',
