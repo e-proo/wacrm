@@ -79,7 +79,7 @@ if [[ "$(psqlq -c "SELECT count(*) FROM auth.users WHERE id='$OWNER'::uuid")" !=
 fi
 
 psqlq -c "INSERT INTO auth.users(id,email,raw_user_meta_data)
-VALUES ('$OWNER'::uuid,'sof99-recipient-$OWNER@example.test','{"full_name":"SOF99 concurrency"}'::jsonb)" >/dev/null
+VALUES ('$OWNER'::uuid,'sof99-recipient-$OWNER@example.test','{\"full_name\":\"SOF99 concurrency\"}'::jsonb)" >/dev/null
 ACCOUNT="$(psqlq -c "SELECT account_id FROM public.profiles WHERE user_id='$OWNER'::uuid")"
 [[ "$ACCOUNT" =~ ^[0-9a-f-]{36}$ ]] || { echo 'SOF99 fixture account missing' >&2; exit 1; }
 
@@ -237,7 +237,7 @@ RETURNING id")"
 [[ "$FOREIGN_CONTACT" =~ ^[0-9a-f-]{36}$ ]] || { echo 'SOF100 foreign contact fixture missing' >&2; exit 1; }
 psqlq <<SQL >/dev/null
 SET ROLE service_role;
-DO $cross_account$
+DO \$cross_account\$
 DECLARE
   v_rejected boolean := false;
 BEGIN
@@ -254,10 +254,9 @@ BEGIN
     RAISE EXCEPTION 'SOF100_CROSS_ACCOUNT_CONTACT_NOT_REJECTED';
   END IF;
 END
-$cross_account$;
+\$cross_account\$;
 RESET ROLE;
 SQL
-"
 CROSS_ACCOUNT_CONVERSATIONS="$(psqlq -c "SELECT count(*) FROM public.conversations
 WHERE account_id='$ACCOUNT'::uuid AND contact_id='$FOREIGN_CONTACT'::uuid")"
 [[ "$CROSS_ACCOUNT_CONVERSATIONS" == '0' ]] || {

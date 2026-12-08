@@ -465,6 +465,7 @@
       "identityVerifyButton": "수신자 ID 확인",
       "identityVerifyLoading": "선택한 세션에서 수신자를 확인하는 중…",
       "identityVerifyVerified": "이 세션의 ID 증명이 저장되었습니다. 전송 정책은 매 전송 시 다시 확인하며 세션이나 전화번호가 바뀌면 전송을 차단합니다.",
+      "identityVerifyExpired": "24시간 동안 유효한 ID 증명이 만료되었습니다. 전송하기 전에 이 수신자의 ID를 다시 확인하세요.",
       "identityVerifyAlreadyResolved": "이 수신자의 전화번호 ID는 이미 이 세션에서 확인되었습니다.",
       "identityVerifyNoMapping": "이 세션에서 전화번호-LID 매핑을 찾지 못했습니다. 전송은 차단된 상태입니다.",
       "identityVerifyMismatch": "현재 세션의 ID가 대화 기록과 일치하지 않습니다. 전송은 차단된 상태입니다.",
