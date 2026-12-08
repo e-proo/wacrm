@@ -73,10 +73,13 @@ describe('Task Orchestrator', () => {
   it('releases temporary denials before evaluating the terminal completion policy', () => {
     const source = readFileSync(new URL('./orchestrator.ts', import.meta.url), 'utf8')
     const deferred = source.indexOf('const temporaryAdmission = deferredTargetAdmission(resolution)')
+    const release = source.indexOf('await releaseTaskClaim(', deferred)
     const completed = source.indexOf('const completion = await evaluateCurrentTaskCompletion(taskId)')
+
     expect(deferred).toBeGreaterThan(-1)
-    expect(completed).toBeGreaterThan(deferred)
-    expect(source).toContain('await releaseTaskClaim(\n            db, taskId, input.workerId, temporaryAdmission.delaySeconds,')
+    expect(release).toBeGreaterThan(deferred)
+    expect(completed).toBeGreaterThan(release)
+    expect(source.slice(release, completed)).toContain('temporaryAdmission.delaySeconds')
   })
 
 })
