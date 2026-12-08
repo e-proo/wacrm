@@ -29,17 +29,20 @@ function fakeDb(options: {
   provider?: string
   phone?: string
   connectionStatus?: string
+  conversationMissing?: boolean
+  inboundError?: Error
 } = {}) {
   const tables: string[] = []
+  const filters: Array<[string, string, unknown]> = []
   const rpc = vi.fn()
   const from = vi.fn((table: string) => {
     tables.push(table)
     const query = {
-      select: () => query, eq: () => query, gt: () => query,
+      select: () => query, eq: (key: string, value: unknown) => { filters.push([table, key, value]); return query }, gt: () => query,
       gte: () => query, in: () => query, limit: async () => {
         switch (table) {
           case 'contacts': return {data:[{id:contactId,phone:options.phone ?? '967700000001'}],error:null}
-          case 'messages': return {data:options.inbound === false ? [] : [{id:'inbound'}],error:null}
+          case 'messages': return {data:options.inbound === false ? [] : [{id:'inbound'}],error:options.inboundError ?? null}
           case 'whatsapp_openwa_pilot_allowlist':
             return {data: options.granted === false ? [] : [{
               recipient_hash:'hash:' + rec,
@@ -51,6 +54,7 @@ function fakeDb(options: {
         }
       },
       maybeSingle: async () => {
+        if (table === 'conversations') return {data: options.conversationMissing ? null : {id:'conversation-a'},error:null}
         if (table === 'whatsapp_connections') return {
           data:{provider: options.provider ?? 'openwa',status:options.connectionStatus ?? 'ready',archived_at:null},error:null,
         }
@@ -63,7 +67,7 @@ function fakeDb(options: {
     }
     return query
   })
-  return {db:{from,rpc} as unknown as SupabaseClient,from,tables,rpc}
+  return {db:{from,rpc} as unknown as SupabaseClient,from,tables,rpc,filters}
 }
 
 beforeEach(() => {
@@ -134,11 +138,61 @@ describe('TEST Agent Task preclaim OpenWA pilot readiness', () => {
     })).toBe('pilot_recipient_not_approved')
   })
 
-  it('lets explicit TEST normal mode proceed, still subject to transport gates', async () => {
+  it('defers the normal-mode window check until a target conversation is frozen', async () => {
     const t = fakeDb({pilot:false})
     expect(await deferredTestOpenWATaskReason({
       db:t.db,accountId,connectionId,contactIds:[contactId],
     })).toBeNull()
     expect(t.tables).not.toContain('whatsapp_openwa_pilot_allowlist')
+  })
+  it('defers a frozen normal-mode target with no recent inbound before claiming', async () => {
+    const t = fakeDb({pilot:false,inbound:false})
+    expect(await deferredTestOpenWATaskReason({
+      db:t.db,accountId,connectionId,contactIds:[contactId],conversationId:'conversation-a',
+    })).toBe('connection_session_window_closed')
+    expect(t.tables).not.toContain('whatsapp_openwa_pilot_allowlist')
+    expect(t.rpc).not.toHaveBeenCalled()
+    expect(stubs.resolve).not.toHaveBeenCalled()
+    expect(t.filters).toEqual(expect.arrayContaining([
+      ['conversations','account_id',accountId],
+      ['conversations','id','conversation-a'],
+      ['conversations','contact_id',contactId],
+      ['messages','conversation_id','conversation-a'],
+      ['messages','connection_id',connectionId],
+      ['messages','provider','openwa'],
+      ['messages','sender_type','customer'],
+    ]))
+  })
+
+  it('passes a current normal-mode inbound window to authoritative SQL gates', async () => {
+    const t = fakeDb({pilot:false})
+    expect(await deferredTestOpenWATaskReason({
+      db:t.db,accountId,connectionId,contactIds:[contactId],conversationId:'conversation-a',
+    })).toBeNull()
+    expect(t.rpc).not.toHaveBeenCalled()
+  })
+
+  it('rejects an absent or foreign frozen conversation without reading messages', async () => {
+    const t = fakeDb({pilot:false,conversationMissing:true})
+    expect(await deferredTestOpenWATaskReason({
+      db:t.db,accountId,connectionId,contactIds:[contactId],conversationId:'conversation-a',
+    })).toBe('recipient_identity_unverified')
+    expect(t.tables).not.toContain('messages')
+  })
+
+  it('rejects ambiguous frozen target scope without reading messages', async () => {
+    const t = fakeDb({pilot:false})
+    expect(await deferredTestOpenWATaskReason({
+      db:t.db,accountId,connectionId,contactIds:[contactId,'other'],conversationId:'conversation-a',
+    })).toBe('recipient_identity_unverified')
+    expect(t.tables).not.toContain('messages')
+  })
+
+  it('does not treat an unavailable inbound check as permission', async () => {
+    const t = fakeDb({pilot:false,inboundError:new Error('unavailable')})
+    await expect(deferredTestOpenWATaskReason({
+      db:t.db,accountId,connectionId,contactIds:[contactId],conversationId:'conversation-a',
+    })).rejects.toThrow('unavailable')
+    expect(t.rpc).not.toHaveBeenCalled()
   })
 })
