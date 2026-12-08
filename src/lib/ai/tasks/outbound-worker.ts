@@ -198,6 +198,7 @@ export async function processAgentTaskOutboundRunQueue(input: {
           db, accountId: run.account_id,
           connectionId: transport.connectionId,
           contactIds: [taskTarget.contact_id],
+          conversationId: taskTarget.conversation_id,
         })
         if (hold) {
           result.gated += 1

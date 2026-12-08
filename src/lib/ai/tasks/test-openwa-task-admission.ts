@@ -10,6 +10,8 @@ export type OpenWATaskDeferralReason =
   | 'connection_not_ready'
   | 'connection_paused'
   | 'connection_circuit_open'
+  | 'connection_session_window_closed'
+  | 'recipient_identity_unverified'
   | 'pilot_guardrail_missing'
   | 'pilot_recipient_not_verified'
   | 'pilot_recipient_not_approved'
@@ -30,6 +32,8 @@ export async function deferredTestOpenWATaskReason(input: {
   accountId: string
   connectionId: string | null
   contactIds?: readonly string[]
+  /** Frozen target conversation, available only at the outbound Run boundary. */
+  conversationId?: string
 }): Promise<OpenWATaskDeferralReason | null> {
   if (!isOpenWATestProject() || !input.connectionId) return null
   const { db, accountId, connectionId } = input
@@ -60,9 +64,38 @@ export async function deferredTestOpenWATaskReason(input: {
     return 'connection_circuit_open'
   }
 
-  // This admin-controlled TEST setting intentionally permits normal sending.
-  // It does not disable the shared guardrail/budget/consent enforcement.
-  if (guard.pilot_enabled === false) return null
+  // Pilot OFF is not consent. Until independent recipient consent is
+  // integrated into the authoritative reserve/claim/dispatch policy, the
+  // existing SQL still requires a recent inbound on this exact connection.
+  // Do not consume the outbound Run's attempt when that window is closed.
+  // At task materialization there is no frozen conversation yet; defer this
+  // check to the per-target outbound boundary, never guess a conversation.
+  if (guard.pilot_enabled === false) {
+    if (input.conversationId === undefined) return null
+    const contactIds = [...new Set(input.contactIds ?? [])]
+    if (!input.conversationId || contactIds.length !== 1) {
+      return 'recipient_identity_unverified'
+    }
+    const { data: conversation, error: conversationError } = await db
+      .from('conversations').select('id')
+      .eq('account_id', accountId)
+      .eq('id', input.conversationId)
+      .eq('contact_id', contactIds[0])
+      .maybeSingle()
+    if (conversationError) throw conversationError
+    if (!conversation) return 'recipient_identity_unverified'
+
+    const { data: inbound, error: inboundError } = await db.from('messages')
+      .select('id')
+      .eq('conversation_id', conversation.id)
+      .eq('connection_id', connectionId)
+      .eq('provider', 'openwa')
+      .eq('sender_type', 'customer')
+      .gte('created_at', new Date(Date.now() - 24 * 3600_000).toISOString())
+      .limit(1)
+    if (inboundError) throw inboundError
+    return inbound?.length ? null : 'connection_session_window_closed'
+  }
 
   const contactIds = [...new Set(input.contactIds ?? [])]
   if (!contactIds.length) {
