@@ -181,6 +181,7 @@ describe('TEST outbound transport binding, separate from AI model provider', () 
     expect(mocked.preflight).toHaveBeenCalledWith({
       db: expect.anything(), accountId: 'account',
       connectionId: 'whatsapp-connection', contactIds: ['contact'],
+      conversationId: 'conversation',
     })
     expect(mocked.loadRevision).toHaveBeenCalledWith({
       accountId: 'account', agentId: 'agent', revisionId: 'revision',
@@ -206,6 +207,18 @@ describe('TEST outbound transport binding, separate from AI model provider', () 
   it('leaves outbound Run queued without claiming or reserving when exact WhatsApp grant is missing', async () => {
     mocked.isTest.mockReturnValue(true)
     mocked.preflight.mockResolvedValue('pilot_recipient_not_approved')
+    const result = await processAgentTaskOutboundRunQueue({
+      workerId: 'test-agent-task', limit: 1,
+    })
+    expect(result).toMatchObject({ attempted: 0, gated: 1, sent: 0 })
+    expect(mocked.claim).not.toHaveBeenCalled()
+    expect(mocked.reserve).not.toHaveBeenCalled()
+    expect(mocked.delivery).not.toHaveBeenCalled()
+  })
+
+  it('keeps a normal-mode closed-window Run queued without claiming, reserving or sending', async () => {
+    mocked.isTest.mockReturnValue(true)
+    mocked.preflight.mockResolvedValue('connection_session_window_closed')
     const result = await processAgentTaskOutboundRunQueue({
       workerId: 'test-agent-task', limit: 1,
     })
