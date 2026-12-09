@@ -8,6 +8,10 @@ DECLARE t text:='wacrm_internal.agent_task_normal_test_scope';
  f text:='public.preview_agent_task_normal_test_scope(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,bytea)';
  s text:='public.agent_task_recipient_consent_status(uuid,uuid,uuid,uuid,uuid,bytea)';
 BEGIN
+ IF has_function_privilege('anon','public.preview_agent_task_normal_test_stage(text,uuid,uuid,uuid,text,uuid,uuid,uuid,uuid,uuid,bytea)','EXECUTE')
+ OR has_function_privilege('authenticated','public.preview_agent_task_normal_test_stage(text,uuid,uuid,uuid,text,uuid,uuid,uuid,uuid,uuid,bytea)','EXECUTE')
+ OR NOT has_function_privilege('service_role','public.preview_agent_task_normal_test_stage(text,uuid,uuid,uuid,text,uuid,uuid,uuid,uuid,uuid,bytea)','EXECUTE')
+ THEN RAISE EXCEPTION 'stage preview ACL'; END IF;
  IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid=to_regclass(t))
  OR has_table_privilege('anon',t,'SELECT,INSERT,UPDATE,DELETE')
  OR has_table_privilege('authenticated',t,'SELECT,INSERT,UPDATE,DELETE')
@@ -38,6 +42,8 @@ BEGIN
  IF r IS DISTINCT FROM '{"reason":"recipient_consent_evidence_current","revision":1}'::jsonb THEN RAISE EXCEPTION 'current status mismatch'; END IF;
  IF public.preview_agent_task_normal_test_scope(a,gen_random_uuid(),gen_random_uuid(),c,cv,conn,ch,m,fp) IS DISTINCT FROM 'normal_test_policy_not_enabled'
  THEN RAISE EXCEPTION 'evidence alone opened bounded gate'; END IF;
+ IF public.preview_agent_task_normal_test_stage('dispatch',a,gen_random_uuid(),gen_random_uuid(),'worker',c,cv,conn,ch,m,fp)
+ IS DISTINCT FROM 'normal_test_stage_invalid' THEN RAISE EXCEPTION 'unbound dispatch accepted'; END IF;
  IF public.openwa_agent_phone_call_authorized(a,conn,c,cv) IS DISTINCT FROM false THEN RAISE EXCEPTION 'legacy policy changed'; END IF;
  r:=public.agent_task_recipient_consent_status(a,current_setting('sof103.contact_b')::uuid,conn,ch,m,fp);
  IF r IS DISTINCT FROM '{"reason":"recipient_identity_unverified"}'::jsonb THEN RAISE EXCEPTION 'foreign status leaked'; END IF;

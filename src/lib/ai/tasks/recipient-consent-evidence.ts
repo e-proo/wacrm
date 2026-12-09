@@ -31,7 +31,7 @@ type ScopeFailure = Exclude<TaskConsentEvidenceReason,
 
 /** Trusted server resolver shared by evidence reads and writes; no provider dispatch. */
 export async function resolveFrozenTaskConsentScope(
-  db: SupabaseClient, input: FrozenTaskRecipient,
+  db: SupabaseClient, input: FrozenTaskRecipient & { actualRecipient?: string },
 ): Promise<ScopeResult | ScopeFailure> {
   if (!isOpenWATestProject()) return 'normal_test_policy_not_enabled'
   const {accountId,contactId,conversationId,connectionId} = input
@@ -69,6 +69,12 @@ export async function resolveFrozenTaskConsentScope(
       accountId,conversationId,connectionId,fallbackPhone:phone,
       channelId:m.channel_id,membershipId:m.id,threadId:thread.id,
     })
+    if (input.actualRecipient !== undefined) {
+      // Match the exact native identity; only the same normalized cold phone
+      // may have either bare or c.us spelling. Never reinterpret LID digits.
+      const canonical = (value:string) => value===phone ? phone+'@c.us' : value
+      if (canonical(input.actualRecipient)!==canonical(recipient)) return 'recipient_identity_unverified'
+    }
     const fingerprint = agentTaskRecipientConsentFingerprint({
       accountId,contactId,connectionId,channelId:m.channel_id,membershipId:m.id,
       sessionSnapshot:m.session_snapshot,instanceSnapshot:m.instance_snapshot,phone,recipient,

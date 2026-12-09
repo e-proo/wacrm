@@ -104,3 +104,54 @@ END $fn$;
 REVOKE ALL ON FUNCTION public.preview_agent_task_normal_test_scope(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,bytea)
   FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION public.preview_agent_task_normal_test_scope(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,bytea) TO service_role;
+
+-- Stage contract for future atomic reserve/claim and adapter fence. No mutation,
+-- no outbound permission. A positive result must never replace the existing RPC.
+CREATE FUNCTION public.preview_agent_task_normal_test_stage(
+  p_stage text,p_account uuid,p_run uuid,p_reservation uuid,p_worker text,
+  p_contact uuid,p_conversation uuid,p_connection uuid,p_channel uuid,p_membership uuid,p_identity_fingerprint bytea
+) RETURNS text LANGUAGE plpgsql SECURITY INVOKER SET search_path=''
+AS $fn$
+DECLARE
+  v_run public.ai_agent_runs%ROWTYPE;
+  v_target public.ai_agent_task_targets%ROWTYPE;
+  v_outbound public.ai_agent_task_outbound_messages%ROWTYPE;
+  v_now timestamptz:=pg_catalog.clock_timestamp();
+BEGIN
+  IF p_stage IS NULL OR p_stage NOT IN ('preclaim','reserve','claim','dispatch') OR p_account IS NULL OR p_run IS NULL
+  THEN RETURN 'normal_test_stage_invalid'; END IF;
+  SELECT * INTO v_run FROM public.ai_agent_runs
+    WHERE id=p_run AND account_id=p_account AND run_mode='outbound';
+  IF NOT FOUND OR v_run.task_id IS NULL OR v_run.task_target_id IS NULL
+  THEN RETURN 'normal_test_stage_invalid'; END IF;
+  IF p_stage='preclaim' AND v_run.status IS DISTINCT FROM 'queued'
+     OR p_stage='reserve' AND v_run.status IS DISTINCT FROM 'claimed'
+  THEN RETURN 'normal_test_stage_invalid'; END IF;
+  SELECT * INTO v_target FROM public.ai_agent_task_targets WHERE id=v_run.task_target_id
+    AND task_id=v_run.task_id AND account_id=p_account;
+  IF NOT FOUND OR v_target.contact_id IS DISTINCT FROM p_contact
+    OR v_target.conversation_id IS DISTINCT FROM p_conversation
+  THEN RETURN 'normal_test_stage_invalid'; END IF;
+  IF p_stage IN ('preclaim','reserve') THEN
+    IF p_reservation IS NOT NULL OR p_worker IS NOT NULL THEN RETURN 'normal_test_stage_invalid'; END IF;
+  ELSE
+    SELECT * INTO v_outbound FROM public.ai_agent_task_outbound_messages
+      WHERE id=p_reservation AND run_id=p_run AND account_id=p_account
+        AND task_id=v_run.task_id AND task_target_id=v_run.task_target_id
+        AND provider='openwa' AND connection_id=p_connection AND message_kind='text'
+        AND attempt_number=1;
+    IF NOT FOUND THEN RETURN 'normal_test_stage_invalid'; END IF;
+    IF p_stage='claim' AND (v_outbound.status IS DISTINCT FROM 'reserved' OR p_worker IS NOT NULL)
+    THEN RETURN 'normal_test_stage_invalid'; END IF;
+    IF p_stage='dispatch' AND (v_outbound.status IS DISTINCT FROM 'sending'
+      OR p_worker IS NULL OR pg_catalog.btrim(p_worker)=''
+      OR v_outbound.claimed_by IS DISTINCT FROM p_worker
+      OR v_outbound.lease_expires_at IS NULL OR v_outbound.lease_expires_at<=v_now)
+    THEN RETURN 'normal_test_stage_invalid'; END IF;
+  END IF;
+  RETURN public.preview_agent_task_normal_test_scope(p_account,v_run.task_id,v_run.task_target_id,p_contact,
+    p_conversation,p_connection,p_channel,p_membership,p_identity_fingerprint);
+END $fn$;
+REVOKE ALL ON FUNCTION public.preview_agent_task_normal_test_stage(text,uuid,uuid,uuid,text,uuid,uuid,uuid,uuid,uuid,bytea)
+  FROM PUBLIC,anon,authenticated,service_role;
+GRANT EXECUTE ON FUNCTION public.preview_agent_task_normal_test_stage(text,uuid,uuid,uuid,text,uuid,uuid,uuid,uuid,uuid,bytea) TO service_role;
