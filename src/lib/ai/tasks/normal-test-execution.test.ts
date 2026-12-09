@@ -19,16 +19,20 @@ beforeEach(()=>{
 })
 afterEach(()=>vi.unstubAllEnvs())
 describe('SOF-103 versioned execution selection and final fence',()=>{
-  it('defaults off, refuses non-TEST and requires W07 enforce',async()=>{
+  it('keeps execution default-off while detecting sticky TEST rows when the rollout switch is off',async()=>{
     vi.stubEnv('WACRM_TEST_NORMAL_TASK_POLICY','')
-    expect(await normalTestRunSelected(db,'account','run')).toBe(false)
-    expect(await normalTestReservationMarked(db,'account','reservation')).toBe(false)
-    expect(rpc).not.toHaveBeenCalled()
+    rpc.mockResolvedValueOnce({data:true,error:null}).mockResolvedValueOnce({data:true,error:null})
+    expect(await normalTestRunSelected(db,'account','run')).toBe(true)
+    expect(await normalTestReservationMarked(db,'account','reservation')).toBe(true)
+    expect(rpc).toHaveBeenNthCalledWith(1,'agent_task_normal_test_selected',{p_account:'account',p_run:'run'})
+    expect(rpc).toHaveBeenNthCalledWith(2,'agent_task_normal_test_reservation_marked',{p_account:'account',p_reservation:'reservation'})
+    expect(normalTestExecutionEnabled()).toBe(false)
     vi.stubEnv('WACRM_TEST_NORMAL_TASK_POLICY','true');vi.stubEnv('WACRM_W07_TEST_GATE_MODE','legacy')
     expect(normalTestExecutionEnabled()).toBe(false)
     await expect(beginNormalTestDispatch(db,input)).rejects.toBeInstanceOf(OpenWAPreDispatchDenied)
     stubs.test.mockReturnValue(false);vi.stubEnv('WACRM_W07_TEST_GATE_MODE','enforce')
     expect(normalTestExecutionEnabled()).toBe(false)
+    expect(await normalTestRunSelected(db,'account','run')).toBe(false)
   })
   it('never treats missing marker lookup as legacy selection',async()=>{
     rpc.mockResolvedValueOnce({data:null,error:Error('unavailable')})
