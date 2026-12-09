@@ -288,6 +288,8 @@ psql_local -c "SET ROLE service_role;
     'normal_test_claim_outcome_unknown','claim won but dispatch outcome was not advanced in this test');" >/dev/null
 [[ "$(psql_local -c "SELECT status FROM public.ai_agent_task_outbound_messages WHERE id='$reservation_claim'::uuid")" == "requires_reconciliation" ]]
 [[ "$(psql_local -c "SELECT status FROM public.ai_agent_runs WHERE id='$run_claim'::uuid")" == "failed" ]]
+[[ "$(psql_local -c "SELECT claimed_by IS NULL AND lease_expires_at IS NULL FROM public.ai_agent_runs WHERE id='$run_claim'::uuid")" == "t" ]]
+[[ "$(psql_local -c "SELECT claimed_by IS NULL AND lease_expires_at IS NULL FROM public.ai_agent_task_outbound_messages WHERE id='$reservation_claim'::uuid")" == "t" ]]
 [[ "$(psql_local -c "SELECT failure_code FROM public.ai_agent_task_targets WHERE id=(SELECT task_target_id FROM public.ai_agent_runs WHERE id='$run_claim'::uuid)")" == "OUTBOUND_REQUIRES_RECONCILIATION" ]]
 
 echo 'SOF-103A W07 revoke/disable dispatch races and SOF-103B claim/finalizer races passed'
