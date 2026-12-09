@@ -420,7 +420,10 @@ export async function processAgentTaskOutboundRunQueue(input: {
       // reservation, run, and target as *unsent* in SQL. Calling failOutboundRun
       // again would create a misleading duplicate failure transition.
       if (delivery.status === 'denied' &&
-          delivery.reason === 'openwa_pre_dispatch_denied') {
+          (delivery.reason === 'openwa_pre_dispatch_denied' ||
+           delivery.reason === 'normal_test_preclaim_denied')) {
+        // Both outcomes have already atomically finalized their reservation,
+        // Run and Target. Do not issue a second failure transition.
         result.denied += 1
         continue
       }
