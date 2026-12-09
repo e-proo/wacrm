@@ -266,6 +266,32 @@ describe('TEST outbound transport binding, separate from AI model provider', () 
   })
 })
 
+describe('SOF-112 finalized delivery outcomes', () => {
+  it('does not issue a second Run failure after an atomic known-unsent finalization', async () => {
+    mocked.delivery.mockResolvedValue({
+      status: 'denied', reason: 'normal_test_preclaim_denied',
+      reservationId: 'reservation', localMessageId: null, whatsappMessageId: null,
+    })
+    const outcome = await processAgentTaskOutboundRunQueue({ workerId: 'sof112', limit: 1 })
+    expect(outcome).toMatchObject({ attempted: 1, reserved: 1, denied: 1, failed: 0 })
+    expect(mocked.rpc).not.toHaveBeenCalledWith(
+      'fail_agent_task_outbound_run', expect.anything(),
+    )
+  })
+
+  it('keeps ambiguous delivery outcomes in reconciliation without a second failure transition', async () => {
+    mocked.delivery.mockResolvedValue({
+      status: 'requires_reconciliation', reason: 'normal_test_claim_outcome_unknown',
+      reservationId: 'reservation', localMessageId: null, whatsappMessageId: null,
+    })
+    const outcome = await processAgentTaskOutboundRunQueue({ workerId: 'sof112-unknown', limit: 1 })
+    expect(outcome).toMatchObject({ attempted: 1, reserved: 1, reconciliation: 1, failed: 0 })
+    expect(mocked.rpc).not.toHaveBeenCalledWith(
+      'fail_agent_task_outbound_run', expect.anything(),
+    )
+  })
+})
+
 describe('SOF-63 deterministic domain outbound policy', () => {
   it('reserves deterministic Coverage V2 without asking the LLM to handoff', async () => {
     const outcome = await processAgentTaskOutboundRunQueue({ workerId: 'sof63', limit: 1 })
