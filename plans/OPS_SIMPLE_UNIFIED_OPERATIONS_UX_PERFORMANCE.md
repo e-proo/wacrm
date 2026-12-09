@@ -1,6 +1,6 @@
 # OPS-SIMPLE — Unified Operations, Simple UX & Performance
 
-Status: planned / not implemented. Owner requested preparation on GitHub and Linear, not runtime activation.
+Status: active planning; implementation slices PR #9/#10/#11 are open for review and not merged into this branch as of 2026-12-09. No runtime activation.
 Branch: `refactor/service-platform-v2`.
 Planning baseline: `4620b4e1636f9a814013a8fa0c6df6f82a7535de`.
 Linear parent: [SOF-101](https://linear.app/eproo/issue/SOF-101), existing AI Agent Task & Outreach Platform V1; cross-project dependencies with OpenWA and Unified Multi-Connection Inbox.
@@ -75,3 +75,53 @@ Phases 01/02/03/07 may proceed independently after approved contracts, with coor
 ## 8. Planning-only limitations
 
 This file and Linear issues are planning artifacts. No local Windows working-tree inspection, implementation, migrations, runtime configuration, worker activation, live sends, new benchmark, or acceptance tests performed by this planning update. Existing source evidence must be rechecked during phase 00.
+
+
+## 2026-12-09 — current delivery, CI and Local UI QA checkpoint
+
+**Source branch/HEAD:** `refactor/service-platform-v2` / `06211e01bfea3e66cf52f3e71bc4f6e42fe81ecd` at the start of this documentation update.
+
+### Verified GitHub checks
+
+- Base branch Push CI: [48191694546](https://github.com/e-proo/wacrm/actions/runs/48191694546) — completed/success.
+- Base branch PR CI: [48191704495](https://github.com/e-proo/wacrm/actions/runs/48191704495) — completed/success.
+- Clean migration replay: [48191704436](https://github.com/e-proo/wacrm/actions/runs/48191704436) — completed/success.
+- PR #9 (SOF-103): exact-head CI [48204167566](https://github.com/e-proo/wacrm/actions/runs/48204167566) and Migrations [48204167578](https://github.com/e-proo/wacrm/actions/runs/48204167578) — completed/success. PR remains open with independent review and TEST/live acceptance gates outstanding.
+- PR #10 (SOF-104): exact-head CI [48195077214](https://github.com/e-proo/wacrm/actions/runs/48195077214) — completed/success. Readiness contract/five tests are a foundation, not the full server projection/control integration.
+- PR #11 (SOF-105): exact-head CI [48195527289](https://github.com/e-proo/wacrm/actions/runs/48195527289) — completed/success. Reusable status foundation is not complete visual/accessibility acceptance.
+- PR #12 integration rehearsal: CI [48204384887](https://github.com/e-proo/wacrm/actions/runs/48204384887) and Migrations [48204384888](https://github.com/e-proo/wacrm/actions/runs/48204384888) — completed/success. PR #12 is Draft and explicitly DO NOT MERGE; it is rehearsal evidence only.
+
+### Owner-reported local verification
+
+The owner reports local `npm run typecheck`, `npm run lint` and `npm run build` passed. Lint reported 91 warnings. A local `npm test` result was not included in this checkpoint; do not claim it was run locally. The GitHub CI suite did run `npm test` successfully on the exact base branch HEAD above.
+
+### Local UI QA — 11/11 passed (owner-reported)
+
+The owner reports these checks passed locally:
+
+1. TEST environment and worker safety.
+2. Issue 1 behavior.
+3. Page loading and layout.
+4. Responsive behavior across screen sizes.
+5. RTL/LTR and Dark/Light modes.
+6. Agent Task send gate.
+7. Coverage form.
+8. Permission separation and states.
+9. Task states and Worker behavior.
+10. Exceptional/error states.
+11. No external operations.
+
+Evidence record: [WACRM — Local UI QA Results — 2026-12-09](https://linear.app/eproo/document/wacrm-local-ui-qa-results-2026-12-09-3d0cd688c898). This is owner-reported local evidence, not an independently reproduced browser run. No screenshots, exact viewport measurements or browser artifacts were attached to the summary.
+
+### Current Linear state and boundaries
+
+- SOF-101 is In Progress; SOF-102–SOF-105 are In Progress; SOF-106–SOF-110 remain Todo pending prerequisites.
+- OPS-SIMPLE milestones: M0 Audit & Foundations (SOF-102–105), M1 Operations UX & Integration (SOF-106–108), M2 Performance & Acceptance (SOF-109–110).
+- Local UI QA does not close Inbox SOF-90's separate screenshot/keyboard/accessibility acceptance, hosted TEST acceptance, live WhatsApp acceptance or Production readiness.
+- PR #9 migration 246 is reported in its PR evidence as applied only to pinned TEST with workers stopped and no outstanding outbound. It does not imply policy publication, activation or live-send authorization.
+- No live WhatsApp sends, worker activation, Production deployment, Production DB/configuration change or broad permission change is authorized by this checkpoint.
+- Linear governance policy: [plans/LINEAR_GOVERNANCE_AND_DELIVERY_POLICIES.md](LINEAR_GOVERNANCE_AND_DELIVERY_POLICIES.md).
+
+## 9. Documentation maintenance rule
+
+This file is the execution plan, not the evidence ledger. Record dated evidence here and in the linked Linear issues; keep historical checkpoints intact and add newer corrections rather than silently rewriting past observations. Keep the current branch/HEAD and each evidence level explicit.
