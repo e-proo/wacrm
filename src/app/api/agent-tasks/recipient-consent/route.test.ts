@@ -1,13 +1,14 @@
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest'
 const stubs=vi.hoisted(()=>({
   role:vi.fn(),cap:vi.fn(),from:vi.fn(),rpc:vi.fn(),scope:vi.fn(),test:vi.fn(),
-  rate:vi.fn(),error:vi.fn(),
+  rate:vi.fn(),error:vi.fn(),inbox:vi.fn(),
 }))
 vi.mock('@/lib/auth/account',()=>({requireRole:stubs.role,assertAgentCapability:stubs.cap,toErrorResponse:stubs.error}))
 vi.mock('@/lib/ai/admin-client',()=>({supabaseAdmin:()=>({from:stubs.from,rpc:stubs.rpc})}))
 vi.mock('@/lib/whatsapp/transport/guardrails',()=>({isOpenWATestProject:stubs.test}))
 vi.mock('@/lib/ai/tasks/recipient-consent-evidence',()=>({resolveFrozenTaskConsentScope:stubs.scope}))
 vi.mock('@/lib/rate-limit',()=>({checkRateLimit:stubs.rate,rateLimitResponse:()=>new Response(null,{status:429}),RATE_LIMITS:{adminAction:{limit:30,windowMs:60000}}}))
+vi.mock('@/lib/inbox/scoped-ui-gate',()=>({scopedInboxActionsEnabled:stubs.inbox}))
 import {GET,POST} from './route'
 const id=(n:number)=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0')
 const accountId=id(1),userId=id(2),contactId=id(3),connectionId=id(4),conversationId=id(5)
@@ -24,7 +25,7 @@ beforeEach(()=>{
   vi.resetAllMocks()
   vi.stubEnv('WACRM_TEST_RECIPIENT_CONSENT_EDITOR','true')
   stubs.role.mockResolvedValue({accountId,userId,role:'admin'})
-  stubs.test.mockReturnValue(true);stubs.rate.mockReturnValue({success:true})
+  stubs.test.mockReturnValue(true);stubs.rate.mockReturnValue({success:true});stubs.inbox.mockReturnValue(true)
   stubs.scope.mockResolvedValue(scope)
   stubs.rpc.mockResolvedValue({data:{updated:true},error:null})
   stubs.from.mockImplementation(()=>{
@@ -100,5 +101,35 @@ describe('SOF-103 scoped evidence editor (no sending)',()=>{
     stubs.rpc.mockResolvedValue({data:{updated:false,reason:'revision_conflict'},error:null})
     expect((await POST(post())).status).toBe(409)
     expect(stubs.rpc).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('SOF-103 explicit cold contact preparation',()=>{
+  const request=(patch:Record<string,unknown>={})=>new Request('http://localhost/api/agent-tasks/recipient-consent',{
+    method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action:'prepare',contactId,connectionId,...patch}),
+  })
+  it('requires existing scoped Inbox action gate and rejects extra identity input',async()=>{
+    stubs.inbox.mockReturnValue(false)
+    expect((await POST(request())).status).toBe(403)
+    expect(stubs.from).not.toHaveBeenCalled()
+    stubs.inbox.mockReturnValue(true)
+    expect((await POST(request({phone:'forged'}))).status).toBe(400)
+    expect(stubs.from).not.toHaveBeenCalled()
+  })
+  it('reuses the canonical Inbox opening RPC, no message or consent write',async()=>{
+    const q={select:vi.fn(),eq:vi.fn(),is:vi.fn(),maybeSingle:vi.fn()}
+    q.select.mockReturnValue(q);q.eq.mockReturnValue(q);q.is.mockReturnValue(q)
+    q.maybeSingle.mockResolvedValue({data:{id:scope.p_membership,channel_id:scope.p_channel},error:null})
+    stubs.from.mockReturnValue(q)
+    stubs.rpc.mockResolvedValue({data:{contact_id:contactId,conversation_id:conversationId,thread_id:id(10)},error:null})
+    const result=await POST(request())
+    expect(result.status).toBe(200)
+    expect(await result.json()).toEqual({prepared:true,identityReady:true})
+    expect(q.eq).toHaveBeenCalledWith('account_id',accountId)
+    expect(stubs.rpc).toHaveBeenCalledExactlyOnceWith('inbox_open_thread_for_recipient_result',{
+      p_account:accountId,p_actor:userId,p_contact:contactId,p_phone:null,p_name:null,
+      p_channel:scope.p_channel,p_connection:connectionId,p_membership:scope.p_membership,
+    })
+    expect(stubs.scope).toHaveBeenCalledWith(expect.anything(),{accountId,contactId,connectionId,conversationId})
   })
 })

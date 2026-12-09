@@ -13,6 +13,8 @@ const labels:Record<string,string>={
   recipient_identity_unverified:'يلزم التحقق من هوية المستهدف في Inbox على الجلسة المختارة',
   recipient_consent_unavailable:'تعذّر فحص الموافقة؛ لا تفترض أنها صالحة',
   normal_test_editor_disabled:'تسجيل الموافقات المستقلة غير مفعّل على هذه البيئة',
+  recipient_thread_open_disabled:'فتح المحادثة من هذه البيئة غير مفعّل',
+  recipient_thread_open_failed:'تعذّر تهيئة المحادثة؛ تحقق من الجلسة والهوية',
   consent_write_rejected:'تعذّر حفظ الموافقة؛ أعد فحص حالتها',
 }
 
@@ -25,6 +27,8 @@ export function AgentTaskRecipientConsentEditor({contactIds,connectionId,disable
   const [status,setStatus]=useState<Status|null>(null)
   const [error,setError]=useState('')
   const [confirmed,setConfirmed]=useState(false)
+  const [canPrepare,setCanPrepare]=useState(false)
+  const [notice,setNotice]=useState('')
   const [busy,setBusy]=useState(false)
   const [refresh,setRefresh]=useState(0)
   const key=contactIds.join(',')
@@ -47,8 +51,8 @@ export function AgentTaskRecipientConsentEditor({contactIds,connectionId,disable
       .then(async res=>{
         const value=await res.json()
         if(abort.signal.aborted)return
-        if(!res.ok){setStatus(null);setError(labels[value.code]??'تعذّر فحص الموافقة');return}
-        setStatus(value);setError('')
+        if(!res.ok){setStatus(null);setCanPrepare(value.code==='recipient_identity_unverified');setError(labels[value.code]??'تعذّر فحص الموافقة');return}
+        setStatus(value);setCanPrepare(value.reason==='recipient_identity_unverified');setError('')
       }).catch(()=>{if(!abort.signal.aborted){setStatus(null);setError('تعذّر فحص الموافقة')}})
     return ()=>abort.abort()
   },[open,contactId,connectionId,refresh])
@@ -66,13 +70,29 @@ export function AgentTaskRecipientConsentEditor({contactIds,connectionId,disable
     }catch(cause){setError(cause instanceof Error?cause.message:'تعذّر حفظ الموافقة')}
     finally{setStatus(null);setConfirmed(false);setRefresh(n=>n+1);setBusy(false)}
   }
+  async function prepare(){
+    if(disabled||busy||!contactId||!canPrepare)return
+    setBusy(true);setError('');setNotice('')
+    try{
+      const res=await fetch('/api/agent-tasks/recipient-consent',{
+        method:'POST',headers:{'content-type':'application/json'},cache:'no-store',
+        body:JSON.stringify({action:'prepare',contactId,connectionId}),
+      })
+      const value=await res.json()
+      if(!res.ok||value.prepared!==true)throw Error(labels[value.code]??'تعذّر تهيئة المحادثة')
+      setNotice(value.identityReady?'تم تجهيز المحادثة دون إرسال رسالة. يمكنك الآن تسجيل الموافقة.':
+        'تم تجهيز المحادثة، لكن الهوية تحتاج مراجعة في Inbox قبل تسجيل الموافقة.')
+      setRefresh(n=>n+1)
+    }catch(cause){setError(cause instanceof Error?cause.message:'تعذّر تهيئة المحادثة')}
+    finally{setBusy(false);setConfirmed(false)}
+  }
   const current=status?.reason==='recipient_consent_evidence_current'
   return <Card>
     <CardHeader>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <CardTitle className="text-sm">موافقة المستهدف المستقلة — TEST</CardTitle>
         <Button type="button" size="sm" variant="outline" disabled={busy||disabled}
-          aria-expanded={open} onClick={()=>{setOpen(!open);setStatus(null);setContactId('');setConfirmed(false);setError('')}}>
+          aria-expanded={open} onClick={()=>{setOpen(!open);setStatus(null);setContactId('');setConfirmed(false);setCanPrepare(false);setNotice('');setError('')}}>
           {open?'إغلاق':'فحص وتسجيل الموافقة'}
         </Button>
       </div>
@@ -83,12 +103,19 @@ export function AgentTaskRecipientConsentEditor({contactIds,connectionId,disable
         <span>المستهدف</span>
         <select className="h-10 w-full rounded-md border bg-background px-3 text-sm"
           value={contactId} disabled={disabled||busy}
-          onChange={e=>{setContactId(e.target.value);setStatus(null);setConfirmed(false);setError('')}}>
+          onChange={e=>{setContactId(e.target.value);setStatus(null);setConfirmed(false);setCanPrepare(false);setNotice('');setError('')}}>
           <option value="">اختر رقمًا</option>
           {contacts.filter(c=>contactIds.includes(c.id)).map(c=><option key={c.id} value={c.id}>{c.name||'جهة اتصال'} · {c.phone}</option>)}
         </select>
       </label>
-      {error?<p role="alert" className="text-destructive">{error}</p>:null}
+      {error?<p role="alert" className="text-destructive break-words">{error}</p>:null}
+      {notice?<p role="status" className="rounded-md border bg-muted/30 p-2 text-sm">{notice}</p>:null}
+      {canPrepare&&contactId?<div className="space-y-2 rounded-lg border p-3">
+        <p className="text-xs text-muted-foreground">للرقم الجديد: جهّز المحادثة على الجلسة المختارة دون إرسال رسالة. الهوية الغامضة تحتاج التحقق من Inbox.</p>
+        <Button type="button" size="sm" variant="outline" disabled={disabled||busy} onClick={()=>void prepare()}>
+          {busy?'جارٍ التهيئة...':'تهيئة المحادثة دون إرسال'}
+        </Button>
+      </div>:null}
       {contactId&&!status&&!error?<p role="status" className="text-muted-foreground">جارٍ الفحص...</p>:null}
       {status?<div className="space-y-2 rounded-lg border p-3">
         <p role="status" className="font-medium">{labels[status.reason]??'حالة الموافقة غير مؤكدة'}</p>

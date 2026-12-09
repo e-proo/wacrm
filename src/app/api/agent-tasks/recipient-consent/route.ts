@@ -3,6 +3,7 @@ import { assertAgentCapability, requireRole, toErrorResponse } from '@/lib/auth/
 import { supabaseAdmin } from '@/lib/ai/admin-client'
 import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit'
 import { isOpenWATestProject } from '@/lib/whatsapp/transport/guardrails'
+import { scopedInboxActionsEnabled } from '@/lib/inbox/scoped-ui-gate'
 import { resolveFrozenTaskConsentScope } from '@/lib/ai/tasks/recipient-consent-evidence'
 
 export const runtime = 'nodejs'
@@ -67,6 +68,31 @@ export async function POST(request:Request) {
     try {body=JSON.parse(raw)} catch {return fail('invalid_request',400)}
     if (!body||typeof body!=='object'||Array.isArray(body)) return fail('invalid_request',400)
     const v=body as Record<string,unknown>
+    // Explicitly open/reuse the canonical Inbox thread for a selected CRM contact.
+    // Never create a second contact store or send a message from this endpoint.
+    if (v.action==='prepare') {
+      if (Object.keys(v).some(k=>!['contactId','connectionId','action'].includes(k)) ||
+          !id(v.contactId)||!id(v.connectionId)) return fail('invalid_request',400)
+      if (!scopedInboxActionsEnabled()) return fail('recipient_thread_open_disabled',403)
+      const db=supabaseAdmin()
+      const {data:membership,error}=await db.from('whatsapp_channel_memberships')
+        .select('id,channel_id').eq('account_id',ctx.accountId).eq('provider','openwa')
+        .eq('connection_id',v.connectionId).is('valid_until',null).maybeSingle()
+      if(error||!id(membership?.id)||!id(membership.channel_id)) return fail('recipient_identity_unverified',409)
+      const {data:opened,error:openError}=await db.rpc('inbox_open_thread_for_recipient_result',{
+        p_account:ctx.accountId,p_actor:ctx.userId,p_contact:v.contactId,p_phone:null,p_name:null,
+        p_channel:membership.channel_id,p_connection:v.connectionId,p_membership:membership.id,
+      })
+      if(openError||!opened||typeof opened!=='object'||Array.isArray(opened))return fail('recipient_thread_open_failed',409)
+      const result=opened as Record<string,unknown>
+      if(result.contact_id!==v.contactId||!id(result.conversation_id)||!id(result.thread_id))
+        return fail('recipient_thread_open_failed',409)
+      // The identity resolver remains authoritative. Thread opening alone is
+      // not proof, consent or authorization; historical LID ambiguity stays blocked.
+      const scope=await resolveFrozenTaskConsentScope(db,{accountId:ctx.accountId,contactId:v.contactId,
+        connectionId:v.connectionId,conversationId:result.conversation_id})
+      return NextResponse.json({prepared:true,identityReady:typeof scope!=='string'},{headers:noStore})
+    }
     const allowed=['contactId','connectionId','action','requestId','expectedRevision','attestedAt','confirmed']
     if (Object.keys(v).some(key=>!allowed.includes(key))||!id(v.contactId)||!id(v.connectionId)||!id(v.requestId)
       ||(v.action!=='grant'&&v.action!=='revoke')||v.confirmed!==true
