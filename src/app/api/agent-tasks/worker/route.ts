@@ -76,25 +76,30 @@ export async function GET() {
   } catch (error) { return toErrorResponse(error) }
 }
 
-/** Per-account durable switch. A STOP prevents new claims; an already
- * provider-dispatched message must finish/reconcile. Never touches WhatsApp
- * sessions, approvals or account's other runtime policy gates.
+/** Per-account emergency pause. It blocks future claims through the existing
+ * durable policy RPC; it does not stop a process or cancel in-flight work.
+ * Resume/start is deliberately excluded from this readiness endpoint because
+ * it can release queued work and requires a separate controlled-rollout gate.
  */
 export async function POST(request: Request) {
   try {
     if (!isOpenWATestProject()) return deny('Worker controls are TEST only', 'TEST_ONLY', 403)
     const ctx = await requireAgentCapability('agents.manage_tasks')
     const body: unknown = await request.json().catch(() => null)
-    if (!body || typeof body !== 'object' || Array.isArray(body) ||
-        !('action' in body) ||
-        !['start', 'stop'].includes(String(body.action))) {
+    if (!body || typeof body !== 'object' || Array.isArray(body) || !('action' in body)) {
       return deny('Invalid worker control action', 'INVALID_ACTION', 400)
     }
-    const desired = body.action === 'start'
+    if (body.action === 'start') {
+      return deny('Worker resume requires a separate controlled-rollout gate',
+        'RESUME_REQUIRES_CONTROLLED_ROLLOUT', 409)
+    }
+    if (body.action !== 'stop') {
+      return deny('Only the emergency STOP action is supported', 'INVALID_ACTION', 400)
+    }
     const { data, error } = await supabaseAdmin().rpc('set_agent_task_worker_enabled', {
       p_account_id: ctx.accountId,
       p_actor_user_id: ctx.userId,
-      p_enabled: desired,
+      p_enabled: false,
     })
     if (error) throw error
     const result = data as { updated?: boolean; reason?: string } | null
