@@ -41,7 +41,8 @@ export async function beginNormalTestDispatch(db:SupabaseClient,input:FrozenTask
   if(data==='normal_test_dispatch_started')return
   const known=new Set(['normal_test_policy_not_enabled','normal_test_stage_invalid','normal_test_session_restricted',
     'normal_test_account_restricted','recipient_consent_required','recipient_consent_expired','recipient_consent_revoked',
-    'recipient_identity_unverified','recipient_consent_unavailable','suppressed'])
+    'recipient_identity_unverified','recipient_consent_unavailable','suppressed',
+    'w07_owner_consent_required','w07_policy_not_current','w07_session_not_enabled','w07_session_not_ready'])
   if(!known.has(data))throw Error('normal_test_dispatch_state_unconfirmed')
   throw new OpenWAPreDispatchDenied(data,data)
 }

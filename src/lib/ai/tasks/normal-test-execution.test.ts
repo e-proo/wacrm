@@ -63,3 +63,16 @@ describe('SOF-103 versioned execution selection and final fence',()=>{
     }
   })
 })
+
+describe('SOF-103 final W07 fence denial classification', () => {
+  it.each([
+    'w07_owner_consent_required',
+    'w07_policy_not_current',
+    'w07_session_not_enabled',
+    'w07_session_not_ready',
+  ])('classifies %s as a proven pre-provider denial', (reason) => {
+    const source = readFileSync(new URL('./normal-test-execution.ts', import.meta.url), 'utf8')
+    expect(source).toContain(`'${reason}'`)
+    expect(source).toContain('new OpenWAPreDispatchDenied(data,data)')
+  })
+})

@@ -90,7 +90,7 @@ COMMENT ON FUNCTION public.begin_normal_test_agent_task_dispatch_v1(
 
 CREATE FUNCTION public.finalize_normal_test_agent_task_preclaim_denial_v1(
  p_account_id uuid,p_reservation_id uuid,p_worker_id text,p_reason_code text
-) RETURNS text LANGUAGE plpgsql SECURITY INVOKER SET search_path=''
+) RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path=''
 AS $fn$
 DECLARE
  v_outbound public.ai_agent_task_outbound_messages%ROWTYPE;
