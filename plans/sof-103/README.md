@@ -23,3 +23,6 @@ Migration 204 applied unchanged from GitHub blob 9f6baf2aead581cca561fcd0632339a
 
 ## Evidence inspection slice
 Service-only read RPC classifies latest exact-scope evidence, current membership, fingerprint mismatch, revocation and expiry. No send permission. Smoke covers missing/current/revoked/mismatched/foreign/stale-route evidence and reader ACL. Concurrency, retention, trusted writer and final gate remain pending. Candidate remains outside migrations.
+
+## CLI review migration and concurrency
+CI uses the pinned CLI to generate a review migration, replays the full schema locally, then runs exact-scope smoke, synthetic expired evidence and two real independent-session races (competing revision; duplicate revoke). Artifact is uploaded only after tests pass. No generated file has yet been committed to migrations; promote the tested artifact in a separate reviewed commit and remove the temporary generation step. Never apply the candidate to hosted TEST before review.
