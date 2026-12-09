@@ -2,6 +2,7 @@
 \set ON_ERROR_STOP on
 BEGIN;
 \ir ../../plans/sof-103/normal-test-policy-candidate.sql
+\ir ../../plans/sof-103/normal-test-execution-candidate.sql
 \ir sof103-recipient-consent-fixture.sql
 DO $acl$
 DECLARE t text:='wacrm_internal.agent_task_normal_test_scope';
@@ -108,14 +109,39 @@ BEGIN
   IS DISTINCT FROM 'normal_test_scope_evidence_current' THEN RAISE EXCEPTION 'exact reserve preview failed'; END IF;
  -- The current authoritative RPC still denies a closed window: preview is not permission.
  IF public.openwa_agent_phone_call_authorized(a,conn,c,cv) IS DISTINCT FROM false THEN RAISE EXCEPTION 'legacy helper bypass'; END IF;
- -- Seed a simulated durable reservation directly in the disposable test, not via provider.
- INSERT INTO public.ai_agent_task_outbound_messages(id,account_id,task_id,task_target_id,run_id,attempt_number,
-  policy_key,policy_version,message_kind,candidate_text,session_window_active,status,idempotency_key,provider,connection_id)
- VALUES(reservation,a,task,target,run,1,'coverage.sourcing_message',1,'text','synthetic no-send fixture',false,'reserved',
-  'sof103-outbound-'||reservation::text,'openwa',conn);
- IF public.preview_agent_task_normal_test_stage('claim',a,run,reservation,NULL,c,cv,conn,ch,m,fp)
-  IS DISTINCT FROM 'normal_test_scope_evidence_current' THEN RAISE EXCEPTION 'exact claim preview failed'; END IF;
- UPDATE public.ai_agent_task_outbound_messages SET status='sending',claimed_by='sof103-ci-worker',lease_expires_at=clock_timestamp()+interval '3 minutes' WHERE id=reservation;
+ -- Real versioned SQL execution with the ordinary budget trigger, no provider I/O.
+ SET LOCAL ROLE service_role;
+ IF public.agent_task_normal_test_selected(a,run) IS DISTINCT FROM true THEN RAISE EXCEPTION 'normal selection missing'; END IF;
+ result:=public.reserve_normal_test_agent_task_outbound_message_v1(run,'coverage.sourcing_message',1,'text',
+   'synthetic no-send fixture',NULL,NULL,'[]',0,60,1440,true,conn,ch,m,fp);
+ IF result->>'reserved' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'normal reserve failed: %',result; END IF;
+ reservation:=(result->>'reservation_id')::uuid;
+ IF public.agent_task_normal_test_reservation_marked(a,reservation) IS DISTINCT FROM true THEN RAISE EXCEPTION 'marker missing'; END IF;
+ result:=public.reserve_normal_test_agent_task_outbound_message_v1(run,'coverage.sourcing_message',1,'text',
+   'synthetic no-send fixture',NULL,NULL,'[]',0,60,1440,true,conn,ch,m,fp);
+ IF result->>'reason' IS DISTINCT FROM 'existing' OR result->>'reservation_id' IS DISTINCT FROM reservation::text
+ THEN RAISE EXCEPTION 'normal reserve not idempotent: %',result; END IF;
+ result:=public.claim_agent_task_outbound_message(reservation,'legacy-worker',180);
+ IF result->>'reason' IS DISTINCT FROM 'normal_test_claim_required' THEN RAISE EXCEPTION 'legacy claimed normal marker: %',result; END IF;
+ -- Renewal after reserve cannot authorize the already-frozen attempt.
+ BEGIN
+   result:=public.record_agent_task_recipient_consent(a,c,conn,ch,m,actor,'grant',gen_random_uuid(),3,fp,
+     clock_timestamp()-interval '1 minute',clock_timestamp()+interval '10 minutes');
+   IF result->>'updated' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'renewal fixture failed'; END IF;
+   result:=public.claim_normal_test_agent_task_outbound_message_v1(reservation,'sof103-ci-worker',180,ch,m,fp);
+   IF result->>'reason' IS DISTINCT FROM 'normal_test_consent_revision_changed' THEN RAISE EXCEPTION 'changed revision claimed: %',result; END IF;
+   RAISE EXCEPTION USING ERRCODE='ZX001',MESSAGE='rollback renewal fixture';
+ EXCEPTION WHEN SQLSTATE 'ZX001' THEN NULL;
+ END;
+ result:=public.claim_normal_test_agent_task_outbound_message_v1(reservation,'sof103-ci-worker',180,ch,m,fp);
+ IF result->>'claimed' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'normal claim failed: %',result; END IF;
+ IF public.begin_normal_test_agent_task_dispatch_v1(a,run,reservation,'foreign-worker',c,cv,conn,ch,m,fp)
+  IS DISTINCT FROM 'normal_test_stage_invalid' THEN RAISE EXCEPTION 'foreign worker dispatched'; END IF;
+ IF public.begin_normal_test_agent_task_dispatch_v1(a,run,reservation,'sof103-ci-worker',c,cv,conn,ch,m,fp)
+  IS DISTINCT FROM 'normal_test_dispatch_started' THEN RAISE EXCEPTION 'normal dispatch fence failed'; END IF;
+ IF public.begin_normal_test_agent_task_dispatch_v1(a,run,reservation,'sof103-ci-worker',c,cv,conn,ch,m,fp)
+  IS DISTINCT FROM 'normal_test_consent_revision_changed_or_dispatch_started' THEN RAISE EXCEPTION 'duplicate dispatch admitted'; END IF;
+ RESET ROLE;
  IF public.preview_agent_task_normal_test_stage('dispatch',a,run,reservation,'sof103-ci-worker',c,cv,conn,ch,m,fp)
   IS DISTINCT FROM 'normal_test_scope_evidence_current' THEN RAISE EXCEPTION 'exact dispatch preview failed'; END IF;
  IF public.preview_agent_task_normal_test_stage('dispatch',a,run,reservation,'foreign-worker',c,cv,conn,ch,m,fp)
