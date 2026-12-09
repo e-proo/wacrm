@@ -97,15 +97,17 @@ begin
 
   insert into public.ai_runtime_policies(
     account_id,multi_agent_enabled,recovery_worker_enabled,
-    outbound_task_delivery_enabled,kill_switch,max_runs_per_minute,updated_by
+    outbound_task_delivery_enabled,kill_switch,task_worker_enabled,
+    max_runs_per_minute,updated_by
   ) values (
-    v_account,true,true,true,false,100,v_user
+    v_account,true,true,true,false,false,100,v_user
   )
   on conflict (account_id) do update set
     multi_agent_enabled=true,
     recovery_worker_enabled=true,
     outbound_task_delivery_enabled=true,
     kill_switch=false,
+    task_worker_enabled=false,
     max_runs_per_minute=100,
     updated_by=v_user;
 
@@ -150,8 +152,18 @@ begin
     'phase17-recovery-safe-run-'||v_task::text
   );
 
+  -- The durable account pause must fence task-backed run claims at the RPC,
+  -- not only through the worker's earlier application-level policy read.
+  if public.claim_agent_run(v_run_safe,'phase17-worker-paused',30) IS NOT NULL then
+    raise exception 'Paused account allowed an outbound Agent Run claim';
+  end if;
+
+  update public.ai_runtime_policies
+  set task_worker_enabled=true
+  where account_id=v_account;
+
   if public.claim_agent_run(v_run_safe,'phase17-worker-a',30)<>'claimed' then
-    raise exception 'Initial run claim failed';
+    raise exception 'Initial run claim failed after explicit unpause';
   end if;
 
   insert into public.ai_agent_tool_call_attempts(
