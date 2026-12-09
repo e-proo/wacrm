@@ -7,11 +7,13 @@ on:
     branches: [main, refactor/service-platform-v2]
     paths:
       - 'supabase/**'
+      - 'plans/sof-103/normal-test-policy-candidate.sql'
       - '.github/workflows/migrations.yml'
   push:
     branches: [main, refactor/service-platform-v2]
     paths:
       - 'supabase/**'
+      - 'plans/sof-103/normal-test-policy-candidate.sql'
       - '.github/workflows/migrations.yml'
 
 # OW-13 recovery: isolate new migration runs from the old
@@ -217,5 +219,7 @@ jobs:
         run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/agent-task-rls-smoke.sql
       - name: SOF-103 numbered recipient consent migration and rollback-only fixtures
         run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/sof103-recipient-consent-candidate-smoke.sql
+      - name: SOF-103 default-off bounded scope and status candidate (rollback only)
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/sof103-normal-test-policy-candidate-smoke.sql
       - name: SOF-103 real two-session consent write races (local CI only)
         run: bash supabase/ci/sof103-recipient-consent-race.sh
