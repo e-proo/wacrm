@@ -270,7 +270,7 @@ BEGIN
 
  UPDATE public.ai_agent_runs
  SET status='failed',completed_at=pg_catalog.clock_timestamp(),
-     claimed_by=NULL,lease_expires_at=NULL,error_code='OUTBOUND_REQUIRES_RECONCILIATION'
+     error_code='OUTBOUND_REQUIRES_RECONCILIATION'
  WHERE id=v_run.id AND account_id=p_account_id AND status='claimed'
    AND claimed_by=p_worker_id;
  IF NOT FOUND THEN RAISE EXCEPTION 'NORMAL_TEST_PRECLAIM_RECONCILIATION_RUN_TRANSITION_FAILED'; END IF;

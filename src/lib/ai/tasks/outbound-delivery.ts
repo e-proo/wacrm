@@ -128,6 +128,17 @@ export async function deliverAgentTaskOutboundReservation(input: {
     try {
       marked = await normalTestReservationMarked(db, row.account_id, row.id)
     } catch {
+      try {
+        await db.rpc('mark_normal_test_agent_task_preclaim_reconciliation_v1', {
+          p_account_id: row.account_id,
+          p_reservation_id: row.id,
+          p_worker_id: input.workerId,
+          p_reason_code: 'normal_test_preclaim_state_unconfirmed',
+          p_error_detail: 'Normal TEST reservation marker lookup was unavailable.',
+        })
+      } catch {
+        // The original result remains reconciliation-only if persistence is unavailable.
+      }
       return {
         status: 'requires_reconciliation',
         reason: 'normal_test_reservation_state_unavailable',
