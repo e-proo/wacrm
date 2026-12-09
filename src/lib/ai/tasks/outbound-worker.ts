@@ -17,6 +17,7 @@ import { authorizeStoredAgentTask } from './capability-policy'
 import { deferredTestOpenWATaskReason } from './test-openwa-task-admission'
 import { normalTestRunSelected,normalTestExecutionEnabled } from './normal-test-execution'
 import { previewNormalTestTaskStage } from './normal-test-stage'
+import { assertOpenWAOperationalSendAllowed } from '@/lib/whatsapp/transport/openwa/operational-consent-gate'
 import { isOpenWATestProject } from '@/lib/whatsapp/transport/guardrails'
 import { resolveTaskMessageConnection } from './outbound-message-connection'
 import { isTestAgentTaskWorkerEnabled } from './operator-controls'
@@ -197,6 +198,10 @@ export async function processAgentTaskOutboundRunQueue(input: {
           targetPolicy: policy,
         })
         const normalSelected = transport.provider==='openwa' && await normalTestRunSelected(db,run.account_id,run.id)
+        if (normalSelected && normalTestExecutionEnabled()) {
+          // Do not consume an outbound attempt if W07 itself has no current approval.
+          await assertOpenWAOperationalSendAllowed(db,run.account_id,transport.connectionId)
+        }
         const hold = normalSelected
           ? (!normalTestExecutionEnabled() ? 'normal_test_policy_not_enabled' :
             await previewNormalTestTaskStage(db,{stage:'preclaim',accountId:run.account_id,runId:run.id,

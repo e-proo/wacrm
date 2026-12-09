@@ -57,6 +57,14 @@ REVOKE ALL ON FUNCTION public.agent_task_recipient_consent_status(uuid,uuid,uuid
  FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION public.agent_task_recipient_consent_status(uuid,uuid,uuid,uuid,uuid,bytea) TO service_role;
 
+-- Hosted TEST already grants server-side reads; clean replay does not grant
+-- every policy table. Grant only the exact columns needed by the invoker
+-- predicate, to service_role alone. No new browser or write privileges.
+GRANT SELECT(account_id,task_worker_enabled,outbound_task_delivery_enabled,kill_switch,multi_agent_enabled,recovery_worker_enabled)
+  ON public.ai_runtime_policies TO service_role;
+GRANT SELECT(account_id,contact_id,channel,state,suppressed_until)
+  ON public.ai_outreach_contact_controls TO service_role;
+
 -- Advisory scope decision only: never interpret as a send grant.
 -- Existing caps/reservations, W07, transport checks and attempt ownership remain authoritative.
 CREATE FUNCTION public.preview_agent_task_normal_test_scope(
@@ -91,7 +99,8 @@ BEGIN
       AND (g.circuit_open_until IS NULL OR g.circuit_open_until<=v_now))
   THEN RETURN 'normal_test_session_restricted'; END IF;
   IF NOT EXISTS (SELECT 1 FROM public.ai_runtime_policies p WHERE p.account_id=p_account
-      AND p.task_worker_enabled IS TRUE AND p.outbound_task_delivery_enabled IS TRUE AND p.kill_switch IS FALSE)
+      AND p.task_worker_enabled IS TRUE AND p.outbound_task_delivery_enabled IS TRUE AND p.kill_switch IS FALSE
+      AND p.multi_agent_enabled IS TRUE AND p.recovery_worker_enabled IS TRUE)
   THEN RETURN 'normal_test_account_restricted'; END IF;
   IF EXISTS(SELECT 1 FROM public.ai_outreach_contact_controls c
     WHERE c.account_id=p_account AND c.contact_id=p_contact AND c.channel='whatsapp'
@@ -125,7 +134,10 @@ BEGIN
   IF NOT FOUND OR v_run.task_id IS NULL OR v_run.task_target_id IS NULL
   THEN RETURN 'normal_test_stage_invalid'; END IF;
   IF p_stage='preclaim' AND v_run.status IS DISTINCT FROM 'queued'
-     OR p_stage='reserve' AND v_run.status IS DISTINCT FROM 'claimed'
+     OR p_stage<>'preclaim' AND (v_run.status IS DISTINCT FROM 'claimed'
+       OR v_run.lease_expires_at IS NULL OR v_run.lease_expires_at<=v_now
+       OR v_run.claimed_by IS NULL)
+     OR p_stage='dispatch' AND v_run.claimed_by IS DISTINCT FROM p_worker
   THEN RETURN 'normal_test_stage_invalid'; END IF;
   SELECT * INTO v_target FROM public.ai_agent_task_targets WHERE id=v_run.task_target_id
     AND task_id=v_run.task_id AND account_id=p_account;

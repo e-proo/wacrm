@@ -301,7 +301,7 @@ begin
   if length(btrim(coalesce(p_worker_id,'')))=0 then
     raise exception 'AGENT_OUTBOUND_WORKER_ID_REQUIRED';
   end if;
-  if p_lease_secs<1 or p_lease_secs>3600 then
+  if p_lease_secs is null or p_lease_secs<1 or p_lease_secs>3600 then
     raise exception 'AGENT_OUTBOUND_LEASE_INVALID';
   end if;
 
@@ -381,6 +381,10 @@ begin
   end if;
 
   perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('sof103-evidence:'||v_row.account_id::text));
+  if not exists(select 1 from public.ai_agent_runs r where r.id=v_row.run_id
+    and r.account_id=v_row.account_id and r.status='claimed' and r.claimed_by=p_worker_id
+    and r.lease_expires_at>clock_timestamp())
+  then return jsonb_build_object('claimed',false,'reason','normal_test_stage_invalid'); end if;
   v_reason:=public.preview_agent_task_normal_test_stage('claim',v_row.account_id,v_row.run_id,v_row.id,NULL,
     v_target.contact_id,v_target.conversation_id,v_row.connection_id,p_channel,p_membership,p_identity_fingerprint);
   if v_reason is distinct from 'normal_test_scope_evidence_current' then
