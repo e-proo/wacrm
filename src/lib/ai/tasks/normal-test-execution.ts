@@ -9,13 +9,13 @@ export function normalTestExecutionEnabled():boolean{
   return normalTestExecutionRequested()&&process.env.WACRM_W07_TEST_GATE_MODE==='enforce'
 }
 export async function normalTestRunSelected(db:SupabaseClient,accountId:string,runId:string):Promise<boolean>{
-  if(!normalTestExecutionRequested())return false
+  if(!isOpenWATestProject())return false
   const {data,error}=await db.rpc('agent_task_normal_test_selected',{p_account:accountId,p_run:runId})
   if(error||typeof data!=='boolean')throw Error('normal_test_selection_unavailable')
   return data
 }
 export async function normalTestReservationMarked(db:SupabaseClient,accountId:string,reservationId:string):Promise<boolean>{
-  if(!normalTestExecutionRequested())return false
+  if(!isOpenWATestProject())return false
   const {data,error}=await db.rpc('agent_task_normal_test_reservation_marked',{p_account:accountId,p_reservation:reservationId})
   if(error||typeof data!=='boolean')throw Error('normal_test_reservation_unavailable')
   return data
