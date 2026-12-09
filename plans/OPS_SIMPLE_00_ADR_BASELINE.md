@@ -44,3 +44,6 @@ Observed advisor counts: 210 unindexed foreign keys, 189 unused indexes, 54 mult
 Measure exact HEAD and dataset/device/network: production build (not dev), authenticated desktop/mobile cold/warm Tasks/Inbox/Settings, browser LCP/INP/CLS p75, API p50/p95, payload and request counts, SQL plans/query counts, bundle sizes, CPU/memory, scheduler lag/throughput with no-send fixtures. Repeat same conditions after changes. Proposed LCP <=2.5s, INP <=200ms, CLS <=0.1; not measured. Do not activate workers for benchmark. Browser tab read capability cannot execute performance APIs, capture screenshots or run local shell. Need controlled test runner/fixture environment and exact local HEAD. CI prior baseline success not new performance evidence.
 ## Remaining gates
 SOF-102 remains In Progress: full caller/migration parity, exact worker ownership, representative benchmark, visual inventory/acceptance and policy decision gate incomplete. SOF-103/105/109 prepared but remain blocked for implementation by SOF-102. W07 missing tables must be reconciled with SOF-54. NOTE-001/019/020/021 and SOF-95/100 remain independent. No applied migrations, provider sends, worker toggles, tests executed or runtime code changes in this audit.
+
+
+Detailed owner-reported QA matrix: [`plans/OPS_SIMPLE_2026-12-09_LOCAL_UI_QA_EVIDENCE.md`](OPS_SIMPLE_2026-12-09_LOCAL_UI_QA_EVIDENCE.md).
