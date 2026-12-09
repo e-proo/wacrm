@@ -105,6 +105,9 @@ BEGIN
  INSERT INTO wacrm_internal.agent_task_normal_test_scope(account_id,slot,task_id,target_id,contact_id,conversation_id,
   connection_id,channel_id,membership_id,approved_by,expires_at)
  VALUES(a,1,task,target,c,cv,conn,ch,m,actor,clock_timestamp()+interval '10 minutes');
+ -- The policy registry is global; isolate this rollback-only fixture and let
+ -- transaction rollback restore whichever synthetic policy was current.
+ UPDATE public.whatsapp_openwa_policy_versions SET is_current=false WHERE is_current IS TRUE;
  INSERT INTO public.whatsapp_openwa_policy_versions(version,digest,approved_at,approval_ref,is_current)
  VALUES('sof103-ci-w07-'||substr(a::text,1,8),repeat('c',64),clock_timestamp(),'SOF103-W07-rollback-only',true);
  SET LOCAL ROLE service_role;

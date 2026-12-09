@@ -1,3 +1,4 @@
+import {readFileSync} from 'node:fs'
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest'
 import type {SupabaseClient} from '@supabase/supabase-js'
 import {OpenWAPreDispatchDenied} from '@/lib/whatsapp/transport/openwa/pre-dispatch-denied'

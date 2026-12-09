@@ -4,11 +4,24 @@ set -euo pipefail
 cd "$(dirname "$0")"
 db='postgresql://postgres:postgres@127.0.0.1:54322/postgres'
 tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
 psql_local() { psql "$db" -X -qAt -v ON_ERROR_STOP=1 "$@"; }
+cleanup() {
+  if [[ -n "${account:-}" ]]; then
+    psql_local -c "DELETE FROM public.whatsapp_openwa_activation_state WHERE account_id='$account'::uuid;
+      DELETE FROM public.whatsapp_openwa_activation_audit WHERE account_id='$account'::uuid;
+      DELETE FROM public.whatsapp_openwa_consent_state WHERE account_id='$account'::uuid;
+      DELETE FROM public.whatsapp_openwa_consent_audit WHERE account_id='$account'::uuid;
+      DELETE FROM public.whatsapp_connections WHERE account_id IN ('$account'::uuid,'$account_b'::uuid);
+      DELETE FROM public.whatsapp_openwa_policy_versions WHERE version='$policy_version';
+      UPDATE public.whatsapp_openwa_policy_versions SET is_current=true WHERE version='$previous_policy_version';
+      DELETE FROM auth.users WHERE id IN ('$owner'::uuid,'$owner_b'::uuid,'$viewer'::uuid);" >/dev/null || true
+  fi
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
 
 # Build one W07-enabled synthetic account and three exact normal TEST reservations.
-IFS='|' read -r account owner contact conversation connection channel membership run_dispatch reservation_dispatch run_finalizer reservation_finalizer run_claim reservation_claim policy_version <<< "$(psql_local -F '|' <<'SQL'
+IFS='|' read -r account account_b owner owner_b viewer contact conversation connection channel membership run_dispatch reservation_dispatch run_finalizer reservation_finalizer run_claim reservation_claim policy_version previous_policy_version <<< "$(psql_local -F '|' <<'SQL'
 BEGIN;
 \ir sof103-recipient-consent-fixture.sql
 DO $setup$
@@ -26,6 +39,9 @@ DECLARE
  runs uuid[]; reservations uuid[]:=ARRAY[gen_random_uuid(),gen_random_uuid(),gen_random_uuid()];
  workers text[]:=ARRAY['sof103-w07-worker','sof103-finalizer-worker','sof103-claim-worker'];
  version text:='sof103-race-w07-'||substr(a::text,1,8);
+ previous_policy_version text;
+ owner_b uuid;
+ viewer uuid:=current_setting('sof103.viewer_a')::uuid;
  result jsonb; i integer;
 BEGIN
  INSERT INTO public.ai_provider_connections(id,account_id,name,preset_id,protocol,api_root,encrypted_api_key,connection_fingerprint,status)
@@ -46,6 +62,11 @@ BEGIN
  VALUES(conn,a,false,false,NULL)
  ON CONFLICT(connection_id) DO UPDATE SET pilot_enabled=false,manual_paused=false,circuit_open_until=NULL;
 
+ SELECT user_id INTO owner_b FROM public.profiles
+   WHERE account_id=current_setting('sof103.b')::uuid AND account_role='owner' LIMIT 1;
+ SELECT version INTO previous_policy_version FROM public.whatsapp_openwa_policy_versions
+   WHERE is_current IS TRUE LIMIT 1;
+ UPDATE public.whatsapp_openwa_policy_versions SET is_current=false WHERE is_current IS TRUE;
  INSERT INTO public.whatsapp_openwa_policy_versions(version,digest,approved_at,approval_ref,is_current)
  VALUES(version,repeat('d',64),clock_timestamp(),'SOF103-race-rollback-only',true);
 
@@ -106,14 +127,20 @@ BEGIN
  PERFORM set_config('sof103.race_run_claim',runs[3]::text,true);
  PERFORM set_config('sof103.race_res_claim',reservations[3]::text,true);
  PERFORM set_config('sof103.race_policy_version',version,true);
+ PERFORM set_config('sof103.race_account_b',current_setting('sof103.b'),true);
+ PERFORM set_config('sof103.race_owner_b',owner_b::text,true);
+ PERFORM set_config('sof103.race_viewer',viewer::text,true);
+ PERFORM set_config('sof103.race_previous_policy',COALESCE(previous_policy_version,''),true);
 END $setup$;
-SELECT current_setting('sof103.race_account'),current_setting('sof103.race_owner'),
- current_setting('sof103.race_contact'),current_setting('sof103.race_conversation'),
- current_setting('sof103.race_connection'),current_setting('sof103.race_channel'),
- current_setting('sof103.race_membership'),current_setting('sof103.race_run_dispatch'),
- current_setting('sof103.race_res_dispatch'),current_setting('sof103.race_run_finalizer'),
- current_setting('sof103.race_res_finalizer'),current_setting('sof103.race_run_claim'),
- current_setting('sof103.race_res_claim'),current_setting('sof103.race_policy_version');
+SELECT current_setting('sof103.race_account'),current_setting('sof103.race_account_b'),
+ current_setting('sof103.race_owner'),current_setting('sof103.race_owner_b'),
+ current_setting('sof103.race_viewer'),current_setting('sof103.race_contact'),
+ current_setting('sof103.race_conversation'),current_setting('sof103.race_connection'),
+ current_setting('sof103.race_channel'),current_setting('sof103.race_membership'),
+ current_setting('sof103.race_run_dispatch'),current_setting('sof103.race_res_dispatch'),
+ current_setting('sof103.race_run_finalizer'),current_setting('sof103.race_res_finalizer'),
+ current_setting('sof103.race_run_claim'),current_setting('sof103.race_res_claim'),
+ current_setting('sof103.race_policy_version'),current_setting('sof103.race_previous_policy');
 COMMIT;
 SQL
 )"
