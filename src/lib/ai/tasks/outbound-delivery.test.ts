@@ -65,7 +65,7 @@ describe('Agent Task outbound delivery boundary', () => {
     const claim = delivery.indexOf("'claim_bound_agent_task_outbound_message'")
     expect(preclaim).toBeGreaterThanOrEqual(0)
     expect(claim).toBeGreaterThan(preclaim)
-    expect(delivery).toContain("reason: 'connection_preflight_failed'")
+    expect(delivery).toContain("finalizeKnownPreclaimDenial('connection_preflight_failed')")
   })
   it('classifies only typed, proven OpenWA pre-dispatch denials as terminal unsent', () => {
     const delivery = readFileSync(
