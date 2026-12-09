@@ -59,6 +59,12 @@ BEGIN
    INSERT INTO public.ai_agent_task_targets(id,account_id,task_id,contact_id,counterparty_role,status,
      conversation_id,attempt_count,idempotency_key)
    VALUES(targets[i],a,tasks[i],c,'supplier','in_progress',cv,1,'sof103-race-target-'||targets[i]::text);
+   runs:=array_append(runs,public.create_agent_execution(a,cv,NULL,agent,rev,model_conn,NULL,
+     'SOF103 race fixture','customer','outbound',tasks[i],targets[i],'task_target','attempt:1',
+     'supplier','sof103-race-run-'||tasks[i]::text));
+   INSERT INTO wacrm_internal.agent_task_normal_test_scope(account_id,slot,task_id,target_id,contact_id,
+     conversation_id,connection_id,channel_id,membership_id,approved_by,expires_at)
+   VALUES(a,i,tasks[i],targets[i],c,cv,conn,ch,member_id,actor,clock_timestamp()+interval '10 minutes');
  END LOOP;
 
  SET LOCAL ROLE service_role;
@@ -71,17 +77,10 @@ BEGIN
  result:=public.set_openwa_operational_activation(a,conn,actor,'enabled',0,gen_random_uuid());
  IF result->>'updated' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'race W07 activation failed: %',result; END IF;
 
- runs:=ARRAY[]::uuid[];
  FOR i IN 1..3 LOOP
-   runs:=array_append(runs,public.create_agent_execution(a,cv,NULL,agent,rev,model_conn,NULL,
-     'SOF103 race fixture','customer','outbound',tasks[i],targets[i],'task_target','attempt:1',
-     'supplier','sof103-race-run-'||tasks[i]::text));
    IF public.claim_agent_run(runs[i],workers[i],300)<>'claimed' THEN
      RAISE EXCEPTION 'race run claim failed at slot %',i;
    END IF;
-   INSERT INTO wacrm_internal.agent_task_normal_test_scope(account_id,slot,task_id,target_id,contact_id,
-     conversation_id,connection_id,channel_id,membership_id,approved_by,expires_at)
-   VALUES(a,i,tasks[i],targets[i],c,cv,conn,ch,member_id,actor,clock_timestamp()+interval '10 minutes');
    result:=public.reserve_normal_test_agent_task_outbound_message_v1(runs[i],
      'coverage.sourcing_message',1,'text','synthetic race fixture',NULL,NULL,'[]',0,60,1440,true,
      conn,ch,member_id,decode(repeat('a',64),'hex'));
