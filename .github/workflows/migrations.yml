@@ -223,5 +223,7 @@ jobs:
         run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/sof103-normal-test-policy-candidate-smoke.sql
       - name: SOF-103 real two-session consent write races (local CI only)
         run: bash supabase/ci/sof103-recipient-consent-race.sh
+      - name: SOF-103A/B real two-session W07 dispatch and claim/finalizer races
+        run: bash supabase/ci/sof103-dispatch-finalizer-races.sh
       - name: SOF-103 owner scope review candidate (no activation, rollback only)
         run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/sof103-owner-review-candidate-smoke.sql

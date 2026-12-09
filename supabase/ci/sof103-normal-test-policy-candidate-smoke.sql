@@ -23,6 +23,7 @@ BEGIN
  OR NOT has_function_privilege('service_role',s,'EXECUTE')
  OR has_function_privilege('anon',z,'EXECUTE') OR has_function_privilege('authenticated',z,'EXECUTE')
  OR NOT has_function_privilege('service_role',z,'EXECUTE')
+ OR NOT (SELECT prosecdef FROM pg_catalog.pg_proc WHERE oid=to_regprocedure(z))
  THEN RAISE EXCEPTION 'SOF103 candidate scope ACL'; END IF;
 END $acl$;
 SET LOCAL ROLE service_role;
