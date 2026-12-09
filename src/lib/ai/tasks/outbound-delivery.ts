@@ -123,14 +123,51 @@ export async function deliverAgentTaskOutboundReservation(input: {
     }
   }
 
-  if (row.status === 'reserved' && (!row.connection_id || !row.provider)) {
-    return {
-      status: 'denied',
-      reason: 'connection_unbound',
-      reservationId: row.id,
-      localMessageId: row.local_message_id,
-      whatsappMessageId: row.whatsapp_message_id,
+  let marked = false
+  if (row.provider === 'openwa') {
+    try {
+      marked = await normalTestReservationMarked(db, row.account_id, row.id)
+    } catch {
+      return {
+        status: 'requires_reconciliation',
+        reason: 'normal_test_reservation_state_unavailable',
+        reservationId: row.id,
+        localMessageId: row.local_message_id,
+        whatsappMessageId: row.whatsapp_message_id,
+      }
     }
+  }
+
+  const finalizeKnownPreclaimDenial = async (reason: string): Promise<AgentTaskOutboundDeliveryResult> => {
+    const result = { reservationId: row.id, localMessageId: null, whatsappMessageId: null }
+    if (!marked) return { ...result, status: 'denied', reason }
+
+    const knownReasons = new Set([
+      'normal_test_policy_not_enabled','normal_test_stage_invalid',
+      'normal_test_session_restricted','normal_test_account_restricted',
+      'recipient_consent_required','recipient_consent_expired','recipient_consent_revoked',
+      'recipient_identity_unverified','recipient_consent_unavailable',
+      'normal_test_consent_revision_changed','suppressed','connection_unbound',
+      'connection_preflight_failed','runtime_circuit_open',
+    ])
+    if (!knownReasons.has(reason)) {
+      return { ...result, status: 'requires_reconciliation', reason: 'normal_test_preclaim_state_unconfirmed' }
+    }
+
+    const { data, error } = await db.rpc('finalize_normal_test_agent_task_preclaim_denial_v1', {
+      p_account_id: row.account_id,
+      p_reservation_id: row.id,
+      p_worker_id: input.workerId,
+      p_reason_code: reason,
+    })
+    if (!error && (data === 'finalized' || data === 'already_terminal')) {
+      return { ...result, status: 'denied', reason: 'normal_test_preclaim_denied' }
+    }
+    return { ...result, status: 'requires_reconciliation', reason: 'normal_test_preclaim_state_unconfirmed' }
+  }
+
+  if (row.status === 'reserved' && (!row.connection_id || !row.provider)) {
+    return finalizeKnownPreclaimDenial('connection_unbound')
   }
 
   const { data: target, error: targetError } = await db
@@ -162,6 +199,7 @@ export async function deliverAgentTaskOutboundReservation(input: {
     })
   } catch (error) {
     if (error instanceof RuntimeCircuitOpenError) {
+      if (marked) return finalizeKnownPreclaimDenial('runtime_circuit_open')
       const { error: cancelError } = await db
         .from('ai_agent_task_outbound_messages')
         .update({
@@ -190,22 +228,16 @@ export async function deliverAgentTaskOutboundReservation(input: {
     connectionId: row.connection_id!,
     provider: row.provider!,
   }))) {
-    return {
-      status: 'denied',
-      reason: 'connection_preflight_failed',
-      reservationId: row.id,
-      localMessageId: row.local_message_id,
-      whatsappMessageId: row.whatsapp_message_id,
-    }
+    return finalizeKnownPreclaimDenial('connection_preflight_failed')
   }
 
-  const marked = row.provider==='openwa' && await normalTestReservationMarked(db,row.account_id,row.id)
   const normalInput = {accountId:row.account_id,contactId:target.contact_id,
     conversationId:target.conversation_id,connectionId:row.connection_id!}
   const normalScope=marked?await resolveNormalTestExecutionEvidence(db,normalInput):null
   if(marked && (typeof normalScope==='string'||!normalScope)) {
-    return {status:'denied',reason:typeof normalScope==='string'?normalScope:'recipient_consent_unavailable',
-      reservationId:row.id,localMessageId:null,whatsappMessageId:null}
+    return finalizeKnownPreclaimDenial(
+      typeof normalScope==='string'?normalScope:'recipient_consent_unavailable',
+    )
   }
   const { data: claimed, error: claimError } = await db.rpc(
     marked ? 'claim_normal_test_agent_task_outbound_message_v1' : 'claim_bound_agent_task_outbound_message',
@@ -217,7 +249,18 @@ export async function deliverAgentTaskOutboundReservation(input: {
         p_identity_fingerprint:normalScope.p_identity_fingerprint}:{}),
     },
   )
-  if (claimError) throw claimError
+  if (claimError) {
+    if (marked) {
+      return {
+        status: 'requires_reconciliation',
+        reason: 'normal_test_claim_outcome_unknown',
+        reservationId: row.id,
+        localMessageId: row.local_message_id,
+        whatsappMessageId: row.whatsapp_message_id,
+      }
+    }
+    throw claimError
+  }
 
   const claim =
     claimed && typeof claimed === 'object'
@@ -254,6 +297,7 @@ export async function deliverAgentTaskOutboundReservation(input: {
       }
     }
 
+    if (marked) return finalizeKnownPreclaimDenial(reason)
     return {
       status: 'denied',
       reason,

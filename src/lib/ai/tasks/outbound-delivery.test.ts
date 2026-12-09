@@ -89,3 +89,13 @@ describe('Agent Task outbound delivery boundary', () => {
   })
 
 })
+
+describe('SOF-103 preclaim denial finalization', () => {
+  it('routes known denials for sticky normal reservations through the atomic finalizer', () => {
+    const source = readFileSync(new URL('./outbound-delivery.ts', import.meta.url), 'utf8')
+    expect(source).toContain("'finalize_normal_test_agent_task_preclaim_denial_v1'")
+    expect(source).toContain("'normal_test_preclaim_state_unconfirmed'")
+    expect(source).toContain("'normal_test_claim_outcome_unknown'")
+    expect(source).toContain("reason: 'normal_test_preclaim_denied'")
+  })
+})

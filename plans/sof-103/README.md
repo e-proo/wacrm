@@ -80,3 +80,19 @@ The original PR head `7462ed4c10467a2a0dc18bacc618f8139b2bf28b` passed CI run [4
 3. **Evidence retention decision.** Consent and owner-scope audit rows reference `auth.users` actors with restrictive default deletion behavior. Define actor deletion, retention, export and expiry/cleanup policy before broad rollout; do not weaken audit integrity or silently cascade away evidence.
 
 These findings are not hosted TEST incidents. Current W07 policy/consent/activation/audit row counts are all zero; SOF-103 consent/scope/reservation counts are all zero; task worker is disabled; no active outbound work exists. No sends or DB mutations were performed. The two SQL fixes require new additive migrations generated with the pinned Supabase CLI and reviewed before any TEST application.
+
+
+## SOF-103A/B implementation candidate — 2026-12-09
+
+- Additive Migration 247 changes the final dispatch fence to acquire `w07-operational:<account>` before `sof103-evidence:<account>`. Under the W07 lock it rechecks the current approved policy/digest, exact owner acceptance event, exact connection activation/audit event and current OpenWA connection readiness before existing scope, evidence, lease and one-shot checks. Migrations 245/246 remain unchanged.
+- A service-role-only preclaim finalizer locks reservation → Run → Task → Target. It terminalizes only a still-`reserved`, exact marked normal TEST reservation whose Run remains leased by the calling worker. It atomically fails the outbound row and Run, exhausts the Target and appends `message.preclaim_denied` with `provider_dispatch_attempted=false` and `retry_allowed=false`. A concurrent `sending` claim is never overwritten.
+- `outbound-delivery.ts` routes known preclaim denials through the finalizer for marked reservations. Unknown claim/finalizer outcomes remain reconciliation-only.
+- Rollback-only SQL smoke now covers W07 owner revoke, exact-session disable and a known-unsent preclaim finalizer. Exact-head CI, clean migration replay and true two-session race verification remain required. No hosted TEST migration, W07 publication/acceptance/activation, worker enablement, live send or Production change is included.
+
+
+## SOF-103A/B implementation candidate — 2026-12-09
+
+- Additive Migration 247 serializes the final dispatch fence with W07 owner revocation and exact-session disable using the shared `w07-operational:<account>` lock before `sof103-evidence:<account>`. It rechecks the current approved policy/digest, exact owner acceptance event, exact connection activation/audit event and current OpenWA connection readiness before the existing scope, evidence, lease and one-shot checks. Migrations 245/246 remain unchanged.
+- The service-role-only preclaim finalizer locks reservation → Run → Task → Target. It terminalizes only a still-`reserved`, exact marked normal TEST reservation whose Run remains leased by the calling worker. It atomically fails the outbound row and Run, exhausts the Target and appends `message.preclaim_denied` with `provider_dispatch_attempted=false` and `retry_allowed=false`. A concurrent `sending` claim is never overwritten.
+- `outbound-delivery.ts` routes known preclaim denials through the finalizer for marked reservations. Unknown claim/finalizer outcomes remain reconciliation-only.
+- Rollback-only SQL smoke covers W07 owner revoke, exact-session disable and a known-unsent preclaim finalizer. Exact-head CI, clean migration replay and true two-session race verification remain required. No hosted TEST migration, W07 publication/acceptance/activation, worker enablement, live send or Production change is included.

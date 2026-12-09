@@ -6,6 +6,7 @@ DO $acl$
 DECLARE t text:='wacrm_internal.agent_task_normal_test_scope';
  f text:='public.preview_agent_task_normal_test_scope(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,bytea)';
  s text:='public.agent_task_recipient_consent_status(uuid,uuid,uuid,uuid,uuid,bytea)';
+ z text:='public.finalize_normal_test_agent_task_preclaim_denial_v1(uuid,uuid,text,text)';
 BEGIN
  IF has_function_privilege('anon','public.preview_agent_task_normal_test_stage(text,uuid,uuid,uuid,text,uuid,uuid,uuid,uuid,uuid,bytea)','EXECUTE')
  OR has_function_privilege('authenticated','public.preview_agent_task_normal_test_stage(text,uuid,uuid,uuid,text,uuid,uuid,uuid,uuid,uuid,bytea)','EXECUTE')
@@ -20,6 +21,8 @@ BEGIN
  OR NOT has_function_privilege('service_role',f,'EXECUTE')
  OR has_function_privilege('anon',s,'EXECUTE') OR has_function_privilege('authenticated',s,'EXECUTE')
  OR NOT has_function_privilege('service_role',s,'EXECUTE')
+ OR has_function_privilege('anon',z,'EXECUTE') OR has_function_privilege('authenticated',z,'EXECUTE')
+ OR NOT has_function_privilege('service_role',z,'EXECUTE')
  THEN RAISE EXCEPTION 'SOF103 candidate scope ACL'; END IF;
 END $acl$;
 SET LOCAL ROLE service_role;
@@ -66,7 +69,8 @@ DECLARE
  fp bytea:=decode(repeat('a',64),'hex');
  model_conn uuid:=gen_random_uuid(); agent uuid:=gen_random_uuid(); rev uuid:=gen_random_uuid();
  task uuid:=gen_random_uuid(); target uuid:=gen_random_uuid(); run uuid; reservation uuid:=gen_random_uuid();
- result jsonb;
+ task2 uuid:=gen_random_uuid(); target2 uuid:=gen_random_uuid(); run2 uuid; reservation2 uuid;
+ w07_result jsonb; result jsonb;
 BEGIN
  INSERT INTO public.ai_provider_connections(id,account_id,name,preset_id,protocol,api_root,encrypted_api_key,connection_fingerprint,status)
  VALUES(model_conn,a,'SOF103 synthetic model','sof103-ci','openai','https://example.test/v1','synthetic-ci-key','sof103-ci-'||model_conn::text,'verified');
@@ -100,6 +104,15 @@ BEGIN
  INSERT INTO wacrm_internal.agent_task_normal_test_scope(account_id,slot,task_id,target_id,contact_id,conversation_id,
   connection_id,channel_id,membership_id,approved_by,expires_at)
  VALUES(a,1,task,target,c,cv,conn,ch,m,actor,clock_timestamp()+interval '10 minutes');
+ INSERT INTO public.whatsapp_openwa_policy_versions(version,digest,approved_at,approval_ref,is_current)
+ VALUES('sof103-ci-w07-'||substr(a::text,1,8),repeat('c',64),clock_timestamp(),'SOF103-W07-rollback-only',true);
+ SET LOCAL ROLE service_role;
+ w07_result:=public.set_openwa_operational_consent(a,actor,'accept',
+   'sof103-ci-w07-'||substr(a::text,1,8),repeat('c',64),0,gen_random_uuid());
+ IF w07_result->>'updated' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'synthetic W07 owner acceptance failed: %',w07_result; END IF;
+ w07_result:=public.set_openwa_operational_activation(a,conn,actor,'enabled',0,gen_random_uuid());
+ IF w07_result->>'updated' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'synthetic W07 activation failed: %',w07_result; END IF;
+ RESET ROLE;
  IF public.preview_agent_task_normal_test_stage('preclaim',a,run,NULL,NULL,c,cv,conn,ch,m,fp)
   IS DISTINCT FROM 'normal_test_scope_evidence_current' THEN RAISE EXCEPTION 'exact preclaim preview failed'; END IF;
  IF public.claim_agent_run(run,'sof103-ci-worker',300)<>'claimed' THEN RAISE EXCEPTION 'run fixture claim failed'; END IF;
@@ -141,9 +154,50 @@ BEGIN
   IS DISTINCT FROM 'normal_test_dispatch_started' THEN RAISE EXCEPTION 'normal dispatch fence failed'; END IF;
  IF public.begin_normal_test_agent_task_dispatch_v1(a,run,reservation,'sof103-ci-worker',c,cv,conn,ch,m,fp)
   IS DISTINCT FROM 'normal_test_consent_revision_changed_or_dispatch_started' THEN RAISE EXCEPTION 'duplicate dispatch admitted'; END IF;
+ w07_result:=public.set_openwa_operational_consent(a,actor,'revoke',NULL,NULL,1,gen_random_uuid());
+ IF w07_result->>'updated' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'W07 owner revoke failed: %',w07_result; END IF;
+ IF public.begin_normal_test_agent_task_dispatch_v1(a,run,reservation,'sof103-ci-worker',c,cv,conn,ch,m,fp)
+  IS DISTINCT FROM 'w07_owner_consent_required' THEN RAISE EXCEPTION 'final dispatch ignored owner revoke'; END IF;
+ w07_result:=public.set_openwa_operational_consent(a,actor,'accept',
+   'sof103-ci-w07-'||substr(a::text,1,8),repeat('c',64),2,gen_random_uuid());
+ IF w07_result->>'updated' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'W07 owner reacceptance failed: %',w07_result; END IF;
+ w07_result:=public.set_openwa_operational_activation(a,conn,actor,'enabled',1,gen_random_uuid());
+ IF w07_result->>'updated' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'W07 reactivation failed: %',w07_result; END IF;
+ w07_result:=public.set_openwa_operational_activation(a,conn,actor,'disabled',2,gen_random_uuid());
+ IF w07_result->>'updated' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'W07 disable failed: %',w07_result; END IF;
+ IF public.begin_normal_test_agent_task_dispatch_v1(a,run,reservation,'sof103-ci-worker',c,cv,conn,ch,m,fp)
+  IS DISTINCT FROM 'w07_session_not_enabled' THEN RAISE EXCEPTION 'final dispatch ignored exact-session disable'; END IF;
  RESET ROLE;
  IF (SELECT count(*) FROM wacrm_internal.agent_task_normal_test_reservations WHERE account_id=a)<>1
  THEN RAISE EXCEPTION 'duplicate marker'; END IF;
+
+ INSERT INTO public.ai_agent_tasks(id,account_id,task_type,task_type_version,agent_id,agent_revision_id,trigger_type,status,
+  objective,task_context,target_policy,channel,max_targets,max_attempts_per_target,budget_policy,idempotency_key,correlation_id,created_by)
+ VALUES(task2,a,'coverage.sourcing',1,agent,rev,'manual','running','Synthetic SOF103 finalizer fixture','{}',
+  jsonb_build_object('whatsappConnectionId',conn::text,'selectedContactIds',jsonb_build_array(c::text)),
+  'whatsapp',1,1,'{}','sof103-task-'||task2::text,'sof103-correlation-'||task2::text,actor);
+ INSERT INTO public.ai_agent_task_targets(id,account_id,task_id,contact_id,counterparty_role,status,conversation_id,attempt_count,idempotency_key)
+ VALUES(target2,a,task2,c,'supplier','in_progress',cv,1,'sof103-target-'||target2::text);
+ run2:=public.create_agent_execution(a,cv,NULL,agent,rev,model_conn,NULL,'SOF103 synthetic finalizer','customer','outbound',
+   task2,target2,'task_target','attempt:1','supplier','sof103-run-'||task2::text);
+ INSERT INTO wacrm_internal.agent_task_normal_test_scope(account_id,slot,task_id,target_id,contact_id,conversation_id,
+  connection_id,channel_id,membership_id,approved_by,expires_at)
+ VALUES(a,2,task2,target2,c,cv,conn,ch,m,actor,clock_timestamp()+interval '10 minutes');
+ IF public.claim_agent_run(run2,'sof103-finalizer-worker',300)<>'claimed' THEN RAISE EXCEPTION 'finalizer run claim failed'; END IF;
+ SET LOCAL ROLE service_role;
+ result:=public.reserve_normal_test_agent_task_outbound_message_v1(run2,'coverage.sourcing_message',1,'text',
+   'synthetic preclaim denial',NULL,NULL,'[]',0,60,1440,true,conn,ch,m,fp);
+ IF result->>'reserved' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'finalizer reservation failed: %',result; END IF;
+ reservation2:=(result->>'reservation_id')::uuid;
+ IF public.finalize_normal_test_agent_task_preclaim_denial_v1(
+   a,reservation2,'sof103-finalizer-worker','normal_test_policy_not_enabled'
+ ) IS DISTINCT FROM 'finalized' THEN RAISE EXCEPTION 'preclaim finalizer did not complete'; END IF;
+ IF (SELECT status FROM public.ai_agent_task_outbound_messages WHERE id=reservation2) IS DISTINCT FROM 'failed'
+  OR (SELECT status FROM public.ai_agent_runs WHERE id=run2) IS DISTINCT FROM 'failed'
+  OR (SELECT status FROM public.ai_agent_task_targets WHERE id=target2) IS DISTINCT FROM 'exhausted'
+ THEN RAISE EXCEPTION 'preclaim finalizer did not atomically terminalize reservation/run/target'; END IF;
+ RESET ROLE;
+
  IF public.preview_agent_task_normal_test_stage('dispatch',a,run,reservation,'sof103-ci-worker',c,cv,conn,ch,m,fp)
   IS DISTINCT FROM 'normal_test_scope_evidence_current' THEN RAISE EXCEPTION 'exact dispatch preview failed'; END IF;
  IF public.preview_agent_task_normal_test_stage('dispatch',a,run,reservation,'foreign-worker',c,cv,conn,ch,m,fp)
