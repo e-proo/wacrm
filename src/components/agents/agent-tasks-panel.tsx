@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { AgentTaskMultiContactPicker } from './agent-task-contact-picker'
+import { AgentTaskOwnerScopeReview } from './agent-task-owner-scope-review'
 import { AgentTaskRecipientConsentEditor } from './agent-task-recipient-consent-editor'
 import { AgentTaskCutoverControls } from './agent-task-cutover-controls'
 import type { SchedulerPulse } from '@/lib/ai/tasks/scheduler-health'
@@ -850,6 +851,7 @@ export function AgentTasksPanel() {
                     {progress?.recipients.map((recipient, index) => (
                       <div key={recipient.contactId} className="space-y-1 rounded-md border bg-background p-2 text-xs">
                         <p className="font-medium">{index + 1}. {recipient.name || 'جهة اتصال'} · <bdi>{recipient.phone || recipient.contactId.slice(0, 8)}</bdi></p>
+                        {task.connectionId && task.version===2 && task.taskType==='coverage.sourcing' && task.maxTargets<=3 && task.maxAttemptsPerTarget===1 && !terminalTaskStatuses.has(task.status) ? <AgentTaskOwnerScopeReview key={task.id+':'+recipient.contactId} taskId={task.id} contactId={recipient.contactId}/> : null}
                         {recipient.pilotApproval && (
                           <p role="status" className={recipient.pilotApproval === 'approved'
                             ? 'text-emerald-700 dark:text-emerald-400'
