@@ -49,6 +49,7 @@ Use existing generic labels (`Bug`, `Feature`, `Improvement`) for work type only
 - `Area: Performance`: measured performance and reliability.
 - `Gate: TEST`: hosted TEST evidence required; local tests and CI are insufficient.
 - `Gate: Live`: separately authorized, bounded live acceptance required.
+- `Gate: Production`: independent Production release/GO-NO-GO approval required; this is a tracking label, never permission.
 - `Safety: No Live Send`: no real WhatsApp send under the current issue scope.
 
 Labels are classification, not permission grants. Do not create synonyms, delete/retire labels, or infer authorization from a label.
@@ -90,6 +91,8 @@ Never promote an issue to Done using evidence from a lower level when its Defini
 | M2 — Performance & Acceptance | SOF-109–SOF-110 | Measured performance, integrated regression and gated acceptance |
 
 Parent SOF-101 is In Progress. SOF-102–SOF-105 are In Progress. SOF-106–SOF-110 remain Todo pending their prerequisites.
+
+OPS-SIMPLE milestones: M0 Audit & Foundations (SOF-102–105), M1 Operations UX & Integration (SOF-106–108), and M2 Performance & Acceptance (SOF-109–110).
 
 ## 9. Current evidence snapshot — 2026-12-09
 
