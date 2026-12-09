@@ -274,24 +274,21 @@ export function AgentTasksPanel() {
     }
   }, [scanWorker])
 
-  async function toggleWorker() {
-    if (!workerStatus || workerBusy) return
-    const action = workerStatus.enabled ? 'stop' : 'start'
-    if (!window.confirm(action === 'stop'
-      ? 'إيقاف التقاط أعمال جديدة لهذا الحساب؟ لا يمكن التراجع عن رسائل بدأ إرسالها بالفعل.'
-      : 'تشغيل العامل لهذا الحساب؟ قد يبدأ تنفيذ المهام المعلّقة وإرسال رسائل الموافَق عليها فورًا.')) return
+  async function pauseWorker() {
+    if (!workerStatus?.enabled || workerBusy) return
+    if (!window.confirm('إيقاف التقاط أعمال جديدة لهذا الحساب؟ الأعمال التي بدأت بالفعل تستمر أو تدخل مسار المصالحة؛ لن تُحذف نتائجها.')) return
     setWorkerBusy(true)
     setWorkerError(null)
     try {
       const snapshot = await loadResponse<WorkerStatus>(await fetch('/api/agent-tasks/worker', {
         method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ action }),
+        body: JSON.stringify({ action: 'stop' }),
       }))
       setWorkerStatus(snapshot)
-      setSuccess(action === 'stop' ? 'تم إيقاف بدء مهام جديدة لهذا الحساب.' : 'تم السماح للعامل بالعمل لهذا الحساب.')
+      setSuccess('تم إيقاف التقاط مهام جديدة لهذا الحساب.')
       await reload()
     } catch (cause) {
-      setWorkerError(cause instanceof Error ? cause.message : 'تعذّر التحكم في العامل.')
+      setWorkerError(cause instanceof Error ? cause.message : 'تعذّر إيقاف العامل.')
     } finally { setWorkerBusy(false) }
   }
 
@@ -734,12 +731,18 @@ export function AgentTasksPanel() {
               </p>
             </div>
           ) : !workerError ? <p className="text-xs text-muted-foreground">جارٍ التحقق من حالة العامل...</p> : null}
-          <div className="flex flex-wrap gap-2">
-            <Button type="button" size="sm" variant={workerStatus?.enabled ? 'destructive' : 'default'}
-              disabled={workerBusy || !workerStatus} onClick={() => void toggleWorker()}>
-              {workerStatus?.enabled ? <Square className="ms-2 h-4 w-4" /> : <Play className="ms-2 h-4 w-4" />}
-              {workerStatus?.enabled ? 'إيقاف العامل' : 'تشغيل العامل'}
-            </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            {workerStatus?.enabled ? (
+              <Button type="button" size="sm" variant="destructive"
+                disabled={workerBusy} onClick={() => void pauseWorker()}>
+                <Square className="ms-2 h-4 w-4" />
+                إيقاف التقاط مهام جديدة
+              </Button>
+            ) : (
+              <p className="text-xs text-muted-foreground">
+                العامل موقوف لهذا الحساب؛ الاستئناف يتطلب بوابة تشغيل منضبطة وموافقة مستقلة.
+              </p>
+            )}
             <Button type="button" size="sm" variant="outline" disabled={workerBusy}
               onClick={() => void scanWorker()}>
               <ScanSearch className="ms-2 h-4 w-4" />
