@@ -3,6 +3,7 @@ import { requireAgentCapability, toErrorResponse } from '@/lib/auth/account'
 import { supabaseAdmin } from '@/lib/ai/admin-client'
 import { isOpenWATestProject } from '@/lib/whatsapp/transport/guardrails'
 import { evaluateSchedulerPulse } from '@/lib/ai/tasks/scheduler-health'
+import { evaluateAccountTaskReadiness } from '@/lib/ai/tasks/task-readiness'
 
 export const runtime = 'nodejs'
 const noStore = { 'Cache-Control': 'private, no-store, max-age=0' }
@@ -19,7 +20,7 @@ async function status(accountId: string) {
     { data: outbound, error: re },
     { data: health, error: he },
   ] = await Promise.all([
-    db.from('ai_runtime_policies').select('task_worker_enabled')
+    db.from('ai_runtime_policies').select('task_worker_enabled,outbound_task_delivery_enabled,kill_switch')
       .eq('account_id', accountId).maybeSingle(),
     db.from('ai_agent_tasks').select('status')
       .eq('account_id', accountId)
@@ -42,9 +43,18 @@ async function status(accountId: string) {
     const key = task.status as keyof typeof counts
     if (key in counts) counts[key] += 1
   }
+  const scheduler = evaluateSchedulerPulse(schedulerUnavailable ? null : health)
+  const observed = (value: unknown) => typeof value === 'boolean' ? value : null
   return {
+    // Preserve the historic control behavior; do not present it as observed policy.
     enabled: policy?.task_worker_enabled !== false,
-    scheduler: evaluateSchedulerPulse(schedulerUnavailable ? null : health),
+    scheduler,
+    accountReadiness: evaluateAccountTaskReadiness({
+      pulse: scheduler,
+      workerEnabled: observed(policy?.task_worker_enabled),
+      outboundEnabled: observed(policy?.outbound_task_delivery_enabled),
+      killSwitch: observed(policy?.kill_switch),
+    }),
     schedulerUnavailable,
     tasks: counts,
     outbound: {

@@ -1,0 +1,3 @@
+# SOF-105 — shared visual status foundation
+Reuse Badge, theme tokens, text-start and existing responsive layout. Labels and reason descriptions are translated by consumers; never use color alone. Announce changes only for meaningful dynamic status. Use one primary action per section; advanced actions progressively disclosed. Preserve existing Inbox, keyboard/focus behavior and reduced-motion preferences.
+Before broad adoption: approve examples, capture light/dark and RTL/LTR mobile/desktop screenshots, verify contrast and keyboard/focus, loading/empty/error states and regression tests. The static tests do not establish WCAG conformance or visual acceptance. No new dependency.

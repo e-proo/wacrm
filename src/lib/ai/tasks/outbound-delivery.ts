@@ -2,6 +2,7 @@ import { engineSendTemplate, engineSendText } from '@/lib/automations/meta-send'
 import { preflightAgentTaskConnection } from './outbound-connection'
 import { OpenWAPreDispatchDenied } from '@/lib/whatsapp/transport/guardrails'
 import { supabaseAdmin } from '../admin-client'
+import {normalTestReservationMarked,resolveNormalTestExecutionEvidence,beginNormalTestDispatch} from './normal-test-execution'
 import {
   assertRuntimeCircuitClosed,
   circuitErrorCode,
@@ -33,6 +34,7 @@ interface OutboundTransport {
     connectionId: string
     expectedProvider: 'meta_cloud' | 'openwa'
     workload: 'agent'
+    beforeOpenWATaskDispatch?: (recipient:string)=>Promise<void>
   }): Promise<{ whatsapp_message_id: string; local_message_id: string }>
   sendTemplate(input: {
     accountId: string
@@ -197,12 +199,22 @@ export async function deliverAgentTaskOutboundReservation(input: {
     }
   }
 
+  const marked = row.provider==='openwa' && await normalTestReservationMarked(db,row.account_id,row.id)
+  const normalInput = {accountId:row.account_id,contactId:target.contact_id,
+    conversationId:target.conversation_id,connectionId:row.connection_id!}
+  const normalScope=marked?await resolveNormalTestExecutionEvidence(db,normalInput):null
+  if(marked && (typeof normalScope==='string'||!normalScope)) {
+    return {status:'denied',reason:typeof normalScope==='string'?normalScope:'recipient_consent_unavailable',
+      reservationId:row.id,localMessageId:null,whatsappMessageId:null}
+  }
   const { data: claimed, error: claimError } = await db.rpc(
-    'claim_bound_agent_task_outbound_message',
+    marked ? 'claim_normal_test_agent_task_outbound_message_v1' : 'claim_bound_agent_task_outbound_message',
     {
       p_reservation_id: row.id,
       p_worker_id: input.workerId,
       p_lease_secs: 180,
+      ...(normalScope&&typeof normalScope!=='string'?{p_channel:normalScope.p_channel,p_membership:normalScope.p_membership,
+        p_identity_fingerprint:normalScope.p_identity_fingerprint}:{}),
     },
   )
   if (claimError) throw claimError
@@ -271,6 +283,9 @@ export async function deliverAgentTaskOutboundReservation(input: {
         connectionId: row.connection_id!,
         expectedProvider: row.provider!,
         workload: 'agent',
+        ...(marked?{beforeOpenWATaskDispatch:(actualRecipient:string)=>beginNormalTestDispatch(db,{
+          ...normalInput,runId:row.run_id,reservationId:row.id,workerId:input.workerId,actualRecipient,
+        })}:{}),
       })
       localMessageId = sent.local_message_id
       whatsappMessageId = sent.whatsapp_message_id

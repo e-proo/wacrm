@@ -15,6 +15,9 @@ import { prepareAndReserveCurrentTaskOutboundMessage } from './outbound-runtime'
 import { CURRENT_AGENT_TASK_PLATFORM } from './current-platform'
 import { authorizeStoredAgentTask } from './capability-policy'
 import { deferredTestOpenWATaskReason } from './test-openwa-task-admission'
+import { normalTestRunSelected,normalTestExecutionEnabled } from './normal-test-execution'
+import { previewNormalTestTaskStage } from './normal-test-stage'
+import { assertOpenWAOperationalSendAllowed } from '@/lib/whatsapp/transport/openwa/operational-consent-gate'
 import { isOpenWATestProject } from '@/lib/whatsapp/transport/guardrails'
 import { resolveTaskMessageConnection } from './outbound-message-connection'
 import { isTestAgentTaskWorkerEnabled } from './operator-controls'
@@ -194,13 +197,22 @@ export async function processAgentTaskOutboundRunQueue(input: {
           conversationId: taskTarget.conversation_id,
           targetPolicy: policy,
         })
-        const hold = await deferredTestOpenWATaskReason({
+        const normalSelected = transport.provider==='openwa' && await normalTestRunSelected(db,run.account_id,run.id)
+        if (normalSelected && normalTestExecutionEnabled()) {
+          // Do not consume an outbound attempt if W07 itself has no current approval.
+          await assertOpenWAOperationalSendAllowed(db,run.account_id,transport.connectionId)
+        }
+        const hold = normalSelected
+          ? (!normalTestExecutionEnabled() ? 'normal_test_policy_not_enabled' :
+            await previewNormalTestTaskStage(db,{stage:'preclaim',accountId:run.account_id,runId:run.id,
+              contactId:taskTarget.contact_id,conversationId:taskTarget.conversation_id,connectionId:transport.connectionId}))
+          : await deferredTestOpenWATaskReason({
           db, accountId: run.account_id,
           connectionId: transport.connectionId,
           contactIds: [taskTarget.contact_id],
           conversationId: taskTarget.conversation_id,
         })
-        if (hold) {
+        if (normalSelected ? hold !== 'normal_test_scope_evidence_current' : Boolean(hold)) {
           result.gated += 1
           continue
         }
