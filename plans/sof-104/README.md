@@ -15,6 +15,10 @@ Read-only contract only. Existing scheduler heartbeat remains the source of runt
 - Migration 193 reaps exhausted trigger-firing leases only after the retry limit; it does not replay provider sends. Existing outbound reconciliation remains a separate owner/path.
 - The account-level readiness projection intentionally does not invent a single session state: one account may have multiple connections. Session readiness must be projected against the selected connection/task context before it can be displayed as a task-level result.
 
+## Outbound state observation
+
+The status API reads `ai_agent_task_outbound_messages` under the authenticated account scope. It reports `reserved` as queued, `sending` as in-flight, and `requires_reconciliation` separately. These are reservation/message states, not Agent Run states. The scan remains bounded at 1000 rows and reports truncation rather than implying exhaustive counts. It never retries or changes any reservation.
+
 ## Safe control contract
 
 The readiness endpoint now supports emergency `stop` only. `start` is rejected with `RESUME_REQUIRES_CONTROLLED_ROLLOUT` because it can release queued work and is not a read-only readiness operation. The panel does not offer an implicit resume action while the durable account switch is off.
