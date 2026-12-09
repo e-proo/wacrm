@@ -26,3 +26,6 @@ Service-only read RPC classifies latest exact-scope evidence, current membership
 
 ## CLI review migration and concurrency
 CI uses the pinned CLI to generate a review migration, replays the full schema locally, then runs exact-scope smoke, synthetic expired evidence and two real independent-session races (competing revision; duplicate revoke). Artifact is uploaded only after tests pass. No generated file has yet been committed to migrations; promote the tested artifact in a separate reviewed commit and remove the temporary generation step. Never apply the candidate to hosted TEST before review.
+
+## Migration promotion (review only)
+GitHub Actions run 48195277939 successfully created `20261209002232_sof103_recipient_consent_evidence.sql` via the pinned CLI. Clean replay failed because the timestamp prefix sorts ahead of numbered migrations 205–244. Promoted the generated SQL content to `supabase/migrations/245_sof103_recipient_consent_evidence.sql` (last existing numbered migration 244) and removed the temporary CI generator and duplicate candidate source. The earlier workflow/paths described above are historical. Clean replay, expiry, and actual two-session race verification must pass again. Evidence only; no hosted application, no normal-mode permission and no sending changes.

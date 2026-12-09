@@ -1,4 +1,4 @@
--- SOF-103 contract smoke against CLI-generated migration on disposable local CI DB.
+-- SOF-103 contract smoke against numbered migration 245 on disposable local CI DB.
 -- Synthetic accounts roll back in one transaction; never hosted TEST.
 \set ON_ERROR_STOP on
 BEGIN;

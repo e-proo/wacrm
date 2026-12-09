@@ -7,13 +7,11 @@ on:
     branches: [main, refactor/service-platform-v2]
     paths:
       - 'supabase/**'
-      - 'plans/sof-103/recipient-consent-foundation.sql'
       - '.github/workflows/migrations.yml'
   push:
     branches: [main, refactor/service-platform-v2]
     paths:
       - 'supabase/**'
-      - 'plans/sof-103/recipient-consent-foundation.sql'
       - '.github/workflows/migrations.yml'
 
 # OW-13 recovery: isolate new migration runs from the old
@@ -35,18 +33,6 @@ jobs:
           version: 2.113.0
       - name: Start Postgres
         run: supabase db start
-      - name: SOF-103 generate review migration using pinned CLI (local CI only)
-        shell: bash
-        run: |
-          set -euo pipefail
-          supabase migration new sof103_recipient_consent_evidence
-          file="$(find supabase/migrations -maxdepth 1 -name '*_sof103_recipient_consent_evidence.sql' -print)"
-          test -n "$file"
-          test "$(printf '%s\n' "$file" | wc -l)" -eq 1
-          # Only the candidate content is promoted; no seed or activation.
-          cp plans/sof-103/recipient-consent-foundation.sql "$file"
-          mkdir -p "${RUNNER_TEMP}/sof103-review-migration"
-          cp "$file" "${RUNNER_TEMP}/sof103-review-migration/"
       - name: Replay every migration from scratch
         run: supabase db reset --local --no-seed
       - name: INBOX-1 channel foundation shadow schema and tenant safety
@@ -229,14 +215,7 @@ jobs:
         run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/fx-v2-phase-7-legacy-cleanup-smoke.sql
       - name: Verify Agent Task authenticated RLS isolation
         run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/agent-task-rls-smoke.sql
-      - name: SOF-103 CLI-generated recipient consent migration and rollback-only fixtures
+      - name: SOF-103 numbered recipient consent migration and rollback-only fixtures
         run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/sof103-recipient-consent-candidate-smoke.sql
       - name: SOF-103 real two-session consent write races (local CI only)
         run: bash supabase/ci/sof103-recipient-consent-race.sh
-      - name: Upload tested SOF-103 review migration
-        uses: actions/upload-artifact@v4
-        with:
-          name: sof103-review-migration
-          path: ${{ runner.temp }}/sof103-review-migration/*.sql
-          if-no-files-found: error
-          retention-days: 7

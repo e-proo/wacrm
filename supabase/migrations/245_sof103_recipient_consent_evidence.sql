@@ -1,5 +1,6 @@
--- SOF-103 candidate DDL, NOT a deployable migration yet.
--- Review on a disposable local database; generate the final migration via CLI.
+-- SOF-103 evidence-only migration. CLI-created file 20261209002232 was renamed
+-- to 245 to follow the mixed-version repository order (after 244).
+-- No hosted deployment before clean replay and security review.
 -- No seed, gate activation, provider call, Pilot grant copy, or authorization.
 -- Evidence only: no existing reserve/claim/dispatch function reads this ledger.
 
