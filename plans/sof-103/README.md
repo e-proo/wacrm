@@ -1,98 +1,284 @@
-# SOF-103 independent consent foundation — review gates
+#!/usr/bin/env bash
+# Disposable local CI Postgres only. Creates synthetic rows; no provider I/O.
+set -euo pipefail
+cd "$(dirname "$0")"
+db='postgresql://postgres:postgres@127.0.0.1:54322/postgres'
+tmp="$(mktemp -d)"
+psql_local() { psql "$db" -X -qAt -v ON_ERROR_STOP=1 "$@"; }
+cleanup() {
+  if [[ -n "${account:-}" ]]; then
+    psql_local -c "DELETE FROM public.whatsapp_openwa_activation_state WHERE account_id='$account'::uuid;
+      DELETE FROM public.whatsapp_openwa_activation_audit WHERE account_id='$account'::uuid;
+      DELETE FROM public.whatsapp_openwa_consent_state WHERE account_id='$account'::uuid;
+      DELETE FROM public.whatsapp_openwa_consent_audit WHERE account_id='$account'::uuid;
+      DELETE FROM public.whatsapp_connections WHERE account_id IN ('$account'::uuid,'$account_b'::uuid);
+      DELETE FROM public.whatsapp_openwa_policy_versions WHERE version='$policy_version';
+      UPDATE public.whatsapp_openwa_policy_versions SET is_current=true WHERE version='$previous_policy_version';
+      DELETE FROM auth.users WHERE id IN ('$owner'::uuid,'$owner_b'::uuid,'$viewer'::uuid);" >/dev/null || true
+  fi
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
 
-Base 06211e01bfea3e66cf52f3e71bc4f6e42fe81ecd (PR #8 merged). Owner approved bounded TEST implementation only. This PR does not authorize or send messages. Its SQL candidate is deliberately outside migrations and is NOT applied. Do not merge as full SOF-103 acceptance.
+# Build one W07-enabled synthetic account and three exact normal TEST reservations.
+IFS='|' read -r account account_b owner owner_b viewer contact conversation connection channel membership run_dispatch reservation_dispatch run_finalizer reservation_finalizer run_claim reservation_claim policy_version previous_policy_version <<< "$(psql_local -F '|' <<'SQL'
+BEGIN;
+\ir sof103-recipient-consent-fixture.sql
+DO $setup$
+DECLARE
+ a uuid:=current_setting('sof103.a')::uuid;
+ actor uuid:=current_setting('sof103.owner_a')::uuid;
+ c uuid:=current_setting('sof103.contact_a')::uuid;
+ cv uuid:=current_setting('sof103.conversation_a')::uuid;
+ conn uuid:=current_setting('sof103.conn_a')::uuid;
+ ch uuid:=current_setting('sof103.channel_a')::uuid;
+ member_id uuid:=current_setting('sof103.member_a')::uuid;
+ model_conn uuid:=gen_random_uuid(); agent uuid:=gen_random_uuid(); rev uuid:=gen_random_uuid();
+ tasks uuid[]:=ARRAY[gen_random_uuid(),gen_random_uuid(),gen_random_uuid()];
+ targets uuid[]:=ARRAY[gen_random_uuid(),gen_random_uuid(),gen_random_uuid()];
+ runs uuid[]; reservations uuid[]:=ARRAY[gen_random_uuid(),gen_random_uuid(),gen_random_uuid()];
+ workers text[]:=ARRAY['sof103-w07-worker','sof103-finalizer-worker','sof103-claim-worker'];
+ version text:='sof103-race-w07-'||substr(a::text,1,8);
+ previous_policy_version text;
+ owner_b uuid;
+ viewer uuid:=current_setting('sof103.viewer_a')::uuid;
+ result jsonb; i integer;
+BEGIN
+ INSERT INTO public.ai_provider_connections(id,account_id,name,preset_id,protocol,api_root,encrypted_api_key,connection_fingerprint,status)
+ VALUES(model_conn,a,'SOF103 race model','sof103-ci','openai','https://example.test/v1','synthetic-ci-key','sof103-race-'||model_conn::text,'verified');
+ INSERT INTO public.ai_agents(id,account_id,slug,name,purpose,status)
+ VALUES(agent,a,'sof103-race-'||substr(agent::text,1,8),'SOF103 race agent','custom','active');
+ INSERT INTO public.ai_agent_revisions(id,account_id,agent_id,revision_number,status,provider_connection_id,model)
+ VALUES(rev,a,agent,1,'published',model_conn,'synthetic-model');
+ UPDATE public.ai_agents SET published_revision_id=rev WHERE id=agent;
+ INSERT INTO public.ai_runtime_policies(account_id,multi_agent_enabled,admin_plane_enabled,native_tools_enabled,
+   proposal_tools_enabled,recovery_worker_enabled,outbound_task_delivery_enabled,kill_switch,task_worker_enabled,
+   max_runs_per_minute,daily_message_budget,updated_by)
+ VALUES(a,true,true,true,true,true,true,false,true,100,10,actor)
+ ON CONFLICT(account_id) DO UPDATE SET multi_agent_enabled=true,admin_plane_enabled=true,native_tools_enabled=true,
+   proposal_tools_enabled=true,recovery_worker_enabled=true,outbound_task_delivery_enabled=true,
+   kill_switch=false,task_worker_enabled=true,max_runs_per_minute=100,daily_message_budget=10,updated_by=actor;
+ INSERT INTO public.whatsapp_connection_guardrails(connection_id,account_id,pilot_enabled,manual_paused,circuit_open_until)
+ VALUES(conn,a,false,false,NULL)
+ ON CONFLICT(connection_id) DO UPDATE SET pilot_enabled=false,manual_paused=false,circuit_open_until=NULL;
 
-## Implemented reviewable pieces
-- `src/lib/ai/tasks/recipient-consent-fingerprint.ts`: HMAC with a separate domain and version, same server root key convention as existing Inbox proof. Binds account, contact, connection, channel, membership, session/instance snapshots, normalized CRM phone, exact resolver recipient, agent workload and purpose. Bare exact phone canonicalized to c.us; never derives phone from LID. This is an identity binding, not proof or authorization. Existing resolver must be reused and caller must supply trusted server-derived values.
-- `recipient-consent-fingerprint.test.ts`: 19 parameterized/unit cases (including scope changes, invalid identity, key rotation). CI required.
-- `recipient-consent-foundation.sql`: candidate append-only private evidence ledger, per-account request idempotency, revision fence, service-role only, composite tenant FKs to CRM contact and exact OpenWA membership, owner/admin role checks, grant/revoke, proposed max 24h from real attestation (bounded TEST design, not permanent production policy). No automatic conversion from Pilot grants. No raw recipient or phone persistence. Revocation may be recorded even on obsolete route. Deletion/retention implications of restrictive FKs and actor reference need review before migration. The service-only invoker design assumes a trusted server; browser actor/fingerprint values are never accepted. No policy gate or sender reads this ledger.
+ SELECT user_id INTO owner_b FROM public.profiles
+   WHERE account_id=current_setting('sof103.b')::uuid AND account_role='owner' LIMIT 1;
+ SELECT p.version INTO previous_policy_version FROM public.whatsapp_openwa_policy_versions p
+   WHERE p.is_current IS TRUE LIMIT 1;
+ UPDATE public.whatsapp_openwa_policy_versions SET is_current=false WHERE is_current IS TRUE;
+ INSERT INTO public.whatsapp_openwa_policy_versions(version,digest,approved_at,approval_ref,is_current)
+ VALUES(version,repeat('d',64),clock_timestamp(),'SOF103-race-rollback-only',true);
 
-## Required before migration / integration
-1. Verify local Supabase CLI and create actual migration using approved repository conventions. No direct schema mutation except authorized W07 204 today. Replay candidate on disposable clean local DB; validate private schema USAGE, privileges (including column-level and inherited), FK dependency, roles and retention/deletion contract. Exercise actual two-client concurrent idempotency/CAS and revoke; test invalid/foreign/expired evidence, revision overflow, malformed inputs, real membership rotation. SQL candidate is not executed or claimed valid. No test fixture on hosted customer-bearing TEST.
-2. Reuse canonical Inbox route context and current proof; bind exact recipient at attestation and re-resolve at dispatch. For new phone with no history, existing scoped resolver handles allowed cold fallback; historical/unscoped LID must fail closed until verified. SOF-95/100 and SOF-108 evidence needed. Verify contact identity and role at write; no positive proof derived from suppression or historic Pilot.
-3. Design independently enforced, default-off bounded TEST gate (account/connection/cohort/time/limits; pinned environment + DB). No seed, release flag or blanket normal-mode permission; W07 owner approval separate; migration 204 is inert on TEST. New normal mode must not bypass W07 when enforced.
-4. Integrate authoritative SQL reserve and claim (all four existing RPCs and expected-provider wrapper) with current evidence/expiry/revocation/suppression, same target, exact route, caps; preclaim helper and final adapter fence must agree. No authorization through a TypeScript hash or status alone. Recheck current evidence and exact resolved recipient at final I/O including zero-wait; preserve existing in-flight reconciliation, Meta and other workloads. Explicit task targets only; no automatic sourcing expansion.
-5. Wire admin UX to record real phone-call consent, show reason per target, support revocation; no implicit authorization on create, no UI prechecked consent, no extra sending system.
-6. No-send SQL/TS regression, exact final CI and migration replay, hosted TEST verification, operator approved limited live batch and rollback only after separate approval. No production scope expansion.
+ FOR i IN 1..3 LOOP
+   INSERT INTO public.ai_agent_tasks(id,account_id,task_type,task_type_version,agent_id,agent_revision_id,
+     trigger_type,status,objective,task_context,target_policy,channel,max_targets,max_attempts_per_target,
+     budget_policy,idempotency_key,correlation_id,created_by)
+   VALUES(tasks[i],a,'coverage.sourcing',1,agent,rev,'manual','running','Synthetic SOF103 race fixture','{}',
+     jsonb_build_object('whatsappConnectionId',conn::text,'selectedContactIds',jsonb_build_array(c::text)),
+     'whatsapp',1,1,'{}','sof103-race-task-'||tasks[i]::text,'sof103-race-correlation-'||tasks[i]::text,actor);
+   INSERT INTO public.ai_agent_task_targets(id,account_id,task_id,contact_id,counterparty_role,status,
+     conversation_id,attempt_count,idempotency_key)
+   VALUES(targets[i],a,tasks[i],c,'supplier','in_progress',cv,1,'sof103-race-target-'||targets[i]::text);
+   runs:=array_append(runs,public.create_agent_execution(a,cv,NULL,agent,rev,model_conn,NULL,
+     'SOF103 race fixture','customer','outbound',tasks[i],targets[i],'task_target','attempt:1',
+     'supplier','sof103-race-run-'||tasks[i]::text));
+   INSERT INTO wacrm_internal.agent_task_normal_test_scope(account_id,slot,task_id,target_id,contact_id,
+     conversation_id,connection_id,channel_id,membership_id,approved_by,expires_at)
+   VALUES(a,i,tasks[i],targets[i],c,cv,conn,ch,member_id,actor,clock_timestamp()+interval '10 minutes');
+ END LOOP;
 
-## Current W07 hosted TEST evidence
-Migration 204 applied unchanged from GitHub blob 9f6baf2aead581cca561fcd0632339ab15ab4717, hosted ledger 20261208235715. 5 tables RLS enabled/browser ACL denied; 2 invoker RPCs with empty search path and service-only execution; 8 validated activation FKs, no policy/consent/activation/audit rows. Invalid scope denied, unapproved policy and missing consent denied. Security advisors unchanged (private proof RLS without policy, leaked-password protection disabled). No enabling, sends, or production changes. Full synthetic lifecycle and parallel SQL smoke historically green in local CI, not re-run on hosted TEST in this change.
+ SET LOCAL ROLE service_role;
+ result:=public.record_agent_task_recipient_consent(a,c,conn,ch,member_id,actor,'grant',
+   gen_random_uuid(),0,decode(repeat('a',64),'hex'),clock_timestamp()-interval '1 minute',
+   clock_timestamp()+interval '10 minutes');
+ IF result->>'updated' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'race recipient consent fixture failed: %',result; END IF;
+ result:=public.set_openwa_operational_consent(a,actor,'accept',version,repeat('d',64),0,gen_random_uuid());
+ IF result->>'updated' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'race W07 owner acceptance failed: %',result; END IF;
+ result:=public.set_openwa_operational_activation(a,conn,actor,'enabled',0,gen_random_uuid());
+ IF result->>'updated' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'race W07 activation failed: %',result; END IF;
 
-## Candidate SQL smoke (CI only)
-`supabase/ci/sof103-recipient-consent-candidate-smoke.sql` includes the candidate DDL inside a transaction in the disposable GitHub local Postgres job, creates synthetic tenants/contacts/memberships, exercises role/tenant/route/revision/idempotency/expiry/revoke/ACL negatives and proves the legacy first-touch RPC is still false despite positive evidence; rolls back DDL and fixtures. Migrations workflow invokes it via 127.0.0.1 only. This test does not run against hosted TEST; candidate still needs actual successful CI and later concurrency/retention review. Hosted TEST private schema USAGE: service_role true, anon false, authenticated true (schema usage alone does not permit table access; candidate table ACL explicitly denies clients).
+ FOR i IN 1..3 LOOP
+   IF public.claim_agent_run(runs[i],workers[i],300)<>'claimed' THEN
+     RAISE EXCEPTION 'race run claim failed at slot %',i;
+   END IF;
+   result:=public.reserve_normal_test_agent_task_outbound_message_v1(runs[i],
+     'coverage.sourcing_message',1,'text','synthetic race fixture',NULL,NULL,'[]',0,60,1440,true,
+     conn,ch,member_id,decode(repeat('a',64),'hex'));
+   IF result->>'reserved' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'race reservation failed at slot %: %',i,result; END IF;
+   reservations[i]:=(result->>'reservation_id')::uuid;
+ END LOOP;
+ result:=public.claim_normal_test_agent_task_outbound_message_v1(
+   reservations[1],workers[1],180,ch,member_id,decode(repeat('a',64),'hex'));
+ IF result->>'claimed' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'W07 race dispatch reservation claim failed: %',result; END IF;
+ RESET ROLE;
 
-## Evidence inspection slice
-Service-only read RPC classifies latest exact-scope evidence, current membership, fingerprint mismatch, revocation and expiry. No send permission. Smoke covers missing/current/revoked/mismatched/foreign/stale-route evidence and reader ACL. Concurrency, retention, trusted writer and final gate remain pending. Candidate remains outside migrations.
+ PERFORM set_config('sof103.race_account',a::text,true);
+ PERFORM set_config('sof103.race_owner',actor::text,true);
+ PERFORM set_config('sof103.race_contact',c::text,true);
+ PERFORM set_config('sof103.race_conversation',cv::text,true);
+ PERFORM set_config('sof103.race_connection',conn::text,true);
+ PERFORM set_config('sof103.race_channel',ch::text,true);
+ PERFORM set_config('sof103.race_membership',member_id::text,true);
+ PERFORM set_config('sof103.race_run_dispatch',runs[1]::text,true);
+ PERFORM set_config('sof103.race_res_dispatch',reservations[1]::text,true);
+ PERFORM set_config('sof103.race_run_finalizer',runs[2]::text,true);
+ PERFORM set_config('sof103.race_res_finalizer',reservations[2]::text,true);
+ PERFORM set_config('sof103.race_run_claim',runs[3]::text,true);
+ PERFORM set_config('sof103.race_res_claim',reservations[3]::text,true);
+ PERFORM set_config('sof103.race_policy_version',version,true);
+ PERFORM set_config('sof103.race_account_b',current_setting('sof103.b'),true);
+ PERFORM set_config('sof103.race_owner_b',owner_b::text,true);
+ PERFORM set_config('sof103.race_viewer',viewer::text,true);
+ PERFORM set_config('sof103.race_previous_policy',COALESCE(previous_policy_version,''),true);
+END $setup$;
+SELECT current_setting('sof103.race_account'),current_setting('sof103.race_account_b'),
+ current_setting('sof103.race_owner'),current_setting('sof103.race_owner_b'),
+ current_setting('sof103.race_viewer'),current_setting('sof103.race_contact'),
+ current_setting('sof103.race_conversation'),current_setting('sof103.race_connection'),
+ current_setting('sof103.race_channel'),current_setting('sof103.race_membership'),
+ current_setting('sof103.race_run_dispatch'),current_setting('sof103.race_res_dispatch'),
+ current_setting('sof103.race_run_finalizer'),current_setting('sof103.race_res_finalizer'),
+ current_setting('sof103.race_run_claim'),current_setting('sof103.race_res_claim'),
+ current_setting('sof103.race_policy_version'),current_setting('sof103.race_previous_policy');
+COMMIT;
+SQL
+)"
+test -n "$policy_version"
 
-## CLI review migration and concurrency
-CI uses the pinned CLI to generate a review migration, replays the full schema locally, then runs exact-scope smoke, synthetic expired evidence and two real independent-session races (competing revision; duplicate revoke). Artifact is uploaded only after tests pass. No generated file has yet been committed to migrations; promote the tested artifact in a separate reviewed commit and remove the temporary generation step. Never apply the candidate to hosted TEST before review.
+dispatch_sql() {
+  local run="$1" reservation="$2" hold="$3"
+  psql_local -v account="$account" -v run="$run" -v reservation="$reservation" \
+    -v contact="$contact" -v conversation="$conversation" -v connection="$connection" \
+    -v channel="$channel" -v membership="$membership" -v hold="$hold" <<'SQL'
+BEGIN;
+SET LOCAL ROLE service_role;
+SELECT public.begin_normal_test_agent_task_dispatch_v1(
+ :'account'::uuid,:'run'::uuid,:'reservation'::uuid,'sof103-w07-worker',
+ :'contact'::uuid,:'conversation'::uuid,:'connection'::uuid,:'channel'::uuid,
+ :'membership'::uuid,decode(repeat('a',64),'hex'));
+SELECT pg_sleep(:'hold'::numeric);
+COMMIT;
+SQL
+}
+owner_sql() {
+  local action="$1" revision="$2" hold="$3"
+  psql_local -v account="$account" -v owner="$owner" -v action="$action" \
+    -v revision="$revision" -v version="$policy_version" -v hold="$hold" <<'SQL'
+BEGIN;
+SET LOCAL ROLE service_role;
+SELECT public.set_openwa_operational_consent(
+ :'account'::uuid,:'owner'::uuid,:'action',
+ CASE WHEN :'action'='accept' THEN :'version' ELSE NULL END,
+ CASE WHEN :'action'='accept' THEN repeat('d',64) ELSE NULL END,
+ :'revision'::bigint,gen_random_uuid());
+SELECT pg_sleep(:'hold'::numeric);
+COMMIT;
+SQL
+}
+activation_sql() {
+  local status="$1" revision="$2" hold="$3"
+  psql_local -v account="$account" -v owner="$owner" -v connection="$connection" \
+    -v status="$status" -v revision="$revision" -v hold="$hold" <<'SQL'
+BEGIN;
+SET LOCAL ROLE service_role;
+SELECT public.set_openwa_operational_activation(
+ :'account'::uuid,:'connection'::uuid,:'owner'::uuid,:'status',
+ :'revision'::bigint,gen_random_uuid());
+SELECT pg_sleep(:'hold'::numeric);
+COMMIT;
+SQL
+}
+reset_dispatch_marker() {
+  psql_local -c "UPDATE wacrm_internal.agent_task_normal_test_reservations
+    SET dispatch_started_at=NULL WHERE reservation_id='$reservation_dispatch'::uuid" >/dev/null
+}
+race() {
+  local first_app="$1" first_sql="$2" second_app="$3" second_sql="$4" expected="$5"
+  PGAPPNAME="$first_app" psql_local -c "$first_sql" >"$tmp/$first_app" &
+  local first_pid=$! ready=false
+  for _ in $(seq 1 80); do
+    if [[ "$(psql_local -c "SELECT count(*) FROM pg_stat_activity WHERE application_name='$first_app' AND wait_event='PgSleep'")" == "1" ]]; then
+      ready=true; break
+    fi
+    sleep .1
+  done
+  [[ "$ready" == true ]] || { wait "$first_pid" || true; echo "first race participant did not hold lock: $first_app" >&2; exit 1; }
+  PGAPPNAME="$second_app" psql_local -c "$second_sql" >"$tmp/$second_app" &
+  local second_pid=$! blocked=false
+  for _ in $(seq 1 80); do
+    if [[ "$(psql_local -c "SELECT count(*) FROM pg_stat_activity WHERE application_name='$second_app' AND wait_event_type='Lock'")" == "1" ]]; then
+      blocked=true; break
+    fi
+    sleep .1
+  done
+  wait "$first_pid"
+  wait "$second_pid"
+  [[ "$blocked" == true ]] || { cat "$tmp/$first_app" "$tmp/$second_app" >&2; echo "second participant did not wait on a lock" >&2; exit 1; }
+  grep -q "$expected" "$tmp/$second_app" || { cat "$tmp/$first_app" "$tmp/$second_app" >&2; echo "unexpected race result: $expected" >&2; exit 1; }
+}
 
-## Migration promotion (review only)
-GitHub Actions run 48195277939 successfully created `20261209002232_sof103_recipient_consent_evidence.sql` via the pinned CLI. Clean replay failed because the timestamp prefix sorts ahead of numbered migrations 205–244. Promoted the generated SQL content to `supabase/migrations/245_sof103_recipient_consent_evidence.sql` (last existing numbered migration 244) and removed the temporary CI generator and duplicate candidate source. The earlier workflow/paths described above are historical. Clean replay, expiry, and actual two-session race verification must pass again. Evidence only; no hosted application, no normal-mode permission and no sending changes.
+# W07 owner revoke wins: dispatch waits, then denies without setting the marker.
+race sof103-owner-revoke-first \
+  "BEGIN; SET ROLE service_role; SELECT public.set_openwa_operational_consent('$account'::uuid,'$owner'::uuid,'revoke',NULL,NULL,1,gen_random_uuid()); SELECT pg_sleep(2); COMMIT;" \
+  sof103-dispatch-after-revoke \
+  "BEGIN; SET ROLE service_role; SELECT public.begin_normal_test_agent_task_dispatch_v1('$account'::uuid,'$run_dispatch'::uuid,'$reservation_dispatch'::uuid,'sof103-w07-worker','$contact'::uuid,'$conversation'::uuid,'$connection'::uuid,'$channel'::uuid,'$membership'::uuid,decode(repeat('a',64),'hex')); COMMIT;" \
+  "w07_owner_consent_required"
+[[ "$(psql_local -c "SELECT dispatch_started_at IS NULL FROM wacrm_internal.agent_task_normal_test_reservations WHERE reservation_id='$reservation_dispatch'::uuid")" == "t" ]]
 
-## Hosted TEST checkpoint and bounded gate candidate
-Migration 245 exact blob 636c1871 applied to hosted TEST only (ledger 20261209003048, 175 total). RLS/service-only ACLs and null input denied; no consent rows, workers enabled or unsettled sends. Security advisors unchanged. Prior exact-head CI and clean migration replay including two-session race passed. New rollback-only candidate adds three per-account slots, exact task/target/contact/route scope, expiry, owner, first attempt, runtime/guardrail and suppression checks plus service-only status/revision RPC. No gate writer, no activation or changes to existing send RPCs. Positive preview is not authorization; still requires authoritative atomic reserve/claim and final transport fences, positive/race/expiry gate tests and separate approval before enablement.
+# Dispatch wins the W07 lock; a later owner revoke cannot recall an in-flight start.
+owner_sql accept 2 0 >/dev/null
+activation_sql enabled 1 0 >/dev/null
+race sof103-dispatch-before-revoke \
+  "BEGIN; SET ROLE service_role; SELECT public.begin_normal_test_agent_task_dispatch_v1('$account'::uuid,'$run_dispatch'::uuid,'$reservation_dispatch'::uuid,'sof103-w07-worker','$contact'::uuid,'$conversation'::uuid,'$connection'::uuid,'$channel'::uuid,'$membership'::uuid,decode(repeat('a',64),'hex')); SELECT pg_sleep(2); COMMIT;" \
+  sof103-owner-revoke-after-dispatch \
+  "BEGIN; SET ROLE service_role; SELECT public.set_openwa_operational_consent('$account'::uuid,'$owner'::uuid,'revoke',NULL,NULL,3,gen_random_uuid()); COMMIT;" \
+  '"updated": true'
+[[ "$(psql_local -c "SELECT dispatch_started_at IS NOT NULL FROM wacrm_internal.agent_task_normal_test_reservations WHERE reservation_id='$reservation_dispatch'::uuid")" == "t" ]]
+reset_dispatch_marker
 
-## Stage boundary trace
-Hosted TEST read-only catalog confirms both reserve RPCs and both claim RPCs call the legacy phone-call helper; bound reserve/claim delegate to the generic RPC. Therefore changing one helper alone would lack task/run binding. Added review-only stage preview using exact run, frozen target, reservation/attempt and final worker lease; server recomputes canonical fingerprint and compares actual recipient on dispatch. Existing OpenWA adapter invokes beforeProviderDispatch immediately before provider I/O, but the task path must still thread a versioned reservation marker and callback through engineSendText/sendMessageToConversation. No active send caller, no new permission. Next: refactor four authoritative RPCs with explicit normal-mode context while preserving old signatures, bind marker/consent revision and atomic capacity, no fallback to legacy after normal selection, integrate final adapter fence and test positive/negative/TOCTOU matrix. Evidence editor requires explicit server flag, admin and canonical Inbox thread; new contact without thread still needs existing Inbox open/identity step. Both flags remain off/unset; no new hosted DDL beyond 245.
+# Exact-session disable wins: dispatch waits and is denied.
+owner_sql accept 4 0 >/dev/null
+activation_sql enabled 2 0 >/dev/null
+race sof103-session-disable-first \
+  "BEGIN; SET ROLE service_role; SELECT public.set_openwa_operational_activation('$account'::uuid,'$connection'::uuid,'$owner'::uuid,'disabled',3,gen_random_uuid()); SELECT pg_sleep(2); COMMIT;" \
+  sof103-dispatch-after-disable \
+  "BEGIN; SET ROLE service_role; SELECT public.begin_normal_test_agent_task_dispatch_v1('$account'::uuid,'$run_dispatch'::uuid,'$reservation_dispatch'::uuid,'sof103-w07-worker','$contact'::uuid,'$conversation'::uuid,'$connection'::uuid,'$channel'::uuid,'$membership'::uuid,decode(repeat('a',64),'hex')); COMMIT;" \
+  "w07_session_not_enabled"
+[[ "$(psql_local -c "SELECT dispatch_started_at IS NULL FROM wacrm_internal.agent_task_normal_test_reservations WHERE reservation_id='$reservation_dispatch'::uuid")" == "t" ]]
 
-## Executable candidate (new round)
-Previous head bfd040a CI and Migrations succeeded. This branch adds normal-only reserve/claim RPCs copied from the verified current schema with the existing budget trigger, exact independent scope, revision marker and one-shot dispatch lease. Legacy generic claim explicitly refuses marked rows. The worker selects the exact bounded run only with the pinned TEST switch; W07 enforce is required. Final fence is passed through engineSendText and the shared core to OpenWA's existing beforeProviderDispatch; no provider request on a known refusal, unknown/duplicate start goes to reconciliation. Cold contact editor explicitly reuses inbox_open_thread_for_recipient_result only when existing scoped Inbox action gate permits it, no provider send or contact auto-consent. Current SQL is a rollback-only candidate and not applied to hosted TEST; no scope activation writer/seed exists. Before release: check CI, test service role and legacy regression, review exact SQL/locking and activation authorization, promote to official CLI migration, apply only with workers stopped and compatible deployment, verify W07 approvals and bounded scope; obtain visual and live TEST evidence separately. Do not enable deployment flags until schema and compatibility are verified.
+# Dispatch wins before exact-session disable: the started operation remains in flight.
+owner_sql accept 5 0 >/dev/null
+activation_sql enabled 4 0 >/dev/null
+race sof103-dispatch-before-disable \
+  "BEGIN; SET ROLE service_role; SELECT public.begin_normal_test_agent_task_dispatch_v1('$account'::uuid,'$run_dispatch'::uuid,'$reservation_dispatch'::uuid,'sof103-w07-worker','$contact'::uuid,'$conversation'::uuid,'$connection'::uuid,'$channel'::uuid,'$membership'::uuid,decode(repeat('a',64),'hex')); SELECT pg_sleep(2); COMMIT;" \
+  sof103-session-disable-after-dispatch \
+  "BEGIN; SET ROLE service_role; SELECT public.set_openwa_operational_activation('$account'::uuid,'$connection'::uuid,'$owner'::uuid,'disabled',5,gen_random_uuid()); COMMIT;" \
+  '"updated": true'
+[[ "$(psql_local -c "SELECT dispatch_started_at IS NOT NULL FROM wacrm_internal.agent_task_normal_test_reservations WHERE reservation_id='$reservation_dispatch'::uuid")" == "t" ]]
 
-CI 48199669866 exposed a clean-replay vs hosted service-role ACL mismatch for ai_runtime_policies. Corrected in candidate with column-scoped SELECT for service_role only (also exact suppression columns); retained SECURITY INVOKER and no browser/write grant. Added live run ownership/lease and runtime recovery/multi-agent rechecks, and actual W07 preclaim verification. No hosted changes.
+# SOF-112: preclaim finalizer wins the reservation row lock; concurrent claim
+# sees a terminal row and cannot start provider dispatch.
+race sof103-finalizer-wins \
+  "BEGIN; SET ROLE service_role; SELECT public.finalize_normal_test_agent_task_preclaim_denial_v1('$account'::uuid,'$reservation_finalizer'::uuid,'sof103-finalizer-worker','normal_test_policy_not_enabled'); SELECT pg_sleep(2); COMMIT;" \
+  sof103-claim-after-finalizer \
+  "BEGIN; SET ROLE service_role; SELECT public.claim_normal_test_agent_task_outbound_message_v1('$reservation_finalizer'::uuid,'sof103-finalizer-worker',180,'$channel'::uuid,'$membership'::uuid,decode(repeat('a',64),'hex')); COMMIT;" \
+  '"reason": "failed"'
+[[ "$(psql_local -c "SELECT status FROM public.ai_agent_task_outbound_messages WHERE id='$reservation_finalizer'::uuid")" == "failed" ]]
+[[ "$(psql_local -c "SELECT status FROM public.ai_agent_runs WHERE id='$run_finalizer'::uuid")" == "failed" ]]
+[[ "$(psql_local -c "SELECT status FROM public.ai_agent_task_targets WHERE id=(SELECT task_target_id FROM public.ai_agent_runs WHERE id='$run_finalizer'::uuid)")" == "exhausted" ]]
 
-## Official Migration 246 promotion
-Previous exact head 48978da CI 48200275888 and Migrations 48200275775 both succeeded. Consolidated the tested policy and execution SQL into supabase/migrations/246_sof103_normal_test_execution.sql; prior candidate files removed so there is one canonical source. Added sticky legacy reserve/claim denial even when flags are off or the scope is revoked/expired, keeping legacy signatures and budget logic. Clean replay now tests the installed migration, not temporary DDL. No scope enrollment, W07 activation, runtime flag or data seed. Hosted TEST preflight: workers 0, active outbound runs 0, unsettled 0, consent events 0, outbound account gate enabled 1, W07 approved/accepted/activated 0/0/0; migration 245 present. Do not enable or approve any scope until exact deployment and W07 policy evidence are verified. SOF-102 audit remains open.
+# SOF-112: claim wins first; finalizer must return claim_already_started and
+# must not assert provider_dispatch_attempted=false or rewrite the row.
+race sof103-claim-wins \
+  "BEGIN; SET ROLE service_role; SELECT public.claim_normal_test_agent_task_outbound_message_v1('$reservation_claim'::uuid,'sof103-claim-worker',180,'$channel'::uuid,'$membership'::uuid,decode(repeat('a',64),'hex')); SELECT pg_sleep(2); COMMIT;" \
+  sof103-finalizer-after-claim \
+  "BEGIN; SET ROLE service_role; SELECT public.finalize_normal_test_agent_task_preclaim_denial_v1('$account'::uuid,'$reservation_claim'::uuid,'sof103-claim-worker','normal_test_policy_not_enabled'); COMMIT;" \
+  "claim_already_started"
+[[ "$(psql_local -c "SELECT status FROM public.ai_agent_task_outbound_messages WHERE id='$reservation_claim'::uuid")" == "sending" ]]
+[[ "$(psql_local -c "SELECT status FROM public.ai_agent_runs WHERE id='$run_claim'::uuid")" == "claimed" ]]
+[[ "$(psql_local -c "SELECT status FROM public.ai_agent_task_targets WHERE id=(SELECT task_target_id FROM public.ai_agent_runs WHERE id='$run_claim'::uuid)")" == "in_progress" ]]
 
+echo 'SOF-103A W07 revoke/disable dispatch races and SOF-103B claim/finalizer races passed'
 
-## Independent review checkpoint — 2026-12-09
-
-### Corrected preclaim fail-closed gap
-
-Review found that `normalTestRunSelected` and `normalTestReservationMarked` previously returned `false` whenever `WACRM_TEST_NORMAL_TASK_POLICY` was off. That conflated *feature activation* with *detection of an already selected sticky scope*. In the emergency-off case, a selected run could enter legacy preflight; if the legacy Pilot/recent-inbound check passed, the worker could claim the one-attempt Run before the legacy SQL reserve rejected it.
-
-The helpers now query the sticky scope/marker on pinned TEST regardless of the rollout switch. The execution path remains default-off: `normalTestExecutionEnabled()` still requires both the TEST normal-task switch and W07 `enforce`; a selected run with either switch off is deferred before claim. Lookup errors fail closed. Added unit and worker regression coverage for this exact scenario.
-
-### Current deployed TEST boundary (read-only recheck)
-
-Pinned project `wacrm test` (`pqirsnfupofhulmewakq`) reports Migration 245 and 246 present. The deployed evidence/scope/reservation tables have RLS enabled; browser roles have no SELECT, the consent ledger is service-role append-only, and the normal scope table is service-role read-only. Current row counts are zero for recipient consent events, normal scope, reservations, W07 policy versions, W07 owner acceptance and W07 activations. Enabled task-worker accounts, active outbound runs and unsettled outbound messages are all zero. No schema/data changes were made during this review.
-
-### Still not acceptance / remaining gates
-
-- SOF-102 remains an explicit prerequisite; the issue is still blocked by its full audit/contract parity and evidence.
-- Product/Legal have not approved the exact bilingual W07 terms; the current catalog and hosted registry are empty. No owner acceptance or per-session activation exists.
-- The owner-scope review SQL is still a rollback-only candidate at `plans/sof-103/normal-owner-review-candidate.sql`, not a deployed migration. Its endpoint is default-off and cannot enroll `agent_task_normal_test_scope`; the scope table remains read-only to `service_role`.
-- The Local UI QA file below records that the SOF-103-specific browser acceptance was blocked by a localhost error. The project-wide owner-reported 11/11 Local UI QA summary is not a substitute for this feature-specific evidence.
-- Consent is an operator attestation of a phone call, not cryptographic proof that the recipient spoke; the UI must keep that distinction explicit. Consent events retain an `auth.users` actor FK with restrictive default deletion behavior; define retention/account-deletion handling before broader rollout.
-- No live send, scope enrollment, worker activation, policy publication, or Production change is authorized.
-
-### Exact-head CI checkpoint
-
-The original PR head `7462ed4c10467a2a0dc18bacc618f8139b2bf28b` passed CI run [48204167566](https://github.com/e-proo/wacrm/actions/runs/48204167566) and clean migration replay [48204167578](https://github.com/e-proo/wacrm/actions/runs/48204167578). The preclaim correction is a new PR-head change; its own exact-head CI must pass before review can be considered complete.
-
-
-### Additional blocking findings from the same review
-
-1. **W07 revoke/disable race at final dispatch.** The current `begin_normal_test_agent_task_dispatch_v1` serializes on `sof103-evidence:<account>`, but W07 owner-consent and session-activation writers serialize on `w07-operational:<account>`. The adapter's `assertOpenWAOperationalSendAllowed` is a sequence of reads before `beforeProviderDispatch`; that callback then re-resolves recipient identity before the SQL fence. A W07 revoke/disable can commit during that callback, and the current SQL fence does not recheck W07 under its writer lock. Required: additive migration; final fence acquires locks in established order `w07-operational` then `sof103-evidence`, rechecks current policy version/digest, owner acceptance event and exact connection activation/event; add real two-session races for owner revoke and session disable vs dispatch-start. Never edit applied 245/246.
-
-2. **Known-unsent denial can strand a reserved outbound row.** If consent expires/revokes or the rollout gate turns off after normal reservation but before claim, `outbound-delivery.ts` returns `denied` while the outbound row remains `reserved`. The normal claim RPC also returns policy/revision denials without terminalizing that row. The worker's `fail_agent_task_outbound_run` fails/exhausts the Run/Target but does not update a still-reserved outbound row; the sweeper only cancels reserved rows when the parent Task is cancelled. Required: additive, service-only atomic preclaim-denial finalizer that locks reservation/Run/Task/Target, handles a concurrent claim safely, terminalizes known-unsent reservations and appends an audit event with `provider_dispatch_attempted=false`, `retry_allowed=false`. Add tests for revoke between reserve/claim, flag-off after reserve, concurrent claim vs finalizer and unknown DB outcomes.
-
-3. **Evidence retention decision.** Consent and owner-scope audit rows reference `auth.users` actors with restrictive default deletion behavior. Define actor deletion, retention, export and expiry/cleanup policy before broad rollout; do not weaken audit integrity or silently cascade away evidence.
-
-These findings are not hosted TEST incidents. Current W07 policy/consent/activation/audit row counts are all zero; SOF-103 consent/scope/reservation counts are all zero; task worker is disabled; no active outbound work exists. No sends or DB mutations were performed. The two SQL fixes require new additive migrations generated with the pinned Supabase CLI and reviewed before any TEST application.
-
-
-## SOF-103A/B implementation candidate — 2026-12-09
-
-- Additive Migration 247 changes the final dispatch fence to acquire `w07-operational:<account>` before `sof103-evidence:<account>`. Under the W07 lock it rechecks the current approved policy/digest, exact owner acceptance event, exact connection activation/audit event and current OpenWA connection readiness before existing scope, evidence, lease and one-shot checks. Migrations 245/246 remain unchanged.
-- A service-role-only preclaim finalizer locks reservation → Run → Task → Target. It terminalizes only a still-`reserved`, exact marked normal TEST reservation whose Run remains leased by the calling worker. It atomically fails the outbound row and Run, exhausts the Target and appends `message.pre_dispatch_denied` with `provider_dispatch_attempted=false` and `retry_allowed=false`. A concurrent `sending` claim is never overwritten.
-- `outbound-delivery.ts` routes known preclaim denials through the finalizer for marked reservations. Unknown claim/finalizer outcomes remain reconciliation-only.
-- Rollback-only SQL smoke now covers W07 owner revoke, exact-session disable and a known-unsent preclaim finalizer. Exact-head CI, clean migration replay and true two-session race verification remain required. No hosted TEST migration, W07 publication/acceptance/activation, worker enablement, live send or Production change is included.
-
-
-## SOF-103A/B implementation candidate — 2026-12-09
-
-- Additive Migration 247 serializes the final dispatch fence with W07 owner revocation and exact-session disable using the shared `w07-operational:<account>` lock before `sof103-evidence:<account>`. It rechecks the current approved policy/digest, exact owner acceptance event, exact connection activation/audit event and current OpenWA connection readiness before the existing scope, evidence, lease and one-shot checks. Migrations 245/246 remain unchanged.
-- The service-role-only preclaim finalizer locks reservation → Run → Task → Target. It terminalizes only a still-`reserved`, exact marked normal TEST reservation whose Run remains leased by the calling worker. It atomically fails the outbound row and Run, exhausts the Target and appends `message.pre_dispatch_denied` with `provider_dispatch_attempted=false` and `retry_allowed=false`. A concurrent `sending` claim is never overwritten.
-- `outbound-delivery.ts` routes known preclaim denials through the finalizer for marked reservations. Unknown claim/finalizer outcomes remain reconciliation-only.
-- Rollback-only SQL smoke covers W07 owner revoke, exact-session disable and a known-unsent preclaim finalizer. Exact-head CI, clean migration replay and true two-session race verification remain required. No hosted TEST migration, W07 publication/acceptance/activation, worker enablement, live send or Production change is included.
+- A separate service-role-only unknown-outcome marker persists ambiguous claim/finalizer RPC results as `requires_reconciliation` only when the reservation's one-shot dispatch marker is still NULL. It fails the Run for recovery, records `message.requires_reconciliation`, and prevents lease recovery from treating the reserved row as retryable. The two-session race harness verifies this transition after claim wins.

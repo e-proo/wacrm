@@ -7,6 +7,7 @@ DECLARE t text:='wacrm_internal.agent_task_normal_test_scope';
  f text:='public.preview_agent_task_normal_test_scope(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,bytea)';
  s text:='public.agent_task_recipient_consent_status(uuid,uuid,uuid,uuid,uuid,bytea)';
  z text:='public.finalize_normal_test_agent_task_preclaim_denial_v1(uuid,uuid,text,text)';
+ y text:='public.mark_normal_test_agent_task_preclaim_reconciliation_v1(uuid,uuid,text,text,text)';
 BEGIN
  IF has_function_privilege('anon','public.preview_agent_task_normal_test_stage(text,uuid,uuid,uuid,text,uuid,uuid,uuid,uuid,uuid,bytea)','EXECUTE')
  OR has_function_privilege('authenticated','public.preview_agent_task_normal_test_stage(text,uuid,uuid,uuid,text,uuid,uuid,uuid,uuid,uuid,bytea)','EXECUTE')
@@ -24,6 +25,9 @@ BEGIN
  OR has_function_privilege('anon',z,'EXECUTE') OR has_function_privilege('authenticated',z,'EXECUTE')
  OR NOT has_function_privilege('service_role',z,'EXECUTE')
  OR NOT (SELECT prosecdef FROM pg_catalog.pg_proc WHERE oid=to_regprocedure(z))
+ OR has_function_privilege('anon',y,'EXECUTE') OR has_function_privilege('authenticated',y,'EXECUTE')
+ OR NOT has_function_privilege('service_role',y,'EXECUTE')
+ OR NOT (SELECT prosecdef FROM pg_catalog.pg_proc WHERE oid=to_regprocedure(y))
  THEN RAISE EXCEPTION 'SOF103 candidate scope ACL'; END IF;
 END $acl$;
 SET LOCAL ROLE service_role;

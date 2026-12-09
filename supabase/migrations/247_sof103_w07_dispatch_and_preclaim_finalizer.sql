@@ -126,7 +126,7 @@ BEGIN
    )
  THEN RETURN 'not_normal_test_reservation'; END IF;
 
- IF v_outbound.status IN ('sending','requires_reconciliation','sent') THEN RETURN 'claim_already_started'; END IF;
+ IF v_outbound.status IN ('sending','requires_reconciliation','sent','delivered') THEN RETURN 'claim_already_started'; END IF;
  IF v_outbound.status IN ('failed','cancelled','delivered') THEN RETURN 'already_terminal'; END IF;
  IF v_outbound.status IS DISTINCT FROM 'reserved' THEN RETURN 'state_changed'; END IF;
 
@@ -182,3 +182,117 @@ GRANT EXECUTE ON FUNCTION public.finalize_normal_test_agent_task_preclaim_denial
  TO service_role;
 COMMENT ON FUNCTION public.finalize_normal_test_agent_task_preclaim_denial_v1(uuid,uuid,text,text)
  IS 'SOF-103B: atomically terminalize a still-reserved marked normal TEST attempt after a known preclaim denial; a competing sending claim is never overwritten.';
+
+
+-- Persist ambiguous database outcomes for a marked normal TEST reservation.
+-- This is not a provider outcome: the final dispatch marker must still be NULL.
+CREATE FUNCTION public.mark_normal_test_agent_task_preclaim_reconciliation_v1(
+ p_account_id uuid,p_reservation_id uuid,p_worker_id text,p_reason_code text,p_error_detail text
+) RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path=''
+AS $fn$
+DECLARE
+ v_outbound public.ai_agent_task_outbound_messages%ROWTYPE;
+ v_run public.ai_agent_runs%ROWTYPE;
+ v_task public.ai_agent_tasks%ROWTYPE;
+ v_target public.ai_agent_task_targets%ROWTYPE;
+ v_dispatch_started_at timestamptz;
+BEGIN
+ IF p_account_id IS NULL OR p_reservation_id IS NULL
+   OR p_worker_id IS NULL OR pg_catalog.btrim(p_worker_id)=''
+   OR p_reason_code IS NULL OR p_reason_code NOT IN (
+     'normal_test_claim_outcome_unknown',
+     'normal_test_preclaim_finalizer_outcome_unknown',
+     'normal_test_preclaim_state_unconfirmed'
+   )
+ THEN RETURN 'invalid_request'; END IF;
+
+ -- Same first lock as claim and finalizer. A dispatch-start transaction also
+ -- locks this row before it writes the one-shot marker.
+ SELECT * INTO v_outbound
+ FROM public.ai_agent_task_outbound_messages
+ WHERE id=p_reservation_id AND account_id=p_account_id
+ FOR UPDATE;
+ IF NOT FOUND THEN RETURN 'not_found'; END IF;
+
+ IF v_outbound.provider IS DISTINCT FROM 'openwa'
+   OR NOT EXISTS (
+     SELECT 1 FROM wacrm_internal.agent_task_normal_test_reservations m
+     WHERE m.reservation_id=v_outbound.id AND m.account_id=p_account_id
+       AND m.task_id=v_outbound.task_id AND m.target_id=v_outbound.task_target_id
+   )
+ THEN RETURN 'not_normal_test_reservation'; END IF;
+
+ SELECT m.dispatch_started_at INTO v_dispatch_started_at
+ FROM wacrm_internal.agent_task_normal_test_reservations m
+ WHERE m.reservation_id=v_outbound.id AND m.account_id=p_account_id;
+ IF NOT FOUND THEN RETURN 'not_normal_test_reservation'; END IF;
+ IF v_dispatch_started_at IS NOT NULL THEN RETURN 'dispatch_already_started'; END IF;
+
+ IF v_outbound.status='requires_reconciliation' THEN RETURN 'already_reconciliation'; END IF;
+ IF v_outbound.status IN ('failed','cancelled') THEN RETURN 'already_terminal'; END IF;
+ IF v_outbound.status NOT IN ('reserved','sending') THEN RETURN 'state_changed'; END IF;
+ IF v_outbound.local_message_id IS NOT NULL OR v_outbound.whatsapp_message_id IS NOT NULL
+ THEN RETURN 'provider_result_exists'; END IF;
+ IF v_outbound.status='sending' AND v_outbound.claimed_by IS DISTINCT FROM p_worker_id
+ THEN RETURN 'worker_mismatch'; END IF;
+ IF v_outbound.status='reserved' AND v_outbound.claimed_by IS NOT NULL
+ THEN RETURN 'state_changed'; END IF;
+
+ SELECT * INTO v_run
+ FROM public.ai_agent_runs
+ WHERE id=v_outbound.run_id AND account_id=p_account_id
+   AND task_id=v_outbound.task_id AND task_target_id=v_outbound.task_target_id
+ FOR UPDATE;
+ IF NOT FOUND OR v_run.status IS DISTINCT FROM 'claimed'
+   OR v_run.claimed_by IS DISTINCT FROM p_worker_id
+ THEN RETURN 'run_state_changed'; END IF;
+
+ SELECT * INTO v_task
+ FROM public.ai_agent_tasks
+ WHERE id=v_outbound.task_id AND account_id=p_account_id
+ FOR UPDATE;
+ IF NOT FOUND OR v_task.status IS DISTINCT FROM 'running' THEN RETURN 'task_state_changed'; END IF;
+
+ SELECT * INTO v_target
+ FROM public.ai_agent_task_targets
+ WHERE id=v_outbound.task_target_id AND account_id=p_account_id
+   AND task_id=v_outbound.task_id
+ FOR UPDATE;
+ IF NOT FOUND OR v_target.status IS DISTINCT FROM 'in_progress' THEN RETURN 'target_state_changed'; END IF;
+
+ UPDATE public.ai_agent_task_outbound_messages
+ SET status='requires_reconciliation',claimed_by=NULL,lease_expires_at=NULL,
+     error_code='NORMAL_TEST_PRECLAIM_STATE_UNCONFIRMED',
+     error_detail=pg_catalog.left(COALESCE(p_error_detail,p_reason_code),1200)
+ WHERE id=v_outbound.id AND account_id=p_account_id
+   AND status IN ('reserved','sending');
+ IF NOT FOUND THEN RETURN 'state_changed'; END IF;
+
+ UPDATE public.ai_agent_runs
+ SET status='failed',completed_at=pg_catalog.clock_timestamp(),
+     claimed_by=NULL,lease_expires_at=NULL,error_code='OUTBOUND_REQUIRES_RECONCILIATION'
+ WHERE id=v_run.id AND account_id=p_account_id AND status='claimed'
+   AND claimed_by=p_worker_id;
+ IF NOT FOUND THEN RAISE EXCEPTION 'NORMAL_TEST_PRECLAIM_RECONCILIATION_RUN_TRANSITION_FAILED'; END IF;
+
+ UPDATE public.ai_agent_task_targets
+ SET failure_code='OUTBOUND_REQUIRES_RECONCILIATION'
+ WHERE id=v_target.id AND account_id=p_account_id AND task_id=v_task.id;
+ IF NOT FOUND THEN RAISE EXCEPTION 'NORMAL_TEST_PRECLAIM_RECONCILIATION_TARGET_TRANSITION_FAILED'; END IF;
+
+ PERFORM public.append_agent_task_event(
+   p_account_id,v_task.id,v_target.id,v_run.id,'message.requires_reconciliation','service',p_worker_id,
+   pg_catalog.jsonb_build_object('reservation_id',v_outbound.id,'error_code',
+     'NORMAL_TEST_PRECLAIM_STATE_UNCONFIRMED','reason_code',p_reason_code,
+     'denial_stage','preclaim','provider_dispatch_attempted',false,'retry_allowed',false)
+ );
+ RETURN 'marked';
+END
+$fn$;
+
+REVOKE ALL ON FUNCTION public.mark_normal_test_agent_task_preclaim_reconciliation_v1(uuid,uuid,text,text,text)
+ FROM PUBLIC,anon,authenticated,service_role;
+GRANT EXECUTE ON FUNCTION public.mark_normal_test_agent_task_preclaim_reconciliation_v1(uuid,uuid,text,text,text)
+ TO service_role;
+COMMENT ON FUNCTION public.mark_normal_test_agent_task_preclaim_reconciliation_v1(uuid,uuid,text,text,text)
+ IS 'SOF-103B: persist an unknown preclaim DB outcome as requires_reconciliation only while the exact normal TEST reservation has no dispatch-start marker; never retries or asserts provider I/O.';

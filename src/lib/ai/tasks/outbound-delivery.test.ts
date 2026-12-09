@@ -99,3 +99,12 @@ describe('SOF-103 preclaim denial finalization', () => {
     expect(source).toContain("reason: 'normal_test_preclaim_denied'")
   })
 })
+
+describe('SOF-103 unknown preclaim outcomes', () => {
+  it('persists unknown claim/finalizer outcomes as reconciliation-only', () => {
+    const source = readFileSync(new URL('./outbound-delivery.ts', import.meta.url), 'utf8')
+    expect(source).toContain("'mark_normal_test_agent_task_preclaim_reconciliation_v1'")
+    expect(source).toContain("'normal_test_claim_outcome_unknown'")
+    expect(source).toContain("'normal_test_preclaim_finalizer_outcome_unknown'")
+  })
+})

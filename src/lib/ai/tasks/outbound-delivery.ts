@@ -138,6 +138,20 @@ export async function deliverAgentTaskOutboundReservation(input: {
     }
   }
 
+  const persistUnknownPreclaimState = async (reasonCode: string, detail: string) => {
+    try {
+      await db.rpc('mark_normal_test_agent_task_preclaim_reconciliation_v1', {
+        p_account_id: row.account_id,
+        p_reservation_id: row.id,
+        p_worker_id: input.workerId,
+        p_reason_code: reasonCode,
+        p_error_detail: detail,
+      })
+    } catch {
+      // Keep the result reconciliation-only if the persistence attempt also fails.
+    }
+  }
+
   const finalizeKnownPreclaimDenial = async (reason: string): Promise<AgentTaskOutboundDeliveryResult> => {
     const result = { reservationId: row.id, localMessageId: null, whatsappMessageId: null }
     if (!marked) return { ...result, status: 'denied', reason }
@@ -151,6 +165,7 @@ export async function deliverAgentTaskOutboundReservation(input: {
       'connection_preflight_failed','runtime_circuit_open',
     ])
     if (!knownReasons.has(reason)) {
+      await persistUnknownPreclaimState('normal_test_preclaim_state_unconfirmed', reason)
       return { ...result, status: 'requires_reconciliation', reason: 'normal_test_preclaim_state_unconfirmed' }
     }
 
@@ -163,6 +178,7 @@ export async function deliverAgentTaskOutboundReservation(input: {
     if (!error && (data === 'finalized' || data === 'already_terminal')) {
       return { ...result, status: 'denied', reason: 'normal_test_preclaim_denied' }
     }
+    await persistUnknownPreclaimState('normal_test_preclaim_finalizer_outcome_unknown', reason)
     return { ...result, status: 'requires_reconciliation', reason: 'normal_test_preclaim_state_unconfirmed' }
   }
 
@@ -251,6 +267,7 @@ export async function deliverAgentTaskOutboundReservation(input: {
   )
   if (claimError) {
     if (marked) {
+      await persistUnknownPreclaimState('normal_test_claim_outcome_unknown', 'Normal TEST outbound claim RPC outcome was not confirmed.')
       return {
         status: 'requires_reconciliation',
         reason: 'normal_test_claim_outcome_unknown',
