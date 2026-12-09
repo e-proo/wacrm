@@ -24,6 +24,7 @@ export function OperationStatus({tone, label, description, announce = false, cla
   return (
     <div data-slot="operation-status" data-tone={tone}
       role={announce ? 'status' : undefined}
+      aria-atomic={announce ? 'true' : undefined}
       className={cn('flex min-w-0 flex-col items-start gap-1 text-start',className)}>
       <Badge variant={variants[tone]} className="h-auto max-w-full whitespace-normal break-words">
         {label}
