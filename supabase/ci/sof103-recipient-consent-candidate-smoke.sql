@@ -8,6 +8,10 @@ DO $acl$
 DECLARE t text:='wacrm_internal.agent_task_recipient_consent_events';
   f text:='public.record_agent_task_recipient_consent(uuid,uuid,uuid,uuid,uuid,uuid,text,uuid,bigint,bytea,timestamptz,timestamptz)';
 BEGIN
+  IF has_function_privilege('anon','public.inspect_agent_task_recipient_consent(uuid,uuid,uuid,uuid,uuid,bytea)','EXECUTE')
+     OR has_function_privilege('authenticated','public.inspect_agent_task_recipient_consent(uuid,uuid,uuid,uuid,uuid,bytea)','EXECUTE')
+     OR NOT has_function_privilege('service_role','public.inspect_agent_task_recipient_consent(uuid,uuid,uuid,uuid,uuid,bytea)','EXECUTE')
+  THEN RAISE EXCEPTION 'SOF103 inspection ACL failed'; END IF;
   IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid=to_regclass(t))
      OR has_table_privilege('anon',t,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
      OR has_table_privilege('authenticated',t,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
@@ -99,8 +103,16 @@ BEGIN
   IF r->>'reason' IS DISTINCT FROM 'consent_time_invalid' THEN RAISE EXCEPTION 'unbounded evidence accepted'; END IF;
   r:=public.record_agent_task_recipient_consent(a,c,conn,ch,m,actor,'grant',gen_random_uuid(),2147483647,fp,t,expiry);
   IF r->>'reason' IS DISTINCT FROM 'invalid_request' THEN RAISE EXCEPTION 'invalid revision accepted'; END IF;
+  IF public.inspect_agent_task_recipient_consent(a,c,conn,ch,m,fp) IS DISTINCT FROM 'recipient_consent_required'
+  THEN RAISE EXCEPTION 'missing consent misclassified'; END IF;
+  IF public.inspect_agent_task_recipient_consent(a,current_setting('sof103.contact_b')::uuid,conn,ch,m,fp) IS DISTINCT FROM 'recipient_identity_unverified'
+  THEN RAISE EXCEPTION 'cross tenant inspection accepted'; END IF;
   r:=public.record_agent_task_recipient_consent(a,c,conn,ch,m,actor,'grant',req,0,fp,t,expiry);
   IF r->>'updated' IS DISTINCT FROM 'true' OR r->>'revision' IS DISTINCT FROM '1' THEN RAISE EXCEPTION 'grant failed: %',r; END IF;
+  IF public.inspect_agent_task_recipient_consent(a,c,conn,ch,m,fp) IS DISTINCT FROM 'recipient_consent_evidence_current'
+  THEN RAISE EXCEPTION 'current evidence misclassified'; END IF;
+  IF public.inspect_agent_task_recipient_consent(a,c,conn,ch,m,decode(repeat('b',64),'hex')) IS DISTINCT FROM 'recipient_identity_unverified'
+  THEN RAISE EXCEPTION 'mismatched fingerprint accepted'; END IF;
   r:=public.record_agent_task_recipient_consent(a,c,conn,ch,m,actor,'grant',req,0,fp,t,expiry);
   IF r->>'idempotent' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'grant retry not idempotent'; END IF;
   r:=public.record_agent_task_recipient_consent(a,c,conn,ch,m,actor,'grant',req,0,decode(repeat('b',64),'hex'),t,expiry);
@@ -112,6 +124,8 @@ BEGIN
   IF r->>'reason' IS DISTINCT FROM 'revision_conflict' THEN RAISE EXCEPTION 'stale revoke accepted'; END IF;
   r:=public.record_agent_task_recipient_consent(a,c,conn,ch,m,actor,'revoke',gen_random_uuid(),1,NULL,NULL,NULL);
   IF r->>'updated' IS DISTINCT FROM 'true' OR r->>'revision' IS DISTINCT FROM '2' THEN RAISE EXCEPTION 'revocation failed'; END IF;
+  IF public.inspect_agent_task_recipient_consent(a,c,conn,ch,m,fp) IS DISTINCT FROM 'recipient_consent_revoked'
+  THEN RAISE EXCEPTION 'revoked evidence misclassified'; END IF;
   r:=public.record_agent_task_recipient_consent(a,c,conn,ch,m,actor,'grant',req,0,fp,t,expiry);
   IF r->>'idempotent' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'old grant retry changed result'; END IF;
   IF (SELECT action FROM wacrm_internal.agent_task_recipient_consent_events
@@ -138,6 +152,11 @@ BEGIN
     current_setting('sof103.member_a')::uuid,current_setting('sof103.owner_a')::uuid,
     'grant',gen_random_uuid(),2,decode(repeat('a',64),'hex'),clock_timestamp()-interval '1 minute',clock_timestamp()+interval '10 minutes');
   IF r->>'reason' IS DISTINCT FROM 'route_not_current' THEN RAISE EXCEPTION 'stale membership accepted'; END IF;
+  IF public.inspect_agent_task_recipient_consent(
+    current_setting('sof103.a')::uuid,current_setting('sof103.contact_a')::uuid,
+    current_setting('sof103.conn_a')::uuid,current_setting('sof103.channel_a')::uuid,
+    current_setting('sof103.member_a')::uuid,decode(repeat('a',64),'hex')) IS DISTINCT FROM 'recipient_identity_unverified'
+  THEN RAISE EXCEPTION 'stale route inspection accepted'; END IF;
 END $stale$;
 RESET ROLE;
 SET LOCAL ROLE authenticated;

@@ -153,3 +153,50 @@ REVOKE ALL ON FUNCTION public.record_agent_task_recipient_consent(uuid,uuid,uuid
   FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION public.record_agent_task_recipient_consent(uuid,uuid,uuid,uuid,uuid,uuid,text,uuid,bigint,bytea,timestamptz,timestamptz)
   TO service_role;
+
+-- Evidence classification only. Never use this result as send authorization.
+-- Caller must recompute the HMAC from trusted current canonical identity.
+CREATE FUNCTION public.inspect_agent_task_recipient_consent(
+  p_account uuid,p_contact uuid,p_connection uuid,p_channel uuid,p_membership uuid,
+  p_identity_fingerprint bytea
+) RETURNS text LANGUAGE plpgsql SECURITY INVOKER SET search_path=''
+AS $fn$
+DECLARE
+  v_event wacrm_internal.agent_task_recipient_consent_events%ROWTYPE;
+  v_now timestamptz:=pg_catalog.clock_timestamp();
+BEGIN
+  IF p_account IS NULL OR p_contact IS NULL OR p_connection IS NULL
+    OR p_channel IS NULL OR p_membership IS NULL OR p_identity_fingerprint IS NULL
+    OR pg_catalog.octet_length(p_identity_fingerprint)<>32
+  THEN RETURN 'recipient_identity_unverified'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.contacts c
+      WHERE c.account_id=p_account AND c.id=p_contact)
+    OR NOT EXISTS (SELECT 1 FROM public.whatsapp_channel_memberships m
+      JOIN public.whatsapp_connections c
+        ON c.account_id=m.account_id AND c.provider=m.provider AND c.id=m.connection_id
+      WHERE m.account_id=p_account AND m.provider='openwa' AND m.channel_id=p_channel
+        AND m.connection_id=p_connection AND m.id=p_membership AND m.valid_until IS NULL
+        AND m.valid_from<=v_now AND c.archived_at IS NULL AND c.status IN ('ready','connected')
+        AND c.session_id IS NOT NULL AND m.session_snapshot=c.session_id
+        AND m.instance_snapshot IS NOT DISTINCT FROM c.instance_id)
+  THEN RETURN 'recipient_identity_unverified'; END IF;
+  SELECT * INTO v_event FROM wacrm_internal.agent_task_recipient_consent_events
+    WHERE account_id=p_account AND contact_id=p_contact AND provider='openwa'
+      AND connection_id=p_connection AND channel_id=p_channel AND membership_id=p_membership
+      AND purpose='agent_task_explicit'
+    ORDER BY revision DESC LIMIT 1;
+  IF NOT FOUND THEN RETURN 'recipient_consent_required'; END IF;
+  IF v_event.action='revoke' THEN RETURN 'recipient_consent_revoked'; END IF;
+  IF v_event.action IS DISTINCT FROM 'grant'
+    OR v_event.fingerprint_key_version IS DISTINCT FROM 1
+    OR v_event.identity_fingerprint IS DISTINCT FROM p_identity_fingerprint
+    OR v_event.attested_at IS NULL OR v_event.attested_at>v_now
+  THEN RETURN 'recipient_identity_unverified'; END IF;
+  IF v_event.expires_at IS NULL OR v_event.expires_at<=v_now
+  THEN RETURN 'recipient_consent_expired'; END IF;
+  RETURN 'recipient_consent_evidence_current';
+END $fn$;
+REVOKE ALL ON FUNCTION public.inspect_agent_task_recipient_consent(uuid,uuid,uuid,uuid,uuid,bytea)
+  FROM PUBLIC,anon,authenticated,service_role;
+GRANT EXECUTE ON FUNCTION public.inspect_agent_task_recipient_consent(uuid,uuid,uuid,uuid,uuid,bytea)
+  TO service_role;

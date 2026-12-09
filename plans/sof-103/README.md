@@ -20,3 +20,6 @@ Migration 204 applied unchanged from GitHub blob 9f6baf2aead581cca561fcd0632339a
 
 ## Candidate SQL smoke (CI only)
 `supabase/ci/sof103-recipient-consent-candidate-smoke.sql` includes the candidate DDL inside a transaction in the disposable GitHub local Postgres job, creates synthetic tenants/contacts/memberships, exercises role/tenant/route/revision/idempotency/expiry/revoke/ACL negatives and proves the legacy first-touch RPC is still false despite positive evidence; rolls back DDL and fixtures. Migrations workflow invokes it via 127.0.0.1 only. This test does not run against hosted TEST; candidate still needs actual successful CI and later concurrency/retention review. Hosted TEST private schema USAGE: service_role true, anon false, authenticated true (schema usage alone does not permit table access; candidate table ACL explicitly denies clients).
+
+## Evidence inspection slice
+Service-only read RPC classifies latest exact-scope evidence, current membership, fingerprint mismatch, revocation and expiry. No send permission. Smoke covers missing/current/revoked/mismatched/foreign/stale-route evidence and reader ACL. Concurrency, retention, trusted writer and final gate remain pending. Candidate remains outside migrations.
