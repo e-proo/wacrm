@@ -38,7 +38,8 @@ BEGIN
    SELECT 1 FROM public.whatsapp_openwa_policy_versions p
    JOIN public.whatsapp_openwa_consent_audit e
      ON e.account_id=p_account AND e.id=v_owner.accepted_event_id
-    AND e.action='accept' AND e.policy_version=p.version AND e.policy_digest=p.digest
+    AND e.action='accept' AND e.revision=v_owner.revision
+    AND e.policy_version=p.version AND e.policy_digest=p.digest
    WHERE p.version=v_owner.policy_version AND p.digest=v_owner.policy_digest AND p.is_current IS TRUE
  ) THEN RETURN 'w07_policy_not_current'; END IF;
 
