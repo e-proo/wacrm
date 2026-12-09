@@ -2,6 +2,7 @@ import { engineSendTemplate, engineSendText } from '@/lib/automations/meta-send'
 import { preflightAgentTaskConnection } from './outbound-connection'
 import { OpenWAPreDispatchDenied } from '@/lib/whatsapp/transport/guardrails'
 import { supabaseAdmin } from '../admin-client'
+import {normalTestReservationMarked,resolveNormalTestExecutionEvidence,beginNormalTestDispatch} from './normal-test-execution'
 import {
   assertRuntimeCircuitClosed,
   circuitErrorCode,
@@ -33,6 +34,7 @@ interface OutboundTransport {
     connectionId: string
     expectedProvider: 'meta_cloud' | 'openwa'
     workload: 'agent'
+    beforeOpenWATaskDispatch?: (recipient:string)=>Promise<void>
   }): Promise<{ whatsapp_message_id: string; local_message_id: string }>
   sendTemplate(input: {
     accountId: string
@@ -121,14 +123,78 @@ export async function deliverAgentTaskOutboundReservation(input: {
     }
   }
 
-  if (row.status === 'reserved' && (!row.connection_id || !row.provider)) {
-    return {
-      status: 'denied',
-      reason: 'connection_unbound',
-      reservationId: row.id,
-      localMessageId: row.local_message_id,
-      whatsappMessageId: row.whatsapp_message_id,
+  let marked = false
+  if (row.provider === 'openwa') {
+    try {
+      marked = await normalTestReservationMarked(db, row.account_id, row.id)
+    } catch {
+      try {
+        await db.rpc('mark_normal_test_agent_task_preclaim_reconciliation_v1', {
+          p_account_id: row.account_id,
+          p_reservation_id: row.id,
+          p_worker_id: input.workerId,
+          p_reason_code: 'normal_test_preclaim_state_unconfirmed',
+          p_error_detail: 'Normal TEST reservation marker lookup was unavailable.',
+        })
+      } catch {
+        // The original result remains reconciliation-only if persistence is unavailable.
+      }
+      return {
+        status: 'requires_reconciliation',
+        reason: 'normal_test_reservation_state_unavailable',
+        reservationId: row.id,
+        localMessageId: row.local_message_id,
+        whatsappMessageId: row.whatsapp_message_id,
+      }
     }
+  }
+
+  const persistUnknownPreclaimState = async (reasonCode: string, detail: string) => {
+    try {
+      await db.rpc('mark_normal_test_agent_task_preclaim_reconciliation_v1', {
+        p_account_id: row.account_id,
+        p_reservation_id: row.id,
+        p_worker_id: input.workerId,
+        p_reason_code: reasonCode,
+        p_error_detail: detail,
+      })
+    } catch {
+      // Keep the result reconciliation-only if the persistence attempt also fails.
+    }
+  }
+
+  const finalizeKnownPreclaimDenial = async (reason: string): Promise<AgentTaskOutboundDeliveryResult> => {
+    const result = { reservationId: row.id, localMessageId: null, whatsappMessageId: null }
+    if (!marked) return { ...result, status: 'denied', reason }
+
+    const knownReasons = new Set([
+      'normal_test_policy_not_enabled','normal_test_stage_invalid',
+      'normal_test_session_restricted','normal_test_account_restricted',
+      'recipient_consent_required','recipient_consent_expired','recipient_consent_revoked',
+      'recipient_identity_unverified','recipient_consent_unavailable',
+      'normal_test_consent_revision_changed','suppressed','connection_unbound',
+      'connection_preflight_failed','runtime_circuit_open',
+    ])
+    if (!knownReasons.has(reason)) {
+      await persistUnknownPreclaimState('normal_test_preclaim_state_unconfirmed', reason)
+      return { ...result, status: 'requires_reconciliation', reason: 'normal_test_preclaim_state_unconfirmed' }
+    }
+
+    const { data, error } = await db.rpc('finalize_normal_test_agent_task_preclaim_denial_v1', {
+      p_account_id: row.account_id,
+      p_reservation_id: row.id,
+      p_worker_id: input.workerId,
+      p_reason_code: reason,
+    })
+    if (!error && (data === 'finalized' || data === 'already_terminal')) {
+      return { ...result, status: 'denied', reason: 'normal_test_preclaim_denied' }
+    }
+    await persistUnknownPreclaimState('normal_test_preclaim_finalizer_outcome_unknown', reason)
+    return { ...result, status: 'requires_reconciliation', reason: 'normal_test_preclaim_state_unconfirmed' }
+  }
+
+  if (row.status === 'reserved' && (!row.connection_id || !row.provider)) {
+    return finalizeKnownPreclaimDenial('connection_unbound')
   }
 
   const { data: target, error: targetError } = await db
@@ -160,6 +226,7 @@ export async function deliverAgentTaskOutboundReservation(input: {
     })
   } catch (error) {
     if (error instanceof RuntimeCircuitOpenError) {
+      if (marked) return finalizeKnownPreclaimDenial('runtime_circuit_open')
       const { error: cancelError } = await db
         .from('ai_agent_task_outbound_messages')
         .update({
@@ -188,24 +255,40 @@ export async function deliverAgentTaskOutboundReservation(input: {
     connectionId: row.connection_id!,
     provider: row.provider!,
   }))) {
-    return {
-      status: 'denied',
-      reason: 'connection_preflight_failed',
-      reservationId: row.id,
-      localMessageId: row.local_message_id,
-      whatsappMessageId: row.whatsapp_message_id,
-    }
+    return finalizeKnownPreclaimDenial('connection_preflight_failed')
   }
 
+  const normalInput = {accountId:row.account_id,contactId:target.contact_id,
+    conversationId:target.conversation_id,connectionId:row.connection_id!}
+  const normalScope=marked?await resolveNormalTestExecutionEvidence(db,normalInput):null
+  if(marked && (typeof normalScope==='string'||!normalScope)) {
+    return finalizeKnownPreclaimDenial(
+      typeof normalScope==='string'?normalScope:'recipient_consent_unavailable',
+    )
+  }
   const { data: claimed, error: claimError } = await db.rpc(
-    'claim_bound_agent_task_outbound_message',
+    marked ? 'claim_normal_test_agent_task_outbound_message_v1' : 'claim_bound_agent_task_outbound_message',
     {
       p_reservation_id: row.id,
       p_worker_id: input.workerId,
       p_lease_secs: 180,
+      ...(normalScope&&typeof normalScope!=='string'?{p_channel:normalScope.p_channel,p_membership:normalScope.p_membership,
+        p_identity_fingerprint:normalScope.p_identity_fingerprint}:{}),
     },
   )
-  if (claimError) throw claimError
+  if (claimError) {
+    if (marked) {
+      await persistUnknownPreclaimState('normal_test_claim_outcome_unknown', 'Normal TEST outbound claim RPC outcome was not confirmed.')
+      return {
+        status: 'requires_reconciliation',
+        reason: 'normal_test_claim_outcome_unknown',
+        reservationId: row.id,
+        localMessageId: row.local_message_id,
+        whatsappMessageId: row.whatsapp_message_id,
+      }
+    }
+    throw claimError
+  }
 
   const claim =
     claimed && typeof claimed === 'object'
@@ -242,6 +325,7 @@ export async function deliverAgentTaskOutboundReservation(input: {
       }
     }
 
+    if (marked) return finalizeKnownPreclaimDenial(reason)
     return {
       status: 'denied',
       reason,
@@ -271,6 +355,9 @@ export async function deliverAgentTaskOutboundReservation(input: {
         connectionId: row.connection_id!,
         expectedProvider: row.provider!,
         workload: 'agent',
+        ...(marked?{beforeOpenWATaskDispatch:(actualRecipient:string)=>beginNormalTestDispatch(db,{
+          ...normalInput,runId:row.run_id,reservationId:row.id,workerId:input.workerId,actualRecipient,
+        })}:{}),
       })
       localMessageId = sent.local_message_id
       whatsappMessageId = sent.whatsapp_message_id
