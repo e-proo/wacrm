@@ -1,15 +1,16 @@
 import { NextResponse } from 'next/server'
-import { requireRole, toErrorResponse } from '@/lib/auth/account'
+import { requireAgentCapability, toErrorResponse } from '@/lib/auth/account'
 import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit'
 import { validateAgentRevisionForPublish } from '@/lib/ai/runtime/builder-service'
-import { PublishError, publishAgentRevision } from '@/lib/ai/runtime/agents-service'
+import { PublishError } from '@/lib/ai/runtime/agents-service'
+import { publishAgentRevisionAtomic } from '@/lib/ai/runtime/atomic-publish'
 
 export async function POST(
   _request: Request,
   { params }: { params: Promise<{ id: string; revisionId: string }> },
 ) {
   try {
-    const ctx = await requireRole('admin')
+    const ctx = await requireAgentCapability('agents.publish')
     const limit = checkRateLimit(`admin:agentRevisionPublish:${ctx.userId}`, RATE_LIMITS.adminAction)
     if (!limit.success) return rateLimitResponse(limit)
     const { id, revisionId } = await params
@@ -20,7 +21,7 @@ export async function POST(
     })
     if (!validation.ok) return NextResponse.json(validation, { status: 409 })
     try {
-      const agent = await publishAgentRevision(ctx.supabase, {
+      const agent = await publishAgentRevisionAtomic(ctx.supabase, {
         accountId: ctx.accountId,
         agentId: id,
         revisionId,

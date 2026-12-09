@@ -1,38 +1,24 @@
 name: Migrations
 
-# Replaces the "Supabase Preview" check, which never worked: it fired
-# only on migration changes and then either 404'd in four seconds
-# ("Postgres config not found") or hung forever waiting on a branch
-# action, because two stale dashboard integrations were pointed at this
-# repo and neither could provision. It never applied a migration, so
-# every `supabase/migrations/*.sql` file in this repo has shipped
-# unexecuted by CI.
-#
-# This job does the thing that check only claimed to: boot a clean
-# Postgres and replay every migration, in order, from nothing. It needs
-# no secrets and no Supabase account — the CLI runs the database in a
-# container on the runner.
-
 on:
+  workflow_dispatch:
   pull_request:
-    # `supabase/**` rather than `supabase/migrations/**` so a change to
-    # config.toml re-runs the check too, and this workflow is listed so
-    # that edits to the check are validated by the check.
-    #
-    # NOTE: if this is ever made a REQUIRED status check, drop these
-    # filters. GitHub leaves a required check that never ran stuck as
-    # "expected", which blocks every PR that doesn't touch SQL.
+    types: [opened, reopened, synchronize, ready_for_review]
+    branches: [main, refactor/service-platform-v2]
     paths:
       - 'supabase/**'
       - '.github/workflows/migrations.yml'
   push:
-    branches: [main]
+    branches: [main, refactor/service-platform-v2]
     paths:
       - 'supabase/**'
       - '.github/workflows/migrations.yml'
 
+# OW-13 recovery: isolate new migration runs from the old
+# migrations-${{ github.ref }} queue, whose queued runs never got jobs.
+# This is a clean local database replay only; no live DB is touched.
 concurrency:
-  group: migrations-${{ github.ref }}
+  group: migrations-ow13-verify-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -41,31 +27,191 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-
       - name: Install the Supabase CLI
         uses: supabase/setup-cli@v1
         with:
-          # Pinned rather than `latest`: this check is infrastructure,
-          # and a CLI release changing behaviour should be a deliberate
-          # bump in a PR, not a Tuesday where main goes red.
           version: 2.113.0
-
       - name: Start Postgres
         run: supabase db start
-
-      # `db start` already applies the migrations on a cold volume, but
-      # only on a cold volume — it is a no-op against a database that
-      # already exists. `db reset` drops and rebuilds unconditionally,
-      # so this step, not the one above, is the guarantee that every
-      # migration ran in filename order against nothing. It fails on the
-      # first statement Postgres rejects. --no-seed because there is no
-      # seed script and this is about schema, not data.
       - name: Replay every migration from scratch
         run: supabase db reset --local --no-seed
-
-      # A migration can apply "successfully" and still do nothing —
-      # every DDL statement here is IF NOT EXISTS-guarded, which turns a
-      # typo'd object name into a silent no-op. Assert the outcome, not
-      # just the absence of an error.
+      - name: INBOX-1 channel foundation shadow schema and tenant safety
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/inbox-channel-foundation-smoke.sql
+      - name: INBOX-1 verified enrollment and historical evidence smoke
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/inbox-verified-enrollment-smoke.sql
+      - name: FIX-01 verified native namespace enrollment and epoch fences
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/inbox-native-namespace-enrollment-smoke.sql
+      - name: FIX-05 legacy receipt disposition and replay fence
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/openwa-legacy-receipt-disposition-smoke.sql
+      - name: FIX-04 durable signed intake and no-replay recovery
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/openwa-durable-intake-smoke.sql
+      - name: FIX-06 renewable intake lease and exact returned-effect queue recovery
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/openwa-intake-lease-recovery-smoke.sql
+      - name: FIX-03 evidence-bound review recovery and settlement
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/inbox-admin-intake-review-smoke.sql
+      - name: FIX-02 admin readiness, redaction and revocation fences
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/inbox-admin-channel-readiness-smoke.sql
+      - name: INBOX-1 audit and mutable source consistency smoke
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/inbox-source-integrity-smoke.sql
+      - name: INBOX-1 parallel evidence backfill race
+        run: bash supabase/ci/inbox-backfill-concurrency-smoke.sh
+      - name: INBOX-1 canonical observation foundation smoke
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/inbox-canonical-observation-smoke.sql
+      - name: INBOX-1 canonical source and effect reservation smoke
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/inbox-canonical-source-smoke.sql
+      - name: INBOX-1 receipt-bound canonical dispatch context smoke
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/inbox-canonical-dispatch-smoke.sql
+      - name: INBOX-1 secondary-first primary origin safety
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/inbox-canonical-primary-smoke.sql
+      - name: INBOX-1 concurrent canonical receipt race
+        run: bash supabase/ci/inbox-canonical-concurrency-smoke.sh
+      - name: INBOX-1 deferred canonical original receipt and media retry
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/inbox-canonical-deferred-smoke.sql
+      - name: INBOX-1 signed own echo and cross-session ACK smoke
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/inbox-canonical-outbound-smoke.sql
+      - name: INBOX-1 durable effect stage interruption and causal route smoke
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/inbox-canonical-recovery-smoke.sql
+      - name: INBOX-1 queued route and source tombstone fence
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/inbox-canonical-causal-fence-smoke.sql
+      - name: INBOX-1 bounded scoped read API and conservation
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/inbox-read-api-smoke.sql
+      - name: INBOX-2 exact channel list filters and server counts
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/inbox-scoped-list-smoke.sql
+      - name: INBOX-2 scoped history, reactions and atomic read watermark
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/inbox-scoped-history-read-smoke.sql
+      - name: INBOX-3 exact provider policy and shared channel cap
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/inbox-provider-policy-smoke.sql
+      - name: SOF-85 explicit action reservation and exact scope
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/inbox-explicit-actions-smoke.sql
+      - name: INBOX-5 redacted health scope and role regression
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/inbox5-security-regression-smoke.sql
+      - name: INBOX-5 synthetic 10k threads 100k messages p50/p95 and EXPLAIN
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/inbox5-synthetic-benchmark.sql
       - name: Verify the resulting schema
-        run: supabase db query --local --file supabase/ci/verify-schema.sql
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/verify-schema.sql
+      - name: SOF-95/98 channel identity, nullable instance snapshot, epoch invalidation and server-only proof RPC smoke
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/inbox-recipient-proof-record-smoke.sql
+      - name: SOF-96 service-only recipient thread result RPC smoke
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/inbox-thread-recipient-result-smoke.sql
+      - name: SOF-99/100 recipient-open concurrency, multi-channel reuse and cross-account isolation smoke
+        run: bash supabase/ci/inbox-recipient-open-concurrency-smoke.sh
+      - name: NOTE-001 anonymous SECURITY DEFINER / RLS safety smoke
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/anon-security-definer-smoke.sql
+      - name: NOTE-001 authenticated definer, service-only RLS, vector and path security smoke
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/security-advisor-note001-completion-smoke.sql
+      - name: Verify provider-neutral broadcast durable settlement schema
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/whatsapp-broadcast-settlement-smoke.sql
+      - name: Verify durable broadcast queue grants, lease RPCs and reservation schema
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/whatsapp-broadcast-worker-smoke.sql
+      - name: Verify OW-4 session, credential and tenant schema gate
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/openwa-ow4-session-closure-smoke.sql
+      - name: Verify OpenWA per-session webhook URL credential boundary
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/openwa-session-webhook-smoke.sql
+      - name: Verify OW-1 provider-neutral WhatsApp schema and RLS
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/whatsapp-provider-neutral-connections-smoke.sql
+      - name: Verify OpenWA native chat identity schema
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/openwa-chat-identity-smoke.sql
+      - name: Verify OpenWA deferred identity and native ACK recovery SQL contracts
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/openwa-deferred-recovery-smoke.sql
+      - name: OW14-W05 terminal ACK disposition and actor/RLS smoke
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/openwa-ack-disposition-smoke.sql
+      - name: OW14-W07 owner policy opt-in and tenant-scoped activation audit smoke
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/openwa-operational-consent-activation-smoke.sql
+      - name: OW14-W07-07 parallel consent and activation/revocation SQL CAS smoke
+        run: bash supabase/ci/openwa-operational-concurrency-smoke.sh
+      - name: Verify OW-10 OpenWA safety guardrails
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/openwa-guardrails-smoke.sql
+      - name: Verify OW-13 pilot allowlist and tenant isolation
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/openwa-pilot-admission-smoke.sql
+      - name: TEST OpenWA bounded workload limits smoke
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/openwa-pilot-workload-limits-smoke.sql
+      - name: Verify TEST OpenWA adjustable caps and usage privacy
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/openwa-pilot-extended-caps-smoke.sql
+      - name: Verify TEST OpenWA cohort message capacity and grant privacy
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/openwa-pilot-cohort-message-capacity-smoke.sql
+      - name: Verify OpenWA Agent phone-call opt-in schema and server-only gates
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/openwa-agent-telephone-consent-smoke.sql
+      - name: Verify SOF-66 TEST phone-call consent on exact WhatsApp Task connection
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/agent-task-openwa-phone-consent-connection-smoke.sql
+      - name: Verify per-session TEST Pilot mode and tenant safety
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/openwa-pilot-mode-smoke.sql
+      - name: Verify safe paused TEST Pilot mode transition
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/openwa-pilot-paused-mode-smoke.sql
+      - name: Verify TEST ambiguous outbound operator review and tenant safety
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/openwa-outbound-operator-review-smoke.sql
+      - name: Verify all current and future OpenWA sessions review counts and account scope
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/openwa-outbound-review-all-connections-smoke.sql
+      - name: Verify TEST Pilot resumes only after scoped outbound reviews
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/openwa-pilot-mode-operator-review-gate-smoke.sql
+      - name: Verify Agent Task platform behavior
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/agent-task-platform-smoke.sql
+      - name: Verify Agent Task orchestrator behavior
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/agent-task-orchestrator-smoke.sql
+      - name: Verify TEST task operator controls and terminalization security
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/agent-task-operator-controls-smoke.sql
+      - name: Verify supplier coverage quote-to-admin negotiation private schema
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/agent-task-supplier-negotiation-smoke.sql
+      - name: Verify Agent Target resolution behavior
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/agent-target-resolution-smoke.sql
+      - name: Verify Agent Outbound messaging policy
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/agent-outbound-messaging-policy-smoke.sql
+      - name: Verify SOF-59 provider-bound Agent Task outbound transport
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/agent-task-transport-binding-smoke.sql
+      - name: Verify typed OpenWA pre-dispatch denial cannot bypass tenant or SQL claim boundary
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/agent-task-openwa-pre-dispatch-smoke.sql
+      - name: Verify Agent Task reply correlation
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/agent-task-reply-correlation-smoke.sql
+      - name: Verify Agent Outbound capabilities
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/agent-outbound-capabilities-smoke.sql
+      - name: Verify Agent Builder V2 persistence
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/agent-builder-v2-smoke.sql
+      - name: Verify generic Agent Task creation
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/agent-task-creation-smoke.sql
+      - name: Verify SOF-66 exact multiple-recipient Task editor and service-only grants
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/agent-task-multiple-targets-smoke.sql
+      - name: Verify Agent Task scheduling and Business Event triggers
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/agent-task-trigger-smoke.sql
+      - name: Verify SCH-4 durable scheduler lease, monitoring and RLS
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/agent-task-scheduler-health-smoke.sql
+      - name: SCH-5 no-send event replay tenant isolation and pause safety
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/agent-task-scheduling-sch5-smoke.sql
+      - name: SCH-5 expired fifth-attempt claim reaper and stale-owner fence
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/agent-task-trigger-sch5-exhausted-lease-smoke.sql
+      - name: SCH-5 real two-session scheduler tick lease race and crash reclaim
+        run: bash supabase/ci/agent-task-scheduling-sch5-race.sh
+      - name: Verify concurrent Agent Task claim and bounded backlog admission
+        run: bash supabase/ci/agent-task-trigger-concurrency-smoke.sh
+      - name: Verify immutable schedule policies and explicit skip/defer outcomes
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/agent-task-schedule-policy-smoke.sql
+      - name: Verify reviewed tenant-scoped schedule controls
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/agent-task-trigger-reviewed-control-smoke.sql
+      - name: Verify scheduling policy edit/cancel and claimed Task preservation
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/agent-task-trigger-policy-lifecycle-smoke.sql
+      - name: Seed shared Agent Task account fixture
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/agent-task-shared-account-fixture.sql
+      - name: Verify Agent Task budgets and abuse protection
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/agent-task-guardrails-smoke.sql
+      - name: Verify Agent Task audit and observability
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/agent-task-observability-smoke.sql
+      - name: Verify Agent Task security acceptance
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/agent-task-security-acceptance-smoke.sql
+      - name: Verify Agent Task full integration chain
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/agent-task-full-integration-smoke.sql
+      - name: Verify Agent Task crash recovery
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/agent-task-crash-recovery-smoke.sql
+      - name: Verify Agent Task guarded TEST cutover
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/agent-task-cutover-smoke.sql
+      - name: Verify Service Platform legacy notification contraction
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/service-platform-legacy-notification-contraction-smoke.sql
+      - name: Verify Coverage sourcing business outcome
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/coverage-sourcing-agent-smoke.sql
+      - name: Verify Intents controlled cutover safety
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/intents-cutover-smoke.sql
+      - name: Verify FX V2 Phase 2 domain behavior
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/fx-v2-phase-2-smoke.sql
+      - name: Verify FX V2 Phase 6 messaging behavior
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/fx-v2-phase-6-messaging-smoke.sql
+      - name: Verify FX V2 Phase 7 legacy cleanup
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/fx-v2-phase-7-legacy-cleanup-smoke.sql
+      - name: Verify Agent Task authenticated RLS isolation
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/agent-task-rls-smoke.sql

@@ -17,17 +17,24 @@
 // ============================================================
 
 import { NextResponse } from 'next/server'
-import { requireRole, toErrorResponse } from '@/lib/auth/account'
+import {
+  assertAgentCapability,
+  requireAgentCapability,
+  toErrorResponse,
+} from '@/lib/auth/account'
 import {
   checkRateLimit,
   rateLimitResponse,
   RATE_LIMITS,
 } from '@/lib/rate-limit'
-import { listRegisteredTools, getRegisteredTool } from '@/lib/ai/runtime/tool-registry'
+import {
+  getBuilderToolDefinition,
+  listBuilderToolDefinitions,
+} from '@/lib/ai/tools/platform/runtime-tool-compat'
 
 interface GrantInput {
   tool_key: string
-  permission: 'read' | 'propose' | 'execute'
+  permission: 'read' | 'propose'
   constraints?: Record<string, unknown>
 }
 
@@ -36,7 +43,7 @@ export async function GET(
   { params }: { params: Promise<{ id: string; revisionId: string }> },
 ) {
   try {
-    const ctx = await requireRole('admin')
+    const ctx = await requireAgentCapability('agents.read')
     const limit = checkRateLimit(
       `admin:aiRevisionTools:${ctx.userId}`,
       RATE_LIMITS.adminAction,
@@ -63,7 +70,7 @@ export async function GET(
       .eq('agent_revision_id', revisionId)
     if (error) throw error
     return NextResponse.json({
-      registry: listRegisteredTools(),
+      registry: listBuilderToolDefinitions(),
       grants: grants ?? [],
       revisionStatus: (revision as { status: string }).status,
     })
@@ -77,7 +84,7 @@ export async function PUT(
   { params }: { params: Promise<{ id: string; revisionId: string }> },
 ) {
   try {
-    const ctx = await requireRole('admin')
+    const ctx = await requireAgentCapability('agents.grant_read_tools')
     const limit = checkRateLimit(
       `admin:aiRevisionToolsPut:${ctx.userId}`,
       RATE_LIMITS.adminAction,
@@ -114,17 +121,21 @@ export async function PUT(
       return NextResponse.json({ error: 'grants must be an array' }, { status: 400 })
     }
 
+    if (grants.some((grant) => grant.permission === 'propose')) {
+      assertAgentCapability(ctx, 'agents.grant_proposal_tools')
+    }
+
     const seen = new Set<string>()
     const rows: Array<Record<string, unknown>> = []
     for (const g of grants) {
-      const tool = getRegisteredTool(g.tool_key)
+      const tool = getBuilderToolDefinition(g.tool_key)
       if (!tool) {
         return NextResponse.json(
           { error: `Tool not registered: ${g.tool_key}`, code: 'UNKNOWN_TOOL' },
           { status: 400 },
         )
       }
-      if (!['read', 'propose', 'execute'].includes(g.permission)) {
+      if (!['read', 'propose'].includes(g.permission)) {
         return NextResponse.json(
           { error: `Bad permission for ${g.tool_key}: ${g.permission}` },
           { status: 400 },
