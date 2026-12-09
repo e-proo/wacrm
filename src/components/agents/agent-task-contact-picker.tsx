@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { OperationStatus } from '@/components/ui/operation-status'
@@ -181,6 +181,14 @@ export function AgentTaskMultiContactPicker({
   const [checking, setChecking] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const key = selectedContactIds.join(',')
+  const searchInputRef = useRef<HTMLInputElement>(null)
+  const restoreSearchFocus = useRef(false)
+
+  useEffect(() => {
+    if (!restoreSearchFocus.current) return
+    restoreSearchFocus.current = false
+    searchInputRef.current?.focus()
+  }, [key])
 
   useEffect(() => {
     const abort = new AbortController()
@@ -313,7 +321,10 @@ export function AgentTaskMultiContactPicker({
                 </div>
                 <Button type="button" variant="outline" size="sm" disabled={disabled}
                   aria-label={`إزالة المستهدف ${contact?.name?.trim() || contact?.phone || index+1}`}
-                  onClick={() => onChange(selectedContactIds.filter(value => value !== id))}>
+                  onClick={() => {
+                    restoreSearchFocus.current = true
+                    onChange(selectedContactIds.filter(value => value !== id))
+                  }}>
                   إزالة
                 </Button>
               </li>
@@ -321,7 +332,7 @@ export function AgentTaskMultiContactPicker({
           })}
         </ul>
       ) : <p className="text-xs text-muted-foreground">لم تحدد أي رقم بعد.</p>}
-      <Input value={search} disabled={disabled || selectedContactIds.length >= max}
+      <Input ref={searchInputRef} value={search} disabled={disabled || selectedContactIds.length >= max}
         onChange={e => setSearch(e.target.value)}
         placeholder="ابحث عن اسم أو رقم موجود في جهات الاتصال..."
         aria-label="البحث عن أرقام لإضافتها للمهمة" />
@@ -329,6 +340,7 @@ export function AgentTaskMultiContactPicker({
         {results.filter(contact => !selectedContactIds.includes(contact.id)).map(contact => (
           <button key={contact.id} type="button"
             disabled={disabled || selectedContactIds.length >= max}
+            aria-label={`إضافة ${contact.name?.trim() || contact.phone} إلى مستهدفي المهمة`}
             onClick={() => onChange([...selectedContactIds, contact.id])}
             className="block w-full rounded-md border p-2 text-start text-sm hover:bg-muted disabled:opacity-50">
             + {contact.name?.trim() || 'بدون اسم'} · {contact.phone}
