@@ -14,3 +14,9 @@ Read-only pg_proc catalog comparison: 14/14 SQL routine bodies (trimmed outer wh
 - W07 approved registry empty; no legal sign-off, owner acceptance or enrollment. One paused bounded task lacks materialized targets. No live test.
 - Independent review, representative local performance benchmark and actual Windows/browser acceptance still open.
 - Local browser /agents reports an error page. Local shell/control unavailable in chat. Use the no-worker UI QA launcher on the exact review branch after checking git status; preserve local changes. Do not start scheduler for visual-only QA.
+
+## Extended audit observations
+- Compared named caller arguments for 17 installed RPCs (including W07, evidence, reserve/claim/dispatch, Inbox open, completion, denial, reconciliation, run failure and sweep): 17/17 exact parameter-name sets and service-role EXECUTE. Candidate review writer excluded (not deployed).
+- 133/133 public and 4/4 private ordinary/partitioned tables have RLS enabled; all 8 stage tables deny browser SELECT/INSERT/UPDATE/DELETE/TRUNCATE.
+- Performance advisor: 227 unindexed-FK INFO findings overall, 17 in W07/recipient/scope tables (9 W07, 2 evidence, 6 scope); not all justify an index now. Do not add broad indexes without representative data and write-amplification review. Existing 5 auth_rls_initplan, 54 multiple_permissive_policies, 1 duplicate_index WARN project-wide; none attributed to these eight tables in returned findings. Existing 189 unused-index INFO project-wide. No mutation.
+- Read-only EXPLAIN ANALYZE on hosted TEST (one sample each, no actual sends or writes): worker policy 1.172 ms execution (1 row), queued outbound 0.706 ms (0), account outstanding 1.020 ms (0), latest recipient consent 2.050 ms (0). Planning 0.475–5.050 ms; shared reads 0. These are low-load catalog/data snapshots, not application p95, not a representative load benchmark.

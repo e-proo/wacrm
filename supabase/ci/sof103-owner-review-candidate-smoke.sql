@@ -18,6 +18,9 @@ BEGIN
  OR has_table_privilege('service_role','wacrm_internal.agent_task_normal_test_scope','INSERT,UPDATE,DELETE')
  THEN RAISE EXCEPTION 'owner review ACL'; END IF;
 END $acl$;
+-- Earlier CI race fixtures may leave a synthetic current policy. Isolate it
+-- only inside this transaction; the outer ROLLBACK restores the prior state.
+UPDATE public.whatsapp_openwa_policy_versions SET is_current=false WHERE is_current;
 INSERT INTO public.whatsapp_openwa_policy_versions(version,digest,approved_at,approval_ref,is_current)
 VALUES('sof103-review-ci',repeat('a',64),clock_timestamp(),'synthetic rollback only',true);
 DO $owner_cases$
