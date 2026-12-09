@@ -32,8 +32,8 @@ beforeEach(() => {
       }, error:null})
     }
     if (name === 'set_agent_task_worker_enabled') {
-      expect(args).toMatchObject({p_account_id: accountId,p_actor_user_id:userId})
-      return Promise.resolve({data:{updated:true},error:null})
+      expect(args).toMatchObject({p_account_id: accountId,p_actor_user_id:userId,p_enabled:false})
+      return Promise.resolve({data:{updated:true,enabled:false},error:null})
     }
     throw Error('Unexpected RPC '+name)
   })
@@ -45,7 +45,7 @@ beforeEach(() => {
       else throw new Error('Unexpected query scope')
       return this
     },
-    maybeSingle() { return Promise.resolve({data:{task_worker_enabled:true,outbound_task_delivery_enabled:false,kill_switch:false},error:null}) },
+    maybeSingle() { return Promise.resolve({data:{task_worker_enabled:false,outbound_task_delivery_enabled:false,kill_switch:false},error:null}) },
     in() { return this },
     limit() {
       if (name === 'ai_agent_runs') return Promise.resolve({data:[{status:'queued'}],error:null})
@@ -61,8 +61,9 @@ describe('OW14-W04 tenant-safe worker status', () => {
     expect(response.headers.get('cache-control')).toContain('no-store')
     const body = await response.json()
     expect(body).toMatchObject({
-      enabled:true,
-      accountReadiness:{state:'attention_required',workerEnabled:true,outboundEnabled:false,killSwitch:false,reasons:['account_outbound_disabled']},
+      enabled:false,
+      accountReadiness:{state:'attention_required',workerEnabled:false,outboundEnabled:false,killSwitch:false,
+        reasons:['account_worker_disabled','account_outbound_disabled']},
       scheduler:{state:'healthy',tickCount:123,source:'shared_test_database_heartbeat'},
       tasks:{queued:1},
       outbound:{queued:1},
@@ -96,7 +97,7 @@ describe('OW14-W04 tenant-safe worker status', () => {
   it('does not block the admin STOP control when only the heartbeat read fails', async () => {
     stubs.rpc.mockImplementation((name: string) => name === 'inspect_agent_task_schedule_health'
       ? Promise.resolve({data:null,error:new Error('database monitor read failed')})
-      : Promise.resolve({data:{updated:true},error:null}))
+      : Promise.resolve({data:{updated:true,enabled:false},error:null}))
     const result = await POST(new Request('http://localhost/api/agent-tasks/worker',{
       method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action:'stop'}),
     }))
@@ -104,8 +105,11 @@ describe('OW14-W04 tenant-safe worker status', () => {
     const body = await result.json()
     expect(body.schedulerUnavailable).toBe(true)
     expect(body.scheduler.state).toBe('missing')
+    expect(stubs.rpc).toHaveBeenCalledWith('set_agent_task_worker_enabled',{
+      p_account_id:accountId,p_actor_user_id:userId,p_enabled:false,
+    })
   })
-  it('preserves account-scoped STOP with the existing RPC', async () => {
+  it('preserves account-scoped STOP with the existing audited RPC', async () => {
     const response = await POST(new Request('http://localhost/api/agent-tasks/worker',{
       method:'POST',headers:{'content-type':'application/json'},
       body:JSON.stringify({action:'stop',accountId:'FOREIGN'}),
@@ -114,5 +118,21 @@ describe('OW14-W04 tenant-safe worker status', () => {
     expect(stubs.rpc).toHaveBeenCalledWith('set_agent_task_worker_enabled',{
       p_account_id:accountId,p_actor_user_id:userId,p_enabled:false,
     })
+  })
+  it('refuses START because it can release queued work without controlled-rollout acceptance', async () => {
+    const response = await POST(new Request('http://localhost/api/agent-tasks/worker',{
+      method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action:'start'}),
+    }))
+    expect(response.status).toBe(409)
+    expect(await response.json()).toMatchObject({code:'RESUME_REQUIRES_CONTROLLED_ROLLOUT'})
+    expect(stubs.rpc).not.toHaveBeenCalledWith('set_agent_task_worker_enabled',expect.anything())
+  })
+  it('rejects unknown actions without changing the durable policy', async () => {
+    const response = await POST(new Request('http://localhost/api/agent-tasks/worker',{
+      method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action:'drain'}),
+    }))
+    expect(response.status).toBe(400)
+    expect(await response.json()).toMatchObject({code:'INVALID_ACTION'})
+    expect(stubs.rpc).not.toHaveBeenCalledWith('set_agent_task_worker_enabled',expect.anything())
   })
 })
