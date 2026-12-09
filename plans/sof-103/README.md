@@ -43,3 +43,29 @@ CI 48199669866 exposed a clean-replay vs hosted service-role ACL mismatch for ai
 
 ## Official Migration 246 promotion
 Previous exact head 48978da CI 48200275888 and Migrations 48200275775 both succeeded. Consolidated the tested policy and execution SQL into supabase/migrations/246_sof103_normal_test_execution.sql; prior candidate files removed so there is one canonical source. Added sticky legacy reserve/claim denial even when flags are off or the scope is revoked/expired, keeping legacy signatures and budget logic. Clean replay now tests the installed migration, not temporary DDL. No scope enrollment, W07 activation, runtime flag or data seed. Hosted TEST preflight: workers 0, active outbound runs 0, unsettled 0, consent events 0, outbound account gate enabled 1, W07 approved/accepted/activated 0/0/0; migration 245 present. Do not enable or approve any scope until exact deployment and W07 policy evidence are verified. SOF-102 audit remains open.
+
+
+## Independent review checkpoint — 2026-12-09
+
+### Corrected preclaim fail-closed gap
+
+Review found that `normalTestRunSelected` and `normalTestReservationMarked` previously returned `false` whenever `WACRM_TEST_NORMAL_TASK_POLICY` was off. That conflated *feature activation* with *detection of an already selected sticky scope*. In the emergency-off case, a selected run could enter legacy preflight; if the legacy Pilot/recent-inbound check passed, the worker could claim the one-attempt Run before the legacy SQL reserve rejected it.
+
+The helpers now query the sticky scope/marker on pinned TEST regardless of the rollout switch. The execution path remains default-off: `normalTestExecutionEnabled()` still requires both the TEST normal-task switch and W07 `enforce`; a selected run with either switch off is deferred before claim. Lookup errors fail closed. Added unit and worker regression coverage for this exact scenario.
+
+### Current deployed TEST boundary (read-only recheck)
+
+Pinned project `wacrm test` (`pqirsnfupofhulmewakq`) reports Migration 245 and 246 present. The deployed evidence/scope/reservation tables have RLS enabled; browser roles have no SELECT, the consent ledger is service-role append-only, and the normal scope table is service-role read-only. Current row counts are zero for recipient consent events, normal scope, reservations, W07 policy versions, W07 owner acceptance and W07 activations. Enabled task-worker accounts, active outbound runs and unsettled outbound messages are all zero. No schema/data changes were made during this review.
+
+### Still not acceptance / remaining gates
+
+- SOF-102 remains an explicit prerequisite; the issue is still blocked by its full audit/contract parity and evidence.
+- Product/Legal have not approved the exact bilingual W07 terms; the current catalog and hosted registry are empty. No owner acceptance or per-session activation exists.
+- The owner-scope review SQL is still a rollback-only candidate at `plans/sof-103/normal-owner-review-candidate.sql`, not a deployed migration. Its endpoint is default-off and cannot enroll `agent_task_normal_test_scope`; the scope table remains read-only to `service_role`.
+- The Local UI QA file below records that the SOF-103-specific browser acceptance was blocked by a localhost error. The project-wide owner-reported 11/11 Local UI QA summary is not a substitute for this feature-specific evidence.
+- Consent is an operator attestation of a phone call, not cryptographic proof that the recipient spoke; the UI must keep that distinction explicit. Consent events retain an `auth.users` actor FK with restrictive default deletion behavior; define retention/account-deletion handling before broader rollout.
+- No live send, scope enrollment, worker activation, policy publication, or Production change is authorized.
+
+### Exact-head CI checkpoint
+
+The original PR head `7462ed4c10467a2a0dc18bacc618f8139b2bf28b` passed CI run [48204167566](https://github.com/e-proo/wacrm/actions/runs/48204167566) and clean migration replay [48204167578](https://github.com/e-proo/wacrm/actions/runs/48204167578). The preclaim correction is a new PR-head change; its own exact-head CI must pass before review can be considered complete.
