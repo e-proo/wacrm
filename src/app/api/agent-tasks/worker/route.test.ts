@@ -41,14 +41,15 @@ beforeEach(() => {
     select() { return this },
     eq(key: string,value: string) {
       if (key === 'account_id') expect(value).toBe(accountId)
-      else if (key === 'run_mode') expect(value).toBe('outbound')
       else throw new Error('Unexpected query scope')
       return this
     },
     maybeSingle() { return Promise.resolve({data:{task_worker_enabled:false,outbound_task_delivery_enabled:false,kill_switch:false},error:null}) },
     in() { return this },
     limit() {
-      if (name === 'ai_agent_runs') return Promise.resolve({data:[{status:'queued'}],error:null})
+      if (name === 'ai_agent_task_outbound_messages') {
+        return Promise.resolve({data:[{status:'reserved'},{status:'sending'},{status:'requires_reconciliation'}],error:null})
+      }
       return Promise.resolve({data:[{status:'completed'},{status:'queued'}],error:null})
     },
   }))
@@ -66,7 +67,7 @@ describe('OW14-W04 tenant-safe worker status', () => {
         reasons:['account_worker_disabled','account_outbound_disabled']},
       scheduler:{state:'healthy',tickCount:123,source:'shared_test_database_heartbeat'},
       tasks:{queued:1},
-      outbound:{queued:1},
+      outbound:{queued:1,inFlight:1,reconciliation:1},
     })
     expect(body).not.toHaveProperty('localRunnerAvailable')
     expect(stubs.auth).toHaveBeenCalledWith('agents.manage_tasks')
