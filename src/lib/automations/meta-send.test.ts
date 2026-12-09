@@ -40,3 +40,21 @@ describe('unified agent/automation outbound facade', () => {
     }))
   })
 })
+
+describe('SOF-103 server-only task callback forwarding',()=>{
+  it('passes a selected task fence to the shared send core',async()=>{
+    vi.clearAllMocks()
+    h.resolve.mockResolvedValue({connectionId:'openwa-1',transport:{provider:'openwa'}})
+    const q={select:vi.fn(),eq:vi.fn(),maybeSingle:vi.fn()}
+    q.select.mockReturnValue(q);q.eq.mockReturnValue(q)
+    q.maybeSingle.mockResolvedValue({data:{id:'openwa-1',provider:'openwa',status:'ready',archived_at:null},error:null})
+    h.admin.mockReturnValue({from:()=>q})
+    h.core.mockResolvedValue({messageId:'local-1',whatsappMessageId:'native-1'})
+    const fence=vi.fn(async()=>undefined)
+    await engineSendText({...base,aiAgentRunId:undefined,engineIdempotencyKey:'task:synthetic',workload:'agent',
+      connectionId:'openwa-1',expectedProvider:'openwa',beforeOpenWATaskDispatch:fence})
+    expect(h.core).toHaveBeenCalledWith(expect.anything(),base.accountId,expect.objectContaining({
+      beforeOpenWATaskDispatch:fence,workload:'agent',engineIdempotencyKey:'task:synthetic',
+    }))
+  })
+})
