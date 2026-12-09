@@ -64,8 +64,8 @@ BEGIN
 
  SELECT user_id INTO owner_b FROM public.profiles
    WHERE account_id=current_setting('sof103.b')::uuid AND account_role='owner' LIMIT 1;
- SELECT version INTO previous_policy_version FROM public.whatsapp_openwa_policy_versions
-   WHERE is_current IS TRUE LIMIT 1;
+ SELECT p.version INTO previous_policy_version FROM public.whatsapp_openwa_policy_versions p
+   WHERE p.is_current IS TRUE LIMIT 1;
  UPDATE public.whatsapp_openwa_policy_versions SET is_current=false WHERE is_current IS TRUE;
  INSERT INTO public.whatsapp_openwa_policy_versions(version,digest,approved_at,approval_ref,is_current)
  VALUES(version,repeat('d',64),clock_timestamp(),'SOF103-race-rollback-only',true);
