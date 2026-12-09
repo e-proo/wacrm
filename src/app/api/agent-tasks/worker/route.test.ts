@@ -45,7 +45,7 @@ beforeEach(() => {
       else throw new Error('Unexpected query scope')
       return this
     },
-    maybeSingle() { return Promise.resolve({data:{task_worker_enabled:true},error:null}) },
+    maybeSingle() { return Promise.resolve({data:{task_worker_enabled:true,outbound_task_delivery_enabled:false,kill_switch:false},error:null}) },
     in() { return this },
     limit() {
       if (name === 'ai_agent_runs') return Promise.resolve({data:[{status:'queued'}],error:null})
@@ -62,6 +62,7 @@ describe('OW14-W04 tenant-safe worker status', () => {
     const body = await response.json()
     expect(body).toMatchObject({
       enabled:true,
+      accountReadiness:{state:'attention_required',workerEnabled:true,outboundEnabled:false,killSwitch:false,reasons:['account_outbound_disabled']},
       scheduler:{state:'healthy',tickCount:123,source:'shared_test_database_heartbeat'},
       tasks:{queued:1},
       outbound:{queued:1},

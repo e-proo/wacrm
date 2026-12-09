@@ -1,0 +1,3 @@
+# SOF-104 — observed readiness foundation
+Read-only contract only. Existing scheduler heartbeat remains the source of runtime observations. No second scheduler, queue, lease or start action. A nominal status does not authorize sending; Pilot off is an independent mode, not a failure. Unknown observations are displayed explicitly. Existing worker controls and reconciliation remain authoritative.
+Next: authenticated tenant-scoped projection from existing runtime policy, task controls and current session guardrails; validate stale observation timestamps, scope, concurrent ticks, pause/drain and unknown settlement. Local TEST and managed runbooks must use the existing execution owner; never start a second worker from this component. No production activation or live send.
