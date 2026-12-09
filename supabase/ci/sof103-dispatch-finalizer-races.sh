@@ -7,14 +7,18 @@ tmp="$(mktemp -d)"
 psql_local() { psql "$db" -X -qAt -v ON_ERROR_STOP=1 "$@"; }
 cleanup() {
   if [[ -n "${account:-}" ]]; then
+    # Remove FK dependants before the exact connection, and isolate cleanup
+    # statements so one nonessential cleanup failure cannot skip policy restore.
+    psql_local -c "DELETE FROM wacrm_internal.agent_task_normal_test_reservations WHERE account_id='$account'::uuid;
+      DELETE FROM public.ai_agent_task_outbound_messages WHERE account_id='$account'::uuid;" >/dev/null || true
     psql_local -c "DELETE FROM public.whatsapp_openwa_activation_state WHERE account_id='$account'::uuid;
       DELETE FROM public.whatsapp_openwa_activation_audit WHERE account_id='$account'::uuid;
       DELETE FROM public.whatsapp_openwa_consent_state WHERE account_id='$account'::uuid;
-      DELETE FROM public.whatsapp_openwa_consent_audit WHERE account_id='$account'::uuid;
-      DELETE FROM public.whatsapp_connections WHERE account_id IN ('$account'::uuid,'$account_b'::uuid);
-      DELETE FROM public.whatsapp_openwa_policy_versions WHERE version='$policy_version';
-      UPDATE public.whatsapp_openwa_policy_versions SET is_current=true WHERE version='$previous_policy_version';
-      DELETE FROM auth.users WHERE id IN ('$owner'::uuid,'$owner_b'::uuid,'$viewer'::uuid);" >/dev/null || true
+      DELETE FROM public.whatsapp_openwa_consent_audit WHERE account_id='$account'::uuid;" >/dev/null || true
+    psql_local -c "DELETE FROM public.whatsapp_connections WHERE account_id IN ('$account'::uuid,'$account_b'::uuid);" >/dev/null || true
+    psql_local -c "DELETE FROM public.whatsapp_openwa_policy_versions WHERE version='$policy_version';" >/dev/null || true
+    psql_local -c "UPDATE public.whatsapp_openwa_policy_versions SET is_current=true WHERE version='$previous_policy_version';" >/dev/null || true
+    psql_local -c "DELETE FROM auth.users WHERE id IN ('$owner'::uuid,'$owner_b'::uuid,'$viewer'::uuid);" >/dev/null || true
   fi
   rm -rf "$tmp"
 }
