@@ -13,6 +13,8 @@ const mocked = vi.hoisted(() => ({
   isTest: vi.fn(),
   transport: vi.fn(),
   preflight: vi.fn(),
+  normalSelected: vi.fn(),
+  normalEnabled: vi.fn(),
   workerEnabled: vi.fn(),
   version: 2,
   taskType: 'coverage.sourcing',
@@ -76,6 +78,10 @@ vi.mock('./test-openwa-task-admission', () => ({
 vi.mock('./operator-controls', () => ({
   isTestAgentTaskWorkerEnabled: mocked.workerEnabled,
 }))
+vi.mock('./normal-test-execution', () => ({
+  normalTestRunSelected: mocked.normalSelected,
+  normalTestExecutionEnabled: mocked.normalEnabled,
+}))
 vi.mock('../runtime/circuit-breaker', () => ({
   assertRuntimeCircuitClosed: mocked.assertCircuit,
   RuntimeCircuitOpenError: class RuntimeCircuitOpenError extends Error {},
@@ -130,6 +136,8 @@ beforeEach(() => {
     connectionId: 'whatsapp-connection', provider: 'openwa',
   })
   mocked.preflight.mockResolvedValue(null)
+  mocked.normalSelected.mockResolvedValue(false)
+  mocked.normalEnabled.mockReturnValue(false)
   mocked.workerEnabled.mockResolvedValue(true)
   mocked.claim.mockResolvedValue('claimed')
   mocked.loadRevision.mockResolvedValue({ ok: true, revision: { id: 'revision' } })
@@ -161,6 +169,21 @@ describe('TEST outbound transport binding, separate from AI model provider', () 
       workerId: 'worker-disabled', limit: 1,
     })
     expect(result).toMatchObject({ scanned: 1, gated: 1, attempted: 0, sent: 0 })
+    expect(mocked.claim).not.toHaveBeenCalled()
+    expect(mocked.reserve).not.toHaveBeenCalled()
+    expect(mocked.delivery).not.toHaveBeenCalled()
+  })
+
+  it('does not consume a Run attempt for a sticky normal-mode scope when rollout is switched off', async () => {
+    mocked.isTest.mockReturnValue(true)
+    mocked.normalSelected.mockResolvedValue(true)
+    mocked.normalEnabled.mockReturnValue(false)
+    const result = await processAgentTaskOutboundRunQueue({
+      workerId: 'normal-test-disabled', limit: 1,
+    })
+    expect(result).toMatchObject({ scanned: 1, gated: 1, attempted: 0, sent: 0 })
+    expect(mocked.normalSelected).toHaveBeenCalledWith(expect.anything(), 'account', 'run')
+    expect(mocked.preflight).not.toHaveBeenCalled()
     expect(mocked.claim).not.toHaveBeenCalled()
     expect(mocked.reserve).not.toHaveBeenCalled()
     expect(mocked.delivery).not.toHaveBeenCalled()
