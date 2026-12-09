@@ -135,7 +135,6 @@ BEGIN
  FOR UPDATE;
  IF NOT FOUND OR v_run.run_mode IS DISTINCT FROM 'outbound'
    OR v_run.status IS DISTINCT FROM 'claimed' OR v_run.claimed_by IS DISTINCT FROM p_worker_id
-   OR v_run.lease_expires_at IS NULL OR v_run.lease_expires_at<=pg_catalog.clock_timestamp()
  THEN RETURN 'run_state_changed'; END IF;
 
  SELECT * INTO v_task FROM public.ai_agent_tasks
@@ -168,9 +167,9 @@ BEGIN
  IF NOT FOUND THEN RAISE EXCEPTION 'NORMAL_TEST_PRECLAIM_TARGET_TRANSITION_FAILED'; END IF;
 
  PERFORM public.append_agent_task_event(
-   p_account_id,v_task.id,v_target.id,v_run.id,'message.preclaim_denied','service',p_worker_id,
+   p_account_id,v_task.id,v_target.id,v_run.id,'message.pre_dispatch_denied','service',p_worker_id,
    pg_catalog.jsonb_build_object('reservation_id',v_outbound.id,'reason_code',p_reason_code,
-     'provider_dispatch_attempted',false,'retry_allowed',false)
+     'denial_stage','preclaim','provider_dispatch_attempted',false,'retry_allowed',false)
  );
  RETURN 'finalized';
 END

@@ -206,7 +206,7 @@ race sof103-dispatch-before-revoke \
   "BEGIN; SET ROLE service_role; SELECT public.begin_normal_test_agent_task_dispatch_v1('$account'::uuid,'$run_dispatch'::uuid,'$reservation_dispatch'::uuid,'sof103-w07-worker','$contact'::uuid,'$conversation'::uuid,'$connection'::uuid,'$channel'::uuid,'$membership'::uuid,decode(repeat('a',64),'hex')); SELECT pg_sleep(2); COMMIT;" \
   sof103-owner-revoke-after-dispatch \
   "BEGIN; SET ROLE service_role; SELECT public.set_openwa_operational_consent('$account'::uuid,'$owner'::uuid,'revoke',NULL,NULL,3,gen_random_uuid()); COMMIT;" \
-  "updated"
+  '"updated": true'
 [[ "$(psql_local -c "SELECT dispatch_started_at IS NOT NULL FROM wacrm_internal.agent_task_normal_test_reservations WHERE reservation_id='$reservation_dispatch'::uuid")" == "t" ]]
 reset_dispatch_marker
 
@@ -227,7 +227,7 @@ race sof103-dispatch-before-disable \
   "BEGIN; SET ROLE service_role; SELECT public.begin_normal_test_agent_task_dispatch_v1('$account'::uuid,'$run_dispatch'::uuid,'$reservation_dispatch'::uuid,'sof103-w07-worker','$contact'::uuid,'$conversation'::uuid,'$connection'::uuid,'$channel'::uuid,'$membership'::uuid,decode(repeat('a',64),'hex')); SELECT pg_sleep(2); COMMIT;" \
   sof103-session-disable-after-dispatch \
   "BEGIN; SET ROLE service_role; SELECT public.set_openwa_operational_activation('$account'::uuid,'$connection'::uuid,'$owner'::uuid,'disabled',5,gen_random_uuid()); COMMIT;" \
-  "updated"
+  '"updated": true'
 [[ "$(psql_local -c "SELECT dispatch_started_at IS NOT NULL FROM wacrm_internal.agent_task_normal_test_reservations WHERE reservation_id='$reservation_dispatch'::uuid")" == "t" ]]
 
 # SOF-112: preclaim finalizer wins the reservation row lock; concurrent claim
