@@ -5,6 +5,7 @@ import { RefreshCw, ShieldAlert, Send, Settings2, Square, Play, CheckCircle2, XC
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
+import { OperationStatus } from '@/components/ui/operation-status'
 import { AgentTaskMultiContactPicker } from './agent-task-contact-picker'
 import { AgentTaskCutoverControls } from './agent-task-cutover-controls'
 import type { SchedulerPulse } from '@/lib/ai/tasks/scheduler-health'
@@ -63,8 +64,9 @@ interface WorkerStatus {
   enabled: boolean
   scheduler: SchedulerPulse
   schedulerUnavailable: boolean
+  accountReadiness?: { workerEnabled: boolean | null; outboundEnabled: boolean | null; killSwitch: boolean | null }
   tasks: { queued: number; running: number; paused: number; scheduled: number; validating: number }
-  outbound: { queued: number; inFlight: number }
+  outbound: { queued: number; inFlight: number; reconciliation?: number }
   scannedAt: string
   truncated: boolean
 }
@@ -272,24 +274,21 @@ export function AgentTasksPanel() {
     }
   }, [scanWorker])
 
-  async function toggleWorker() {
-    if (!workerStatus || workerBusy) return
-    const action = workerStatus.enabled ? 'stop' : 'start'
-    if (!window.confirm(action === 'stop'
-      ? 'إيقاف التقاط أعمال جديدة لهذا الحساب؟ لا يمكن التراجع عن رسائل بدأ إرسالها بالفعل.'
-      : 'تشغيل العامل لهذا الحساب؟ قد يبدأ تنفيذ المهام المعلّقة وإرسال رسائل الموافَق عليها فورًا.')) return
+  async function pauseWorker() {
+    if (!workerStatus?.enabled || workerBusy) return
+    if (!window.confirm('إيقاف التقاط أعمال جديدة لهذا الحساب؟ الأعمال التي بدأت بالفعل تستمر أو تدخل مسار المصالحة؛ لن تُحذف نتائجها.')) return
     setWorkerBusy(true)
     setWorkerError(null)
     try {
       const snapshot = await loadResponse<WorkerStatus>(await fetch('/api/agent-tasks/worker', {
         method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ action }),
+        body: JSON.stringify({ action: 'stop' }),
       }))
       setWorkerStatus(snapshot)
-      setSuccess(action === 'stop' ? 'تم إيقاف بدء مهام جديدة لهذا الحساب.' : 'تم السماح للعامل بالعمل لهذا الحساب.')
+      setSuccess('تم إيقاف التقاط مهام جديدة لهذا الحساب.')
       await reload()
     } catch (cause) {
-      setWorkerError(cause instanceof Error ? cause.message : 'تعذّر التحكم في العامل.')
+      setWorkerError(cause instanceof Error ? cause.message : 'تعذّر إيقاف العامل.')
     } finally { setWorkerBusy(false) }
   }
 
@@ -640,25 +639,48 @@ export function AgentTasksPanel() {
           </p>}
           {workerStatus ? (
             <div className="space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/20 p-3">
-                <div className="flex items-center gap-2">
-                  <Activity className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
-                  <span className="text-sm font-medium">نبضات جدولة TEST</span>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <div className="min-w-0 rounded-lg border bg-muted/20 p-3">
+                  <div className="mb-2 flex items-center gap-2 text-sm font-medium">
+                    <Activity className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                    نبضات جدولة TEST
+                  </div>
+                  <OperationStatus
+                    tone={workerStatus.scheduler.state === 'healthy' ? 'positive' : workerStatus.scheduler.state === 'stopped' ? 'blocked' : 'attention'}
+                    label={workerStatus.scheduler.state === 'healthy' ? 'نشاط حديث'
+                      : workerStatus.scheduler.state === 'delayed' ? 'تأخر أو تعثر'
+                      : workerStatus.scheduler.state === 'stopped' ? 'توقفت النبضات'
+                      : workerStatus.scheduler.state === 'missing' ? 'لم تُسجل نبضات' : 'الحالة غير مؤكدة'}
+                    description="مؤشر الجدولة، وليس إذن الإرسال."
+                  />
                 </div>
-                <span role="status" className={
-                  'rounded-full px-3 py-1 text-xs font-medium ' +
-                  (workerStatus.scheduler.state === 'healthy'
-                    ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
-                    : workerStatus.scheduler.state === 'stopped'
-                      ? 'bg-destructive/10 text-destructive'
-                      : 'bg-amber-500/10 text-amber-700 dark:text-amber-400')
-                }>
-                  {workerStatus.scheduler.state === 'healthy' ? 'نشاط حديث'
-                    : workerStatus.scheduler.state === 'delayed' ? 'تنبيه: تأخر أو تعثر'
-                    : workerStatus.scheduler.state === 'stopped' ? 'تحذير: توقفت النبضات'
-                    : workerStatus.scheduler.state === 'missing' ? 'لم تُسجل نبضات'
-                    : 'الحالة غير مؤكدة'}
-                </span>
+                <div className="min-w-0 rounded-lg border bg-muted/20 p-3">
+                  <p className="mb-2 text-sm font-medium">صلاحية عامل الحساب</p>
+                  <OperationStatus
+                    tone={workerStatus.accountReadiness?.workerEnabled === true ? 'positive' : workerStatus.accountReadiness?.workerEnabled === false ? 'blocked' : 'neutral'}
+                    label={workerStatus.accountReadiness?.workerEnabled === true ? 'مسموح'
+                      : workerStatus.accountReadiness?.workerEnabled === false ? 'موقوف' : 'غير مؤكدة'}
+                    description="مستقلة عن نشاط المجدول."
+                  />
+                </div>
+                <div className="min-w-0 rounded-lg border p-3">
+                  <p className="mb-2 text-sm font-medium">بوابة إرسال المهام</p>
+                  <OperationStatus
+                    tone={workerStatus.accountReadiness?.outboundEnabled === true ? 'positive' : workerStatus.accountReadiness?.outboundEnabled === false ? 'blocked' : 'neutral'}
+                    label={workerStatus.accountReadiness?.outboundEnabled === true ? 'مفعّلة'
+                      : workerStatus.accountReadiness?.outboundEnabled === false ? 'معطّلة' : 'غير مؤكدة'}
+                    description="لا تتجاوز موافقة المستهدف أو قيود الجلسة."
+                  />
+                </div>
+                <div className="min-w-0 rounded-lg border p-3">
+                  <p className="mb-2 text-sm font-medium">مفتاح الإيقاف العام</p>
+                  <OperationStatus
+                    tone={workerStatus.accountReadiness?.killSwitch === true ? 'blocked' : workerStatus.accountReadiness?.killSwitch === false ? 'neutral' : 'attention'}
+                    label={workerStatus.accountReadiness?.killSwitch === true ? 'مفعّل'
+                      : workerStatus.accountReadiness?.killSwitch === false ? 'غير مفعّل' : 'غير مؤكد'}
+                    description="الحالة المرصودة من سياسة الحساب."
+                  />
+                </div>
               </div>
               {workerStatus.enabled && workerStatus.scheduler.state !== 'healthy' && (
                 <div role="alert" className="flex gap-2 rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-sm text-amber-800 dark:text-amber-300">
@@ -675,7 +697,7 @@ export function AgentTasksPanel() {
                   </span>
                 </div>
               )}
-              <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
+              <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-3">
                 <div className="rounded-md border p-2">
                   <p className="text-muted-foreground">آخر نجاح</p>
                   <p className="mt-1 font-medium">{workerStatus.scheduler.secondsSinceSuccess === null
@@ -692,15 +714,12 @@ export function AgentTasksPanel() {
                   <p className="text-muted-foreground">إخفاقات متتالية</p>
                   <p className="mt-1 font-medium" dir="ltr">{workerStatus.scheduler.consecutiveFailures}</p>
                 </div>
-                <div className="rounded-md border p-2">
-                  <p className="text-muted-foreground">صلاحية الحساب</p>
-                  <p className="mt-1 font-medium">{workerStatus.enabled ? 'مسموح' : 'موقوف'}</p>
-                </div>
               </div>
               <p className="text-xs text-muted-foreground">
                 انتظار: {workerStatus.tasks.queued} · تنفيذ: {workerStatus.tasks.running} ·
                 توقف مؤقت: {workerStatus.tasks.paused} · جدولة: {workerStatus.tasks.scheduled} ·
-                Outbound انتظار: {workerStatus.outbound.queued} · Outbound معالجة: {workerStatus.outbound.inFlight}
+                Outbound محجوز: {workerStatus.outbound.queued} · قيد الإرسال: {workerStatus.outbound.inFlight} ·
+                تحتاج مصالحة: {workerStatus.outbound.reconciliation ?? 'غير متاح'}
                 {workerStatus.truncated ? ' · الفحص يعرض أول 1000 سجل فقط' : ''}
               </p>
               <p className="text-xs text-muted-foreground">
@@ -709,16 +728,22 @@ export function AgentTasksPanel() {
               </p>
               <p className="text-xs text-muted-foreground">
                 المصدر: نبضات TEST المشتركة في قاعدة البيانات؛ لا تحدد ما إذا كان المنفذ Docker أو Windows أو GitHub.
-                زر التشغيل/الإيقاف يخص هذا الحساب ولا يوقف حاوية Docker.
+                زر الإيقاف يخص صلاحية التقاط مهام هذا الحساب؛ لا يوقف حاوية Docker ولا يلغي العمل الجاري.
               </p>
             </div>
           ) : !workerError ? <p className="text-xs text-muted-foreground">جارٍ التحقق من حالة العامل...</p> : null}
-          <div className="flex flex-wrap gap-2">
-            <Button type="button" size="sm" variant={workerStatus?.enabled ? 'destructive' : 'default'}
-              disabled={workerBusy || !workerStatus} onClick={() => void toggleWorker()}>
-              {workerStatus?.enabled ? <Square className="ms-2 h-4 w-4" /> : <Play className="ms-2 h-4 w-4" />}
-              {workerStatus?.enabled ? 'إيقاف العامل' : 'تشغيل العامل'}
-            </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            {workerStatus?.enabled ? (
+              <Button type="button" size="sm" variant="destructive"
+                disabled={workerBusy} onClick={() => void pauseWorker()}>
+                <Square className="ms-2 h-4 w-4" />
+                إيقاف التقاط مهام جديدة
+              </Button>
+            ) : (
+              <p className="text-xs text-muted-foreground">
+                العامل موقوف لهذا الحساب؛ الاستئناف يتطلب بوابة تشغيل منضبطة وموافقة مستقلة.
+              </p>
+            )}
             <Button type="button" size="sm" variant="outline" disabled={workerBusy}
               onClick={() => void scanWorker()}>
               <ScanSearch className="ms-2 h-4 w-4" />
