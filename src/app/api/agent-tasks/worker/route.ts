@@ -3,6 +3,7 @@ import { requireAgentCapability, toErrorResponse } from '@/lib/auth/account'
 import { supabaseAdmin } from '@/lib/ai/admin-client'
 import { isOpenWATestProject } from '@/lib/whatsapp/transport/guardrails'
 import { evaluateSchedulerPulse } from '@/lib/ai/tasks/scheduler-health'
+import { evaluateAccountTaskReadiness } from '@/lib/ai/tasks/task-readiness'
 
 export const runtime = 'nodejs'
 const noStore = { 'Cache-Control': 'private, no-store, max-age=0' }
@@ -16,24 +17,24 @@ async function status(accountId: string) {
   const [
     { data: policy, error: pe },
     { data: tasks, error: te },
-    { data: outbound, error: re },
+    { data: outbound, error: oe },
     { data: health, error: he },
   ] = await Promise.all([
-    db.from('ai_runtime_policies').select('task_worker_enabled')
+    db.from('ai_runtime_policies').select('task_worker_enabled,outbound_task_delivery_enabled,kill_switch')
       .eq('account_id', accountId).maybeSingle(),
     db.from('ai_agent_tasks').select('status')
       .eq('account_id', accountId)
       .in('status', ['queued', 'scheduled', 'validating', 'running', 'paused'])
       .limit(1000),
-    db.from('ai_agent_runs').select('status')
-      .eq('account_id', accountId).eq('run_mode', 'outbound')
-      .in('status', ['queued', 'claimed', 'running'])
+    db.from('ai_agent_task_outbound_messages').select('status')
+      .eq('account_id', accountId)
+      .in('status', ['reserved', 'sending', 'requires_reconciliation'])
       .limit(1000),
     // Existing SCH-4 RPC: tenant-scoped schedule metrics + one redacted
     // global TEST heartbeat. Never query another account's task rows.
     db.rpc('inspect_agent_task_schedule_health', { p_account_id: accountId }),
   ])
-  if (pe || te || re) throw pe ?? te ?? re
+  if (pe || te || oe) throw pe ?? te ?? oe
   // A heartbeat read failure must not prevent an admin from stopping new
   // work for this account. Report unknown rather than a stale green signal.
   const schedulerUnavailable = Boolean(he || !health || typeof health !== 'object' || Array.isArray(health))
@@ -42,15 +43,24 @@ async function status(accountId: string) {
     const key = task.status as keyof typeof counts
     if (key in counts) counts[key] += 1
   }
+  const scheduler = evaluateSchedulerPulse(schedulerUnavailable ? null : health)
+  const observed = (value: unknown) => typeof value === 'boolean' ? value : null
   return {
+    // Preserve the historic control behavior; do not present it as observed policy.
     enabled: policy?.task_worker_enabled !== false,
-    scheduler: evaluateSchedulerPulse(schedulerUnavailable ? null : health),
+    scheduler,
+    accountReadiness: evaluateAccountTaskReadiness({
+      pulse: scheduler,
+      workerEnabled: observed(policy?.task_worker_enabled),
+      outboundEnabled: observed(policy?.outbound_task_delivery_enabled),
+      killSwitch: observed(policy?.kill_switch),
+    }),
     schedulerUnavailable,
     tasks: counts,
     outbound: {
-      queued: (outbound ?? []).filter(row => row.status === 'queued').length,
-      inFlight: (outbound ?? []).filter(row =>
-        row.status === 'claimed' || row.status === 'running').length,
+      queued: (outbound ?? []).filter(row => row.status === 'reserved').length,
+      inFlight: (outbound ?? []).filter(row => row.status === 'sending').length,
+      reconciliation: (outbound ?? []).filter(row => row.status === 'requires_reconciliation').length,
     },
     scannedAt: new Date().toISOString(),
     // Bounded scan. Avoid pretending counts are exhaustive if >1000.
@@ -66,25 +76,30 @@ export async function GET() {
   } catch (error) { return toErrorResponse(error) }
 }
 
-/** Per-account durable switch. A STOP prevents new claims; an already
- * provider-dispatched message must finish/reconcile. Never touches WhatsApp
- * sessions, approvals or account's other runtime policy gates.
+/** Per-account emergency pause. It blocks future claims through the existing
+ * durable policy RPC; it does not stop a process or cancel in-flight work.
+ * Resume/start is deliberately excluded from this readiness endpoint because
+ * it can release queued work and requires a separate controlled-rollout gate.
  */
 export async function POST(request: Request) {
   try {
     if (!isOpenWATestProject()) return deny('Worker controls are TEST only', 'TEST_ONLY', 403)
     const ctx = await requireAgentCapability('agents.manage_tasks')
     const body: unknown = await request.json().catch(() => null)
-    if (!body || typeof body !== 'object' || Array.isArray(body) ||
-        !('action' in body) ||
-        !['start', 'stop'].includes(String(body.action))) {
+    if (!body || typeof body !== 'object' || Array.isArray(body) || !('action' in body)) {
       return deny('Invalid worker control action', 'INVALID_ACTION', 400)
     }
-    const desired = body.action === 'start'
+    if (body.action === 'start') {
+      return deny('Worker resume requires a separate controlled-rollout gate',
+        'RESUME_REQUIRES_CONTROLLED_ROLLOUT', 409)
+    }
+    if (body.action !== 'stop') {
+      return deny('Only the emergency STOP action is supported', 'INVALID_ACTION', 400)
+    }
     const { data, error } = await supabaseAdmin().rpc('set_agent_task_worker_enabled', {
       p_account_id: ctx.accountId,
       p_actor_user_id: ctx.userId,
-      p_enabled: desired,
+      p_enabled: false,
     })
     if (error) throw error
     const result = data as { updated?: boolean; reason?: string } | null
