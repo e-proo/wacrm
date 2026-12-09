@@ -17,7 +17,7 @@ async function status(accountId: string) {
   const [
     { data: policy, error: pe },
     { data: tasks, error: te },
-    { data: outbound, error: re },
+    { data: outbound, error: oe },
     { data: health, error: he },
   ] = await Promise.all([
     db.from('ai_runtime_policies').select('task_worker_enabled,outbound_task_delivery_enabled,kill_switch')
@@ -26,15 +26,15 @@ async function status(accountId: string) {
       .eq('account_id', accountId)
       .in('status', ['queued', 'scheduled', 'validating', 'running', 'paused'])
       .limit(1000),
-    db.from('ai_agent_runs').select('status')
-      .eq('account_id', accountId).eq('run_mode', 'outbound')
-      .in('status', ['queued', 'claimed', 'running'])
+    db.from('ai_agent_task_outbound_messages').select('status')
+      .eq('account_id', accountId)
+      .in('status', ['reserved', 'sending', 'requires_reconciliation'])
       .limit(1000),
     // Existing SCH-4 RPC: tenant-scoped schedule metrics + one redacted
     // global TEST heartbeat. Never query another account's task rows.
     db.rpc('inspect_agent_task_schedule_health', { p_account_id: accountId }),
   ])
-  if (pe || te || re) throw pe ?? te ?? re
+  if (pe || te || oe) throw pe ?? te ?? oe
   // A heartbeat read failure must not prevent an admin from stopping new
   // work for this account. Report unknown rather than a stale green signal.
   const schedulerUnavailable = Boolean(he || !health || typeof health !== 'object' || Array.isArray(health))
@@ -58,9 +58,9 @@ async function status(accountId: string) {
     schedulerUnavailable,
     tasks: counts,
     outbound: {
-      queued: (outbound ?? []).filter(row => row.status === 'queued').length,
-      inFlight: (outbound ?? []).filter(row =>
-        row.status === 'claimed' || row.status === 'running').length,
+      queued: (outbound ?? []).filter(row => row.status === 'reserved').length,
+      inFlight: (outbound ?? []).filter(row => row.status === 'sending').length,
+      reconciliation: (outbound ?? []).filter(row => row.status === 'requires_reconciliation').length,
     },
     scannedAt: new Date().toISOString(),
     // Bounded scan. Avoid pretending counts are exhaustive if >1000.
