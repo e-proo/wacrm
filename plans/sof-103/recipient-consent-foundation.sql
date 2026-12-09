@@ -72,7 +72,7 @@ DECLARE
 BEGIN
   IF p_account IS NULL OR p_contact IS NULL OR p_connection IS NULL
     OR p_channel IS NULL OR p_membership IS NULL OR p_actor IS NULL OR p_request IS NULL
-    OR p_expected_revision IS NULL OR p_expected_revision<0
+    OR p_expected_revision IS NULL OR p_expected_revision<0 OR p_expected_revision>=2147483647
     OR p_action IS NULL OR p_action NOT IN ('grant','revoke')
     OR (p_action='grant' AND (p_identity_fingerprint IS NULL
       OR pg_catalog.octet_length(p_identity_fingerprint)<>32
@@ -85,8 +85,9 @@ BEGIN
     AND p.user_id=p_actor AND p.account_role::text IN ('owner','admin'))
   THEN RETURN pg_catalog.jsonb_build_object('updated',false,'reason','actor_forbidden'); END IF;
 
-  -- Serialize request identity and revisions per account. No cross-account lock,
-  -- no lock on delivery workers or provider I/O. Repeat role check after waiting.
+  -- Serialize request identity and revisions per account (hash collisions can
+  -- only serialize unrelated evidence writes). No provider I/O under this lock.
+  -- Repeat role check after waiting.
   PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('sof103-evidence:'||p_account::text));
   IF NOT EXISTS (SELECT 1 FROM public.profiles p WHERE p.account_id=p_account
     AND p.user_id=p_actor AND p.account_role::text IN ('owner','admin'))
