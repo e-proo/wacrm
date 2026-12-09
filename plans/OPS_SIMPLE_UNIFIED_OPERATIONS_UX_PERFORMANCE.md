@@ -122,6 +122,9 @@ Evidence record: [WACRM — Local UI QA Results — 2026-12-09](https://linear.a
 - No live WhatsApp sends, worker activation, Production deployment, Production DB/configuration change or broad permission change is authorized by this checkpoint.
 - Linear governance policy: [plans/LINEAR_GOVERNANCE_AND_DELIVERY_POLICIES.md](LINEAR_GOVERNANCE_AND_DELIVERY_POLICIES.md).
 
+
+
+Local QA evidence is also versioned at [`plans/OPS_SIMPLE_2026-12-09_LOCAL_UI_QA_EVIDENCE.md`](OPS_SIMPLE_2026-12-09_LOCAL_UI_QA_EVIDENCE.md).
 ## 9. Documentation maintenance rule
 
 This file is the execution plan, not the evidence ledger. Record dated evidence here and in the linked Linear issues; keep historical checkpoints intact and add newer corrections rather than silently rewriting past observations. Keep the current branch/HEAD and each evidence level explicit.
