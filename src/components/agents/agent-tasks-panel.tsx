@@ -66,7 +66,7 @@ interface WorkerStatus {
   schedulerUnavailable: boolean
   accountReadiness?: { workerEnabled: boolean | null; outboundEnabled: boolean | null; killSwitch: boolean | null }
   tasks: { queued: number; running: number; paused: number; scheduled: number; validating: number }
-  outbound: { queued: number; inFlight: number }
+  outbound: { queued: number; inFlight: number; reconciliation: number }
   scannedAt: string
   truncated: boolean
 }
@@ -718,7 +718,8 @@ export function AgentTasksPanel() {
               <p className="text-xs text-muted-foreground">
                 انتظار: {workerStatus.tasks.queued} · تنفيذ: {workerStatus.tasks.running} ·
                 توقف مؤقت: {workerStatus.tasks.paused} · جدولة: {workerStatus.tasks.scheduled} ·
-                Outbound انتظار: {workerStatus.outbound.queued} · Outbound معالجة: {workerStatus.outbound.inFlight}
+                Outbound محجوز: {workerStatus.outbound.queued} · قيد الإرسال: {workerStatus.outbound.inFlight} ·
+                تحتاج مصالحة: {workerStatus.outbound.reconciliation}
                 {workerStatus.truncated ? ' · الفحص يعرض أول 1000 سجل فقط' : ''}
               </p>
               <p className="text-xs text-muted-foreground">
