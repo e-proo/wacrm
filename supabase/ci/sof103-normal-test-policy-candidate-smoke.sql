@@ -1,8 +1,6 @@
--- No-send candidate DDL test, disposable local CI only.
+-- No-send acceptance test of installed migration 246, disposable local CI only.
 \set ON_ERROR_STOP on
 BEGIN;
-\ir ../../plans/sof-103/normal-test-policy-candidate.sql
-\ir ../../plans/sof-103/normal-test-execution-candidate.sql
 \ir sof103-recipient-consent-fixture.sql
 DO $acl$
 DECLARE t text:='wacrm_internal.agent_task_normal_test_scope';
@@ -112,6 +110,8 @@ BEGIN
  -- Real versioned SQL execution with the ordinary budget trigger, no provider I/O.
  SET LOCAL ROLE service_role;
  IF public.agent_task_normal_test_selected(a,run) IS DISTINCT FROM true THEN RAISE EXCEPTION 'normal selection missing'; END IF;
+ result:=public.reserve_agent_task_outbound_message(run,'coverage.sourcing_message',1,'text','synthetic legacy attempt',NULL,NULL,'[]',0,60,1440,true);
+ IF result->>'reason' IS DISTINCT FROM 'normal_test_reserve_required' THEN RAISE EXCEPTION 'legacy reserve fallback accepted: %',result; END IF;
  result:=public.reserve_normal_test_agent_task_outbound_message_v1(run,'coverage.sourcing_message',1,'text',
    'synthetic no-send fixture',NULL,NULL,'[]',0,60,1440,true,conn,ch,m,fp);
  IF result->>'reserved' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'normal reserve failed: %',result; END IF;
@@ -142,6 +142,8 @@ BEGIN
  IF public.begin_normal_test_agent_task_dispatch_v1(a,run,reservation,'sof103-ci-worker',c,cv,conn,ch,m,fp)
   IS DISTINCT FROM 'normal_test_consent_revision_changed_or_dispatch_started' THEN RAISE EXCEPTION 'duplicate dispatch admitted'; END IF;
  RESET ROLE;
+ IF (SELECT count(*) FROM wacrm_internal.agent_task_normal_test_reservations WHERE account_id=a)<>1
+ THEN RAISE EXCEPTION 'duplicate marker'; END IF;
  IF public.preview_agent_task_normal_test_stage('dispatch',a,run,reservation,'sof103-ci-worker',c,cv,conn,ch,m,fp)
   IS DISTINCT FROM 'normal_test_scope_evidence_current' THEN RAISE EXCEPTION 'exact dispatch preview failed'; END IF;
  IF public.preview_agent_task_normal_test_stage('dispatch',a,run,reservation,'foreign-worker',c,cv,conn,ch,m,fp)
