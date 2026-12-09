@@ -727,7 +727,7 @@ export function AgentTasksPanel() {
               </p>
               <p className="text-xs text-muted-foreground">
                 المصدر: نبضات TEST المشتركة في قاعدة البيانات؛ لا تحدد ما إذا كان المنفذ Docker أو Windows أو GitHub.
-                زر التشغيل/الإيقاف يخص هذا الحساب ولا يوقف حاوية Docker.
+                زر الإيقاف يخص صلاحية التقاط مهام هذا الحساب؛ لا يوقف حاوية Docker ولا يلغي العمل الجاري.
               </p>
             </div>
           ) : !workerError ? <p className="text-xs text-muted-foreground">جارٍ التحقق من حالة العامل...</p> : null}
