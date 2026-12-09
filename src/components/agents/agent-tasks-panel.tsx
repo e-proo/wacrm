@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { AgentTaskMultiContactPicker } from './agent-task-contact-picker'
+import { AgentTaskRecipientConsentEditor } from './agent-task-recipient-consent-editor'
 import { AgentTaskCutoverControls } from './agent-task-cutover-controls'
 import type { SchedulerPulse } from '@/lib/ai/tasks/scheduler-health'
 
@@ -598,6 +599,12 @@ export function AgentTasksPanel() {
             disabled={loading || busy}
             onEligibilityChange={setContactEligible}
           />
+          {selectedProvider === 'openwa' && selectedConnection !== 'latest' && selectedContactIds.length > 0 ? (
+            <AgentTaskRecipientConsentEditor
+              key={selectedConnection + ':' + selectedContactIds.join(',')}
+              contactIds={selectedContactIds} connectionId={selectedConnection} disabled={loading || busy}
+            />
+          ) : null}
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="space-y-1 text-sm">
               <span className="font-medium">عدد الأرقام المختارة</span>

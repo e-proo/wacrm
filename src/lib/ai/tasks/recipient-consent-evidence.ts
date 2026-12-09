@@ -21,16 +21,18 @@ const knownReasons = new Set<string>([
   'recipient_identity_unverified','recipient_consent_evidence_current',
 ])
 
-/**
- * Server-side evidence reader for the future reserve/claim/dispatch contract.
- * Not authorization. No provider send/lookup, no consent write, no legacy
- * fallback. Requires exact frozen CRM conversation and current Inbox membership.
- * Not yet called by the task worker: existing SQL still forbids first touch
- * outside Pilot, so positive evidence must not consume a Task attempt.
- */
-export async function inspectFrozenTaskRecipientConsent(
+type ScopeResult = {
+  p_account: string; p_contact: string; p_connection: string
+  p_channel: string; p_membership: string; p_identity_fingerprint: string
+}
+
+type ScopeFailure = Exclude<TaskConsentEvidenceReason,
+  'recipient_consent_required' | 'recipient_consent_expired' | 'recipient_consent_revoked' | 'recipient_consent_evidence_current'>
+
+/** Trusted server resolver shared by evidence reads and writes; no provider dispatch. */
+export async function resolveFrozenTaskConsentScope(
   db: SupabaseClient, input: FrozenTaskRecipient,
-): Promise<TaskConsentEvidenceReason> {
+): Promise<ScopeResult | ScopeFailure> {
   if (!isOpenWATestProject()) return 'normal_test_policy_not_enabled'
   const {accountId,contactId,conversationId,connectionId} = input
   if (!accountId || !contactId || !conversationId || !connectionId) return 'recipient_identity_unverified'
@@ -71,14 +73,25 @@ export async function inspectFrozenTaskRecipientConsent(
       accountId,contactId,connectionId,channelId:m.channel_id,membershipId:m.id,
       sessionSnapshot:m.session_snapshot,instanceSnapshot:m.instance_snapshot,phone,recipient,
     })
-    const {data,error} = await db.rpc('inspect_agent_task_recipient_consent',{
+    return {
       p_account:accountId,p_contact:contactId,p_connection:connectionId,
       p_channel:m.channel_id,p_membership:m.id,p_identity_fingerprint:'\\x'+fingerprint,
-    })
-    if (error || typeof data !== 'string' || !knownReasons.has(data)) return 'recipient_consent_unavailable'
-    return data as TaskConsentEvidenceReason
+    }
   } catch (error) {
     return error instanceof WhatsAppTransportError && error.code === 'connection_restricted'
       ? 'recipient_identity_unverified' : 'recipient_consent_unavailable'
   }
+}
+
+/** Evidence only. The legacy task admission policy remains authoritative. */
+export async function inspectFrozenTaskRecipientConsent(
+  db: SupabaseClient, input: FrozenTaskRecipient,
+): Promise<TaskConsentEvidenceReason> {
+  const scope = await resolveFrozenTaskConsentScope(db,input)
+  if (typeof scope === 'string') return scope
+  try {
+    const {data,error} = await db.rpc('inspect_agent_task_recipient_consent',scope)
+    if (error || typeof data !== 'string' || !knownReasons.has(data)) return 'recipient_consent_unavailable'
+    return data as TaskConsentEvidenceReason
+  } catch { return 'recipient_consent_unavailable' }
 }
