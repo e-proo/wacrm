@@ -22,7 +22,9 @@ export type TaskReadinessReason =
   | 'account_kill_switch' | 'session_not_ready' | 'session_paused'
   | 'session_circuit_open' | 'task_paused' | 'policy_unobserved'
 
-export function evaluateTaskReadiness(input: TaskReadinessInput) {
+/** Account-level observations: session/task eligibility is deliberately not included. */
+export function evaluateAccountTaskReadiness(input: Pick<TaskReadinessInput,
+  'pulse' | 'workerEnabled' | 'outboundEnabled' | 'killSwitch'>) {
   const reasons: TaskReadinessReason[] = []
   const pulse = input.pulse?.state
   if (pulse === 'stopped') reasons.push('runtime_stopped')
@@ -31,6 +33,21 @@ export function evaluateTaskReadiness(input: TaskReadinessInput) {
   if (input.workerEnabled === false) reasons.push('account_worker_disabled')
   if (input.outboundEnabled === false) reasons.push('account_outbound_disabled')
   if (input.killSwitch === true) reasons.push('account_kill_switch')
+  if ([input.workerEnabled,input.outboundEnabled,input.killSwitch]
+    .some(value => typeof value !== 'boolean')) reasons.push('policy_unobserved')
+  return {
+    state: reasons.length ? 'attention_required' as const : 'signals_nominal' as const,
+    reasons,
+    runtime: pulse ?? 'missing',
+    workerEnabled: input.workerEnabled,
+    outboundEnabled: input.outboundEnabled,
+    killSwitch: input.killSwitch,
+  }
+}
+
+export function evaluateTaskReadiness(input: TaskReadinessInput) {
+  const account = evaluateAccountTaskReadiness(input)
+  const reasons = account.reasons.filter(reason => reason !== 'policy_unobserved') as TaskReadinessReason[]
   if (input.sessionReady === false) reasons.push('session_not_ready')
   if (input.sessionPaused === true) reasons.push('session_paused')
   if (input.circuitOpen === true) reasons.push('session_circuit_open')
@@ -41,7 +58,7 @@ export function evaluateTaskReadiness(input: TaskReadinessInput) {
   return {
     state: reasons.length ? 'attention_required' as const : 'signals_nominal' as const,
     reasons,
-    runtime: pulse ?? 'missing',
+    runtime: account.runtime,
     pilot: input.pilotEnabled === true ? 'on' as const :
       input.pilotEnabled === false ? 'off' as const : 'unknown' as const,
   }

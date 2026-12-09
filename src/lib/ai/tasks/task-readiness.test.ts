@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { evaluateSchedulerPulse } from './scheduler-health'
-import { evaluateTaskReadiness, type TaskReadinessInput } from './task-readiness'
+import { evaluateAccountTaskReadiness, evaluateTaskReadiness, type TaskReadinessInput } from './task-readiness'
 
 const now = Date.parse('2026-12-09T00:00:00Z')
 const nominal: TaskReadinessInput = {
@@ -28,5 +28,16 @@ describe('SOF-104 observed readiness (not send permission)', () => {
   it('does not equate missing observations with enabled policy', () => {
     expect(evaluateTaskReadiness({...nominal,pulse:null,workerEnabled:null,pilotEnabled:null}))
       .toMatchObject({state:'attention_required',pilot:'unknown',reasons:['runtime_unobserved','policy_unobserved']})
+  })
+})
+
+describe('SOF-104 account-only readiness', () => {
+  it('reports observed independent account signals without requiring a session', () => {
+    expect(evaluateAccountTaskReadiness(nominal)).toMatchObject({state:'signals_nominal',
+      workerEnabled:true,outboundEnabled:true,killSwitch:false,reasons:[]})
+  })
+  it('never substitutes the historic worker default for absent observed policy', () => {
+    expect(evaluateAccountTaskReadiness({...nominal,workerEnabled:null,outboundEnabled:null,killSwitch:null}))
+      .toMatchObject({state:'attention_required',reasons:['policy_unobserved'],workerEnabled:null})
   })
 })
