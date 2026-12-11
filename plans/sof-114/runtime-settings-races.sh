@@ -57,3 +57,24 @@ race settings-first "$(settings "$admin" '{"daily_input_token_budget":44}')" "$s
 [[ "$(sql -c "select count(*) from public.ai_runtime_policies where account_id='$account' and not task_worker_enabled and daily_input_token_budget=44 and daily_output_token_budget=42")" == 1 ]]
 [[ "$(sql -c "select count(*) from public.ai_agent_task_worker_control_events where account_id='$account' and not enabled")" == 3 ]]
 echo 'PASS first-row single audit, disjoint updates, both STOP orderings'
+
+# Membership revocation wins: a trusted fixture administrator changes the
+# profile in session A; the settings RPC in B waits on that same row, must
+# reject the newly revoked admin with its own forbidden error (not an ACL
+# failure elsewhere). No service_role grant to account_role is needed.
+PGAPPNAME=sof114-membership-A sql -c "begin; update public.profiles set account_role='viewer' where user_id='$admin' and account_id='$account'; select pg_sleep(8); commit;" > "$tmp/member-a" &
+pid_a=$!
+pids+=("$pid_a")
+wait_event 'sof114-membership-A' "wait_event='PgSleep'"
+PGAPPNAME=sof114-membership-B sql -c "begin; set local role service_role; do \$deny\$ begin
+  perform public.update_account_runtime_settings_v1('$account','$admin','{\"max_runs_per_minute\":99}'::jsonb,false);
+  raise exception 'Revoked admin accepted';
+exception when insufficient_privilege then if SQLERRM <> 'forbidden' then raise; end if; end \$deny\$; commit;" > "$tmp/member-b" &
+pid_b=$!
+pids+=("$pid_b")
+wait_event 'sof114-membership-B' "wait_event_type='Lock'"
+wait "$pid_a"
+wait "$pid_b"
+pids=()
+[[ "$(sql -c "select count(*) from public.ai_runtime_policies where account_id='$account' and not task_worker_enabled and max_runs_per_minute=43")" == 1 ]]
+echo 'PASS membership revocation wins: blocked update rejects stale admin'

@@ -51,6 +51,7 @@ jobs:
         run: |
           set -euo pipefail
           db='postgresql://postgres:postgres@127.0.0.1:54322/postgres'
+          bash -n plans/sof-114/runtime-settings-races.sh
           psql -X -v ON_ERROR_STOP=1 "$db" -1 -f plans/sof-114/runtime-settings-candidate.sql
           psql -X -v ON_ERROR_STOP=1 "$db" -1 -f plans/sof-114/runtime-settings-fixture.sql
           a=$(psql -X -qAt -v ON_ERROR_STOP=1 "$db" -c "select account_id from public.profiles where user_id='00000000-0000-4000-8000-000000001141'")

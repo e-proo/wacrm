@@ -79,6 +79,14 @@ REVOKE ALL ON FUNCTION public.update_account_runtime_settings_v1(uuid,uuid,jsonb
 GRANT EXECUTE ON FUNCTION public.update_account_runtime_settings_v1(uuid,uuid,jsonb,boolean)
   TO service_role;
 
+-- SECURITY INVOKER membership lock requires SELECT on the predicate columns
+-- and UPDATE on at least one column (PostgreSQL SELECT locking-clause ACL).
+-- Hosted TEST already grants service_role table SELECT/UPDATE on profiles;
+-- clean replay does not. Grant the minimum required in the candidate, never
+-- UPDATE on account_role/account_id, never a new browser privilege.
+GRANT SELECT (user_id, account_id, account_role) ON TABLE public.profiles TO service_role;
+GRANT UPDATE (full_name) ON TABLE public.profiles TO service_role;
+
 -- Explicit read contract: clean replay and long-lived TEST have different default grants.
 -- RLS remains unchanged (account admin/owner only). No anonymous read grant.
 GRANT SELECT ON TABLE public.ai_runtime_policies TO authenticated;

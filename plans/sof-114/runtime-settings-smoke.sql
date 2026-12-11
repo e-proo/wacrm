@@ -33,6 +33,18 @@ BEGIN
   IF NOT has_table_privilege('authenticated','public.ai_runtime_policies','SELECT') THEN
     RAISE EXCEPTION 'Read compatibility broken';
   END IF;
+  -- Preflight dependencies of the invoker RPC before testing role behavior.
+  IF NOT has_column_privilege('service_role','public.profiles','user_id','SELECT')
+     OR NOT has_column_privilege('service_role','public.profiles','account_id','SELECT')
+     OR NOT has_column_privilege('service_role','public.profiles','account_role','SELECT')
+     OR NOT has_column_privilege('service_role','public.profiles','full_name','UPDATE')
+     OR NOT has_table_privilege('service_role','public.ai_runtime_policies','SELECT')
+     OR NOT has_table_privilege('service_role','public.ai_runtime_policies','INSERT')
+     OR NOT has_table_privilege('service_role','public.ai_runtime_policies','UPDATE')
+     OR NOT has_table_privilege('service_role','public.ai_agent_task_worker_control_events','SELECT')
+     OR NOT has_table_privilege('service_role','public.ai_agent_task_worker_control_events','INSERT') THEN
+    RAISE EXCEPTION 'Invoker RPC dependency ACL incomplete';
+  END IF;
   IF current_setting('sof114.account_a') = current_setting('sof114.account_b') THEN RAISE EXCEPTION 'Distinct fixture accounts required'; END IF;
   IF NOT EXISTS (SELECT 1 FROM public.profiles WHERE user_id=current_setting('sof114.admin_a')::uuid AND account_id=current_setting('sof114.account_a')::uuid AND account_role IN ('admin','owner')) OR
      NOT EXISTS (SELECT 1 FROM public.profiles WHERE user_id=current_setting('sof114.low_role_a')::uuid AND account_id=current_setting('sof114.account_a')::uuid AND account_role IN ('agent','viewer')) THEN
@@ -98,16 +110,22 @@ BEGIN
   BEGIN
     PERFORM public.update_account_runtime_settings_v1(b,actor,'{}',false);
     RAISE EXCEPTION 'Cross-tenant actor accepted';
-  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  EXCEPTION WHEN insufficient_privilege THEN
+    IF SQLERRM <> 'forbidden' THEN RAISE; END IF;
+  END;
   BEGIN
     PERFORM public.update_account_runtime_settings_v1(a,low_actor,'{}',false);
     RAISE EXCEPTION 'Low role accepted';
-  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  EXCEPTION WHEN insufficient_privilege THEN
+    IF SQLERRM <> 'forbidden' THEN RAISE; END IF;
+  END;
   FOREACH bad IN ARRAY ARRAY['{"task_worker_enabled":true}'::jsonb,'{"outbound_task_delivery_enabled":true}'::jsonb,'{"account_id":"x"}'::jsonb,'{"max_runs_per_minute":1.5}'::jsonb,'{"kill_switch":null}'::jsonb,'{"daily_input_token_budget":-1}'::jsonb] LOOP
     BEGIN
       PERFORM public.update_account_runtime_settings_v1(a,actor,bad,false);
       RAISE EXCEPTION 'Invalid patch accepted';
-    EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
+    EXCEPTION WHEN invalid_parameter_value THEN
+      IF SQLERRM NOT IN ('unsupported_runtime_field','invalid_runtime_boolean','invalid_runtime_number','invalid_runtime_number_range') THEN RAISE; END IF;
+    END;
   END LOOP;
 END $test$;
 RESET ROLE;
