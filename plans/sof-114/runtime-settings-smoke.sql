@@ -62,6 +62,15 @@ BEGIN
 END $test$;
 RESET ROLE;
 SET LOCAL ROLE service_role;
+DO $read_seed$
+BEGIN
+  -- Different tenant row for actual RLS checks; no execution permissions.
+  INSERT INTO public.ai_runtime_policies(account_id,task_worker_enabled,outbound_task_delivery_enabled)
+  VALUES(current_setting('sof114.account_b')::uuid,false,false);
+END
+$read_seed$;
+RESET ROLE;
+SET LOCAL ROLE service_role;
 DO $test$
 DECLARE a uuid:=current_setting('sof114.account_a')::uuid;
         b uuid:=current_setting('sof114.account_b')::uuid;
@@ -101,5 +110,26 @@ BEGIN
     EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
   END LOOP;
 END $test$;
+RESET ROLE;
+SET LOCAL ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub',current_setting('sof114.admin_a'),true);
+DO $read_check$
+BEGIN
+  IF (SELECT count(*) FROM public.ai_runtime_policies WHERE account_id=current_setting('sof114.account_a')::uuid) <> 1 THEN
+    RAISE EXCEPTION 'Own admin read denied';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.ai_runtime_policies WHERE account_id=current_setting('sof114.account_b')::uuid) THEN
+    RAISE EXCEPTION 'Cross-tenant runtime policy visible';
+  END IF;
+END
+$read_check$;
+SELECT set_config('request.jwt.claim.sub',current_setting('sof114.low_role_a'),true);
+DO $read_check$
+BEGIN
+  IF EXISTS (SELECT 1 FROM public.ai_runtime_policies WHERE account_id=current_setting('sof114.account_a')::uuid) THEN
+    RAISE EXCEPTION 'Low-role runtime policy visible';
+  END IF;
+END
+$read_check$;
 RESET ROLE;
 ROLLBACK;

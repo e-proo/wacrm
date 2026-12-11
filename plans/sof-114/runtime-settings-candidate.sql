@@ -79,7 +79,13 @@ REVOKE ALL ON FUNCTION public.update_account_runtime_settings_v1(uuid,uuid,jsonb
 GRANT EXECUTE ON FUNCTION public.update_account_runtime_settings_v1(uuid,uuid,jsonb,boolean)
   TO service_role;
 
--- Deliberately restrict only this table's mutation path. Keep existing SELECT/RLS.
+-- Explicit read contract: clean replay and long-lived TEST have different default grants.
+-- RLS remains unchanged (account admin/owner only). No anonymous read grant.
+GRANT SELECT ON TABLE public.ai_runtime_policies TO authenticated;
+-- Required by the existing server readers and the SECURITY INVOKER settings RPC.
+GRANT SELECT, INSERT, UPDATE ON TABLE public.ai_runtime_policies TO service_role;
+
+-- Deliberately restrict only this table's mutation path. Keep existing RLS.
 REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.ai_runtime_policies FROM PUBLIC, anon, authenticated;
 -- Table-level REVOKE does not revoke explicit column-level ACLs; remove those too.
 DO $acl$

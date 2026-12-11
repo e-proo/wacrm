@@ -32,6 +32,8 @@ jobs:
         run: |
           bash scripts/sof114-inventory.sh > sof114-inventory.txt
           wc -l sof114-inventory.txt
+          # File names only: expose a compact exact-checkout application census in job logs.
+          git grep -l -I -E 'ai_runtime_policies|ai_agent_tasks|ai_agent_runs|ai_outreach_contact_controls' -- src scripts || test "$?" -eq 1
       - uses: actions/upload-artifact@v4
         with:
           name: sof114-reference-inventory
