@@ -60,3 +60,15 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 "$db" -v account_a="$a" -v account_b="$b" -v admin_a=00000000-0000-4000-8000-000000001141 -v low_role_a=00000000-0000-4000-8000-000000001143 -f plans/sof-114/runtime-settings-smoke.sql
           psql -X -v ON_ERROR_STOP=1 "$db" -v account_a="$a" -v account_b="$b" -v admin_a=00000000-0000-4000-8000-000000001144 -v low_role_a=00000000-0000-4000-8000-000000001145 -f plans/sof-114/runtime-settings-smoke.sql
           bash plans/sof-114/runtime-settings-races.sh
+      - name: Verify Task and Run state-machine ACL candidate (loopback only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          db='postgresql://postgres:postgres@127.0.0.1:54322/postgres'
+          # Legacy contract still passes before candidate; then prove intended replacement.
+          psql -X -v ON_ERROR_STOP=1 "$db" -f supabase/ci/agent-task-rls-smoke.sql
+          psql -X -v ON_ERROR_STOP=1 "$db" -1 -f plans/sof-114/task-run-control-candidate.sql
+          psql -X -v ON_ERROR_STOP=1 "$db" -f plans/sof-114/task-run-control-smoke.sql
+          # Existing SQL-only creation and lifecycle regression, rollback fixtures.
+          psql -X -v ON_ERROR_STOP=1 "$db" -c BEGIN -f supabase/ci/agent-task-creation-smoke.sql -c ROLLBACK
+          psql -X -v ON_ERROR_STOP=1 "$db" -c BEGIN -f supabase/ci/agent-task-orchestrator-smoke.sql -c ROLLBACK
