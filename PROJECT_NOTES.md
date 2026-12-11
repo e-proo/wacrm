@@ -332,3 +332,8 @@ This file is the canonical place for important findings that are **outside the s
 - Preparation commits: `d63f72af019ead77c303d77098232d4ce7289737` (route fix), `5aa40785ba3f9bbfba66b58745247f76aa62ebf0` (regression tests). Latest HEAD at this note: `5aa40785ba3f9bbfba66b58745247f76aa62ebf0`.
 - These source changes are **prepared, not locally TEST-verified**: Windows/local Vitest, typecheck and lint have not yet been run on this HEAD. GitHub combined status still returns zero checks. Do not close SOF-95 until local tests, current-session Reverse-LID acceptance (separately authorized), and required CI/migration evidence are captured.
 - No database migration was created or applied. No TEST mutation, live Reverse-LID Gateway call, WhatsApp send or Production operation was performed. Live lookup and sending remain separately authorized actions.
+
+### SOF-114 — Runtime settings/control boundary (review-only, 2026-12-12)
+
+- Pinned base `bba52fe4281d106f73de6069b3dd4100e8f6b0d2`; read-only TEST audit found browser runtime-policy DML permits account admins to bypass the intended audited control boundary. See [SOF-114](https://linear.app/eproo/issue/SOF-114) and [candidate contract](plans/sof-114/README.md).
+- First slice only: strict settings allowlist, service-only candidate RPC, targeted runtime-policy ACL candidate and tests. No active migration, no hosted changes, no worker invocation. **DO NOT MERGE OR DEPLOY** without reviewed migration, caller inventory, isolated SQL/concurrency acceptance, and PR #9/#10 integration. Existing route on this draft depends on the not-yet-installed RPC. Other sensitive tables remain under audit. SOF-102/114 remain open.
