@@ -1,0 +1,74 @@
+name: SOF-114 isolated candidate verification
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
+    branches: [refactor/service-platform-v2]
+    paths:
+      - 'plans/sof-114/**'
+      - 'src/app/api/ai/runtime-policy/**'
+      - 'src/lib/ai/runtime/runtime-policy-patch.ts'
+      - 'scripts/sof114-inventory.sh'
+      - 'tests/runtime-policy-patch.test.mjs'
+      - '.github/workflows/sof114-candidate.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: sof114-candidate-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  no-send:
+    name: Disposable PostgreSQL candidate and writer inventory
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Isolated parser tests
+        run: node --experimental-strip-types --test tests/runtime-policy-patch.test.mjs
+      - name: Capture exact checkout reference inventory
+        run: |
+          bash scripts/sof114-inventory.sh > sof114-inventory.txt
+          wc -l sof114-inventory.txt
+          # File names only: expose a compact exact-checkout application census in job logs.
+          git grep -l -I -E 'ai_runtime_policies|ai_agent_tasks|ai_agent_runs|ai_outreach_contact_controls' -- src scripts || test "$?" -eq 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sof114-reference-inventory
+          path: sof114-inventory.txt
+          retention-days: 7
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 2.113.0
+      - name: Replay existing migrations on disposable runner database
+        run: |
+          supabase db start
+          supabase db reset --local --no-seed
+      - name: Verify candidate only on loopback PostgreSQL (no hosted database)
+        shell: bash
+        run: |
+          set -euo pipefail
+          db='postgresql://postgres:postgres@127.0.0.1:54322/postgres'
+          bash -n plans/sof-114/runtime-settings-races.sh
+          psql -X -v ON_ERROR_STOP=1 "$db" -1 -f plans/sof-114/runtime-settings-candidate.sql
+          psql -X -v ON_ERROR_STOP=1 "$db" -1 -f plans/sof-114/runtime-settings-fixture.sql
+          a=$(psql -X -qAt -v ON_ERROR_STOP=1 "$db" -c "select account_id from public.profiles where user_id='00000000-0000-4000-8000-000000001141'")
+          b=$(psql -X -qAt -v ON_ERROR_STOP=1 "$db" -c "select account_id from public.profiles where user_id='00000000-0000-4000-8000-000000001142'")
+          test -n "$a" && test -n "$b" && test "$a" != "$b"
+          psql -X -v ON_ERROR_STOP=1 "$db" -v account_a="$a" -v account_b="$b" -v admin_a=00000000-0000-4000-8000-000000001141 -v low_role_a=00000000-0000-4000-8000-000000001143 -f plans/sof-114/runtime-settings-smoke.sql
+          psql -X -v ON_ERROR_STOP=1 "$db" -v account_a="$a" -v account_b="$b" -v admin_a=00000000-0000-4000-8000-000000001144 -v low_role_a=00000000-0000-4000-8000-000000001145 -f plans/sof-114/runtime-settings-smoke.sql
+          bash plans/sof-114/runtime-settings-races.sh
+      - name: Verify Task and Run state-machine ACL candidate (loopback only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          db='postgresql://postgres:postgres@127.0.0.1:54322/postgres'
+          # Legacy contract still passes before candidate; then prove intended replacement.
+          psql -X -v ON_ERROR_STOP=1 "$db" -f supabase/ci/agent-task-rls-smoke.sql
+          psql -X -v ON_ERROR_STOP=1 "$db" -1 -f plans/sof-114/task-run-control-candidate.sql
+          psql -X -v ON_ERROR_STOP=1 "$db" -f plans/sof-114/task-run-control-smoke.sql
+          # Existing SQL-only creation and lifecycle regression, rollback fixtures.
+          psql -X -v ON_ERROR_STOP=1 "$db" -c BEGIN -f supabase/ci/agent-task-creation-smoke.sql -c ROLLBACK
+          psql -X -v ON_ERROR_STOP=1 "$db" -c BEGIN -f supabase/ci/agent-task-orchestrator-smoke.sql -c ROLLBACK
