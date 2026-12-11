@@ -44,6 +44,10 @@ SELECT set_config('request.jwt.claim.sub',current_setting('sof114.admin_a'),true
 DO $test$
 BEGIN
   BEGIN
+    PERFORM public.update_account_runtime_settings_v1(current_setting('sof114.account_a')::uuid,current_setting('sof114.admin_a')::uuid,'{}',false);
+    RAISE EXCEPTION 'Browser RPC accepted';
+  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  BEGIN
     UPDATE public.ai_runtime_policies SET task_worker_enabled=false WHERE account_id=current_setting('sof114.account_a')::uuid;
     RAISE EXCEPTION 'Direct update accepted';
   EXCEPTION WHEN insufficient_privilege THEN NULL; END;
@@ -66,6 +70,12 @@ DECLARE a uuid:=current_setting('sof114.account_a')::uuid;
         n bigint; bad jsonb;
 BEGIN
   PERFORM public.update_account_runtime_settings_v1(a,actor,'{"max_runs_per_minute":31,"daily_input_token_budget":5}',false);
+  IF NOT EXISTS (SELECT 1 FROM public.ai_runtime_policies WHERE account_id=a AND NOT task_worker_enabled AND NOT outbound_task_delivery_enabled) THEN
+    RAISE EXCEPTION 'Initial policy must be disabled';
+  END IF;
+  IF (SELECT count(*) FROM public.ai_agent_task_worker_control_events WHERE account_id=a AND NOT enabled AND changed_by=actor) <> 1 THEN
+    RAISE EXCEPTION 'Initial policy audit must occur once';
+  END IF;
   PERFORM public.set_agent_task_worker_enabled(a,actor,false);
   SELECT count(*) INTO n FROM public.ai_agent_task_worker_control_events WHERE account_id=a;
   PERFORM public.update_account_runtime_settings_v1(a,actor,'{"daily_output_token_budget":0}',false);
