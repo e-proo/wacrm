@@ -38,6 +38,11 @@ declare
   v_result jsonb;
   v_sweep jsonb;
   v_expiry timestamptz;
+  v_recovery_outcome text;
+  v_observed_status text;
+  v_observed_error text;
+  v_observed_completed boolean;
+  v_observed_events bigint;
   v_events bigint;
   v_other_account uuid;
   v_legacy uuid;
@@ -224,18 +229,47 @@ begin
      OR NOT EXISTS (SELECT 1 FROM public.ai_agent_run_events WHERE account_id=v_account AND run_id=v_run_safe AND actor_id='recovery-sweep' AND payload->>'reason'='lease_expired') THEN
     RAISE EXCEPTION 'Atomic transition or event missing';
   END IF;
-  IF public.recover_expired_agent_run_v1(v_account,v_run_safe,1,'phase17-worker-a',v_expiry,now()) IS NOT NULL
-     OR (SELECT count(*) FROM public.ai_agent_run_events WHERE account_id=v_account AND run_id=v_run_safe)<>v_events+1 THEN
-    RAISE EXCEPTION 'Duplicate recovery changed state or audit';
+  -- A mutating VOLATILE function and snapshot reads must be separate statements.
+  -- A single OR expression with subqueries can observe the pre-call snapshot.
+  v_recovery_outcome := public.recover_expired_agent_run_v1(v_account,v_run_safe,1,'phase17-worker-a',v_expiry,now());
+  IF v_recovery_outcome IS NOT NULL THEN
+    RAISE EXCEPTION 'Duplicate recovery returned unexpected outcome: %',v_recovery_outcome;
+  END IF;
+  SELECT count(*) INTO v_observed_events FROM public.ai_agent_run_events WHERE account_id=v_account AND run_id=v_run_safe;
+  IF v_observed_events<>v_events+1 THEN
+    RAISE EXCEPTION 'Duplicate recovery changed audit: expected %, got %',v_events+1,v_observed_events;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.ai_agent_runs WHERE account_id=v_account AND id=v_run_safe AND status='queued' AND attempt_count=1 AND claimed_by IS NULL AND lease_expires_at IS NULL) THEN
+    RAISE EXCEPTION 'Duplicate recovery changed state';
   END IF;
 
   -- Exhausted retry budget is terminal, using the same existing error code.
   UPDATE public.ai_agent_runs SET status='claimed',attempt_count=10,claimed_by=NULL,lease_expires_at=v_expiry WHERE id=v_run_safe AND account_id=v_account;
-  IF public.recover_expired_agent_run_v1(v_account,v_run_safe,10,NULL,v_expiry,now()) IS DISTINCT FROM 'failed'
-     OR NOT EXISTS (SELECT 1 FROM public.ai_agent_runs WHERE id=v_run_safe AND account_id=v_account AND status='failed' AND completed_at IS NOT NULL AND error_code='LEASE_LOST_MAX_ATTEMPTS')
-     OR (SELECT count(*) FROM public.ai_agent_run_events WHERE account_id=v_account AND run_id=v_run_safe)<>v_events+2 THEN
-    RAISE EXCEPTION 'Exhausted recovery regression';
+  SET LOCAL ROLE service_role;
+  v_recovery_outcome := public.recover_expired_agent_run_v1(v_account,v_run_safe,10,NULL,v_expiry,now());
+  RESET ROLE;
+  IF v_recovery_outcome IS DISTINCT FROM 'failed' THEN
+    RAISE EXCEPTION 'Exhausted recovery RPC outcome: expected failed, got %',v_recovery_outcome;
   END IF;
+  SELECT status,error_code,completed_at IS NOT NULL
+    INTO STRICT v_observed_status,v_observed_error,v_observed_completed
+    FROM public.ai_agent_runs WHERE id=v_run_safe AND account_id=v_account;
+  IF v_observed_status IS DISTINCT FROM 'failed'
+     OR v_observed_error IS DISTINCT FROM 'LEASE_LOST_MAX_ATTEMPTS'
+     OR v_observed_completed IS DISTINCT FROM true THEN
+    RAISE EXCEPTION 'Exhausted recovery state mismatch: status %, error %, completed %',v_observed_status,v_observed_error,v_observed_completed;
+  END IF;
+  SELECT count(*) INTO v_observed_events FROM public.ai_agent_run_events WHERE account_id=v_account AND run_id=v_run_safe;
+  IF v_observed_events<>v_events+2 THEN
+    RAISE EXCEPTION 'Exhausted recovery audit count: expected %, got %',v_events+2,v_observed_events;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.ai_agent_run_events WHERE account_id=v_account AND run_id=v_run_safe AND actor_id='recovery-sweep' AND event_type='failed' AND payload->>'reason'='lease_expired' AND payload->>'attempt'='10') THEN
+    RAISE EXCEPTION 'Exhausted recovery terminal audit missing';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.ai_agent_runs WHERE account_id=v_account AND id=v_run_safe AND attempt_count=10 AND claimed_by IS NULL AND lease_expires_at IS NULL) THEN
+    RAISE EXCEPTION 'Exhausted recovery did not clear lease or preserve attempt';
+  END IF;
+  RAISE NOTICE 'SOF-109 exhausted recovery outcome, state and terminal audit passed';
 
   SELECT id INTO STRICT v_inbound FROM public.messages WHERE conversation_id=v_conv_safe;
   v_legacy:=public.create_agent_run(v_account,v_conv_safe,v_inbound,v_agent,v_revision,v_connection,NULL,'sof109-atomic','customer');
