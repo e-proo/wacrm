@@ -1,6 +1,6 @@
 import { supabaseAdmin } from '../admin-client'
 import { loadAccountRuntimePolicy } from './runtime-policy'
-import { sweepAgentRuns } from './recovery'
+import { sweepAgentRuns, type RecoverySweepResult } from './recovery'
 import { resumeQueuedAgentRun } from './dispatch'
 import { executeApprovedChangeRequest } from './change-request-executor'
 import { deliverCustomerOutcomeNotifications } from './customer-notification-delivery'
@@ -18,7 +18,7 @@ import {
 } from '../tasks/trigger-worker'
 
 export interface AgentWorkerResult {
-  swept: { scanned: number; reaped: number }
+  swept: RecoverySweepResult
   scannedQueued: number
   attempted: number
   completed: number
@@ -225,6 +225,8 @@ export async function processAgentRunQueue(input: {
     // Task Orchestrator as the owner of outbound task execution.
     .eq('run_mode', 'inbound')
     .eq('status', 'queued')
+    // Previously attempted non-task inbound runs need reconciliation, not replay.
+    .or('task_id.not.is.null,attempt_count.eq.0')
     .lte('available_at', new Date().toISOString())
     .order('available_at', { ascending: true })
     .limit(limit)

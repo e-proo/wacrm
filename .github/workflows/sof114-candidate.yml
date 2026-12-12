@@ -5,6 +5,10 @@ on:
     branches: [refactor/service-platform-v2]
     paths:
       - 'plans/sof-114/**'
+      - 'plans/sof-109/**'
+      - 'src/lib/ai/runtime/recovery*.ts'
+      - 'src/lib/ai/runtime/worker.ts'
+      - 'src/lib/ai/runtime/dispatch.ts'
       - 'plans/sof-113/**'
       - 'src/app/api/ai/runtime-policy/**'
       - 'src/app/api/agent-tasks/outreach-suppression/**'
@@ -119,6 +123,14 @@ jobs:
       - name: Pinned SOF-103 and SOF-104 SQL integration (loopback only)
         shell: bash
         run: bash plans/sof-114/integrated-sql-verification.sh
+      - name: SOF-109 legacy inbound recovery candidate (loopback only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          db='postgresql://postgres:postgres@127.0.0.1:54322/postgres'
+          psql -X -v ON_ERROR_STOP=1 "$db" -1 -f plans/sof-109/inbound-recovery-claim-candidate.sql
+          psql -X -v ON_ERROR_STOP=1 "$db" -f plans/sof-109/inbound-recovery-claim-smoke.sql
+          psql -X -v ON_ERROR_STOP=1 "$db" -f supabase/ci/agent-task-crash-recovery-smoke.sql
       - uses: actions/upload-artifact@v4
         with:
           name: sof114-runtime-migration-REVIEW-ONLY

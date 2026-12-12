@@ -280,7 +280,7 @@ export async function resumeQueuedAgentRun(
   const { data: run, error: runError } = await db
     .from('ai_agent_runs')
     .select(
-      'id, account_id, conversation_id, inbound_message_id, ai_agent_id, agent_revision_id, provider_connection_id, route_id, route_reason, plane, status, run_mode, task_id, task_target_id, trigger_type, trigger_ref, counterparty_role',
+      'id, account_id, conversation_id, inbound_message_id, ai_agent_id, agent_revision_id, provider_connection_id, route_id, route_reason, plane, status, run_mode, attempt_count, task_id, task_target_id, trigger_type, trigger_ref, counterparty_role',
     )
     .eq('id', runId)
     .maybeSingle()
@@ -289,6 +289,9 @@ export async function resumeQueuedAgentRun(
   if (run.status === 'succeeded') return 'succeeded'
   if (run.status !== 'queued' && run.status !== 'claimed') return 'lost'
   if (run.run_mode !== 'inbound' || !run.inbound_message_id) return 'lost'
+  // Reconciliation is required for previously claimed legacy inbound runs.
+  // The paired review-only SQL candidate fences direct/replayed RPC claims.
+  if (!run.task_id && (run.status !== 'queued' || run.attempt_count !== 0)) return 'lost'
 
   const [conversationRes, configRes, snapshot] = await Promise.all([
     db

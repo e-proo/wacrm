@@ -1,58 +1,80 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-// ============================================================
-// Recovery worker — picks up runs whose lease expired.
-//
-// Phase 1 ships the stub + service-role RPC. A real deployment
-// runs this on a scheduler; locally it can be invoked from a
-// `__test__` API or a one-off script.
-// ============================================================
-
 export interface RecoverySweepResult {
   scanned: number
   reaped: number
+  /** Legacy inbound attempts without an authoritative no-effect proof. */
+  requiresReview: number
 }
 
 /**
- * Reclaim queued / expired-lease runs and mark them as failed
- * if they're past their max attempts. We do NOT auto-retry in
- * Phase 1 — auto-retry logic lands in Phase 3 alongside the
- * tool-call timeout policies.
+ * Legacy inbound dispatch has no durable, replay-safe boundary for every
+ * model/tool/reply effect. Lease expiry alone is not proof that it is safe
+ * to execute again. Preserve those rows for operator reconciliation.
+ * Keep Task-backed and other existing recovery behavior, but fence its
+ * update against a concurrent renewal/reclaim and count only actual writes.
  */
 export async function sweepAgentRuns(
   db: SupabaseClient,
   opts: { now?: Date } = {},
 ): Promise<RecoverySweepResult> {
-  const now = opts.now ?? new Date()
-  const { data: expired, error } = await db
-    .from('ai_agent_runs')
-    .select('id, account_id, attempt_count')
-    .in('status', ['claimed'])
-    .lt('lease_expires_at', now.toISOString())
-    .limit(200)
-  if (error) throw error
+  const now = (opts.now ?? new Date()).toISOString()
+  const [expired, heldClaims, heldQueued] = await Promise.all([
+    db.from('ai_agent_runs')
+      .select('id, account_id, attempt_count, claimed_by, lease_expires_at')
+      .eq('status', 'claimed')
+      .or('run_mode.neq.inbound,task_id.not.is.null')
+      .lt('lease_expires_at', now)
+      .order('lease_expires_at', { ascending: true })
+      .limit(200),
+    db.from('ai_agent_runs').select('id', { count: 'exact', head: true })
+      .eq('run_mode', 'inbound').is('task_id', null).eq('status', 'claimed')
+      .or(`lease_expires_at.is.null,lease_expires_at.lt.${now}`),
+    // Older sweep versions may already have put attempted runs back in queue.
+    db.from('ai_agent_runs').select('id', { count: 'exact', head: true })
+      .eq('run_mode', 'inbound').is('task_id', null).eq('status', 'queued')
+      .gt('attempt_count', 0),
+  ])
+  if (expired.error) throw expired.error
+  if (heldClaims.error) throw heldClaims.error
+  if (heldQueued.error) throw heldQueued.error
+  if (heldClaims.count == null || heldQueued.count == null) {
+    throw new Error('AGENT_RECOVERY_REVIEW_COUNT_UNAVAILABLE')
+  }
   let reaped = 0
-  for (const row of expired ?? []) {
-    const r = row as { id: string; account_id: string; attempt_count: number }
+  for (const row of expired.data ?? []) {
+    const r = row as {
+      id: string; account_id: string; attempt_count: number
+      claimed_by: string | null; lease_expires_at: string
+    }
     const nextStatus = r.attempt_count >= 10 ? 'failed' : 'queued'
-    const { error: updErr } = await db
-      .from('ai_agent_runs')
+    const update = db.from('ai_agent_runs')
       .update({
         status: nextStatus,
         lease_expires_at: null,
         claimed_by: null,
-        available_at: now.toISOString(),
+        available_at: now,
         error_code: nextStatus === 'failed' ? 'LEASE_LOST_MAX_ATTEMPTS' : null,
-        completed_at: nextStatus === 'failed' ? now.toISOString() : null,
+        completed_at: nextStatus === 'failed' ? now : null,
       })
       .eq('id', r.id)
+      .eq('account_id', r.account_id)
       .eq('status', 'claimed')
-    if (updErr) {
-      console.error('[ai sweep] failed to reap run:', updErr)
+      .eq('attempt_count', r.attempt_count)
+      .eq('lease_expires_at', r.lease_expires_at)
+      .lt('lease_expires_at', now)
+      .or('run_mode.neq.inbound,task_id.not.is.null')
+    const fenced = r.claimed_by === null
+      ? update.is('claimed_by', null)
+      : update.eq('claimed_by', r.claimed_by)
+    const { data: changed, error: updateError } = await fenced.select('id').maybeSingle()
+    if (updateError) {
+      console.error('[ai sweep] fenced recovery update failed')
       continue
     }
+    if (!changed) continue
     reaped++
-    await db.rpc('append_agent_run_event', {
+    const { error: auditError } = await db.rpc('append_agent_run_event', {
       p_account_id: r.account_id,
       p_run_id: r.id,
       p_event_type: nextStatus === 'failed' ? 'failed' : 'claimed',
@@ -60,6 +82,12 @@ export async function sweepAgentRuns(
       p_actor_id: 'recovery-sweep',
       p_payload: { reason: 'lease_expired', attempt: r.attempt_count },
     })
+    // The legacy audit and mutation are still separate transactions.
+    if (auditError) console.error('[ai sweep] recovery audit append failed')
   }
-  return { scanned: (expired ?? []).length, reaped }
+  return {
+    scanned: (expired.data ?? []).length,
+    reaped,
+    requiresReview: heldClaims.count + heldQueued.count,
+  }
 }

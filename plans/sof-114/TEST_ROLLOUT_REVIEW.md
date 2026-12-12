@@ -29,3 +29,6 @@ Status: REVIEW ONLY / BLOCKED. Not a deployment authorization.
 4. Apply each approved additive migration in order using individually reviewed ledger entries on the exact TEST project; verify catalog and ledger after each, stop on drift. Never invent hosted versions or overwrite previous migrations. A promotion requires exact artifact/hash review and approved active migration, not merely copying this document.
 5. Coordinate the replacement runtime settings API with the ACL cutover: old authenticated PUT cannot write after A, new PUT cannot function before RPC. Maintenance window, verify deployed contract before reopening. Check role/tenant/RPC denial/STOP races and no sends. Fail closed; forward repair preferred to restoring browser DML. No blanket rollback or state deletion.
 6. After accepted TEST no-send checks, collect representative SOF-109 read/API p95 and browser vitals, queue health and concurrency evidence. Keep SOF-109 and SOF-114 In Progress; SOF-110 blocked until criteria met.
+
+## SOF-109D recovery follow-up
+See [legacy inbound recovery review](../sof-109/INBOUND_RECOVERY_REVIEW.md). Evidence is insufficient for blind retry or terminalization. Review-only first-attempt fence and paired unnumbered SQL candidate require acceptance and coordinated promotion; no hosted changes or gate clearance.
