@@ -141,6 +141,15 @@ jobs:
       - name: Clean replay integrated review bundle and verify catalog/behavior
         shell: bash
         run: bash plans/sof-114/integrated-migration-rehearsal.sh replay
+      - name: Compare actual Inbox filtered RPC before and after migration 250 (rollback only)
+        shell: bash
+        run: bash plans/sof-109/inbox-rpc-benchmark.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sof109-inbox-rpc-review
+          path: sof109-inbox-rpc-review/
+          if-no-files-found: error
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
           name: sof114-integrated-migrations-REVIEW-ONLY

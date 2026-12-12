@@ -1,0 +1,20 @@
+# OPS-SIMPLE — consolidated decision packet
+Status: PROPOSED, no decision presumed. Prior exact c10c4f9 all three CI green and review bundle generated. Refer to [verified bundle](../sof-114/TEST_ROLLOUT_REVIEW.md) and [acceptance gate](ACCEPTANCE_GATE.md). The following separates review decisions from actual execution authorization.
+
+| Decision | Proposed default | Required authority / evidence |
+|---|---|---|
+| TEST scope | Pinned pqirsnfupofhulmewakq, no real sends, no activation, no Production | Account owner explicit maintenance/migration authorization; actual deployed app/worker HEAD and process drain proof |
+| W07 normal mode | Keep existing Pilot and consent restriction; no new scope, no policy publication or activation | Product/Legal/Security and owner approve current terms/digest and bounded TEST contract (SOF-54/103) |
+| Runtime settings (A) | Approve deny-by-default first row and strict allowlisted patch only after existing-client compatibility; existing rows preserve flags | Owner/security review plus deployed UI/API/external writer inventory |
+| Task/Run/Target (B/D) | Replace direct browser state DML with existing controlled commands; preserve read/RLS | Owner/security compatibility decision, no legacy write clients remaining |
+| Outreach suppression (C) | Deny-only monotonic suppression, no release/re-consent or receipt deletion, **hold promotion until lifecycle approval** | Product/Legal/Security approved retention/actor/account/contact lifecycle (SOF-113), inbound opt-out and external writer compatibility |
+| Recovery claim and generation | No legacy inbound blind retry; hold ambiguous outcomes; scoped atomic settlement and generation fences | Owner/reliability decision on first-attempt-only and expired-settlement semantics; existing transport reconciliation remains authoritative |
+| Held TEST Run | Keep untouched until external evidence establishes effect/no-effect or a reviewer decides unknown hold | Authorized operator, process/provider logs, no blind replay, separate disposition approval |
+| Performance / UX | Existing exact-head synthetic evidence is partial; require representative actual browser/API and worker measurements | Owner QA on exact deployed/local revision; comparative dataset/device/network, visual RTL/LTR/mobile/dark/light |
+| Release | Draft remains DO NOT MERGE OR DEPLOY | Final review after approved migrations, TEST no-send acceptance and rollback/drain evidence; live sends and Production separate |
+
+## Promotion boundaries
+The full current app references all candidate RPCs, including suppression. **Do not deploy it with C withheld** or any missing candidate RPC; a partial A/B/D promotion is a distinct reviewed release and needs a matching app revision. Do not simply remove or bypass a feature gate. First verify approved source blobs, ledger and catalog, exact deployment revisions, no-send controls and maintenance. Generate approved release files using the pinned CLI, never use disposable 251–259 as hosted IDs. If C is not approved, continue review/QA or prepare a separately scoped paired release; no ad hoc cherry-pick/deploy authorization.
+
+## Owner response needed before any hosted write
+Record exact approval scope and named reviewers for each row, approved migration sequence, deployed runtime identities, and proof of maintenance. The owner can approve engineering review work separately from policy/legal decisions. Approval for TEST no-send does not authorize actual outbound sends, worker activation, retention deletion, Production, or merging the Draft. Unknown evidence remains a blocker; do not bypass via direct SQL reset.

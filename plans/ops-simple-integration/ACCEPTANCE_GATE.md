@@ -21,3 +21,8 @@
 
 ## Operational decisions still needed
 No approval inferred from "tests ready" or "continue". Candidate migration package is not a release. External in-flight effects, atomic target+Run settlement, supplier/human pause paths and release-to-final-usage budget gap remain known reliability limitations. Decide severity and acceptance before release; do not invent another worker or replay system. 
+
+## Verified integrated migration bundle
+Exact c10c4f993c722817914097d5ce3ce1d0771e0d6e all CI green: [CI](https://github.com/e-proo/wacrm/actions/runs/49040635763), [Migrations](https://github.com/e-proo/wacrm/actions/runs/49040635755), [integrated](https://github.com/e-proo/wacrm/actions/runs/49040635751). Job 150845931001 explicitly confirms incremental 251–259 upgrade, clean replay, catalog parity and post-reset recovery regressions. Artifact [16644971310](https://github.com/e-proo/wacrm/actions/runs/49040635751/artifacts/16644971310), size 15920 bytes, archive digest sha256:8de01f96c076e5487096acbef0b68209de30dcf512b7d4bc8e23fb9fd8dc8433, expires 2026-12-19 23:35:32 UTC. Verified via CI logs and artifact metadata; archive not independently unpacked. Disposable slots are not approved release versions. Nonfatal cleanup FK diagnostics (consent route membership, connection membership, account owner user) reflect restrictive lifecycle; no cleanup policy change authorized. No hosted mutation.
+
+See [consolidated decision packet](DECISION_PACKET.md) for separate approval authorities and partial-release boundaries.
