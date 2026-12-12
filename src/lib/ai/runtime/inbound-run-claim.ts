@@ -1,16 +1,20 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-export type InboundRunClaim = Readonly<{
+export type AgentRunClaim = Readonly<{
   accountId: string
   runId: string
   workerId: string
   attempt: number
 }>
 
-export function inboundRunClaimArgs(claim: InboundRunClaim) {
+export type InboundRunClaim = AgentRunClaim
+
+export function agentRunClaimArgs(claim: AgentRunClaim) {
   return { p_account_id: claim.accountId, p_run_id: claim.runId,
     p_worker_id: claim.workerId, p_attempt: claim.attempt }
 }
+
+export const inboundRunClaimArgs = agentRunClaimArgs
 
 export async function claimInboundRun(
   db: SupabaseClient, input: Omit<InboundRunClaim, 'attempt'>,

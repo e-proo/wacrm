@@ -1,11 +1,11 @@
 import { supabaseAdmin } from '../admin-client'
 import {
-  claimAgentExecution,
   loadAgentExecutionRevision,
   runClaimedAgentExecution,
   type AgentExecutionContext,
 } from '../runtime/execution'
 import { loadAccountRuntimePolicy } from '../runtime/runtime-policy'
+import { agentRunClaimArgs, type AgentRunClaim } from '../runtime/inbound-run-claim'
 import {
   assertRuntimeCircuitClosed,
   RuntimeCircuitOpenError,
@@ -55,17 +55,32 @@ function errorCode(value: string): string {
     .slice(0, 120) || 'AGENT_OUTBOUND_FAILED'
 }
 
-async function failOutboundRun(input: {
-  runId: string
-  code: string
-  delaySeconds?: number
-}): Promise<void> {
-  const { error } = await supabaseAdmin().rpc('fail_agent_task_outbound_run', {
-    p_run_id: input.runId,
-    p_error_code: errorCode(input.code),
-    p_delay_secs: Math.max(0, Math.min(input.delaySeconds ?? 60, 86_400)),
+async function claimOutboundRun(
+  db: ReturnType<typeof supabaseAdmin>, input: Omit<AgentRunClaim, 'attempt'>,
+): Promise<AgentRunClaim | null> {
+  const { data, error } = await db.rpc('claim_outbound_agent_run_v1', {
+    p_account_id: input.accountId, p_run_id: input.runId,
+    p_worker_id: input.workerId, p_lease_secs: 300,
   })
-  if (error) throw error
+  if (error) throw new Error('AGENT_OUTBOUND_CLAIM_UNCONFIRMED')
+  if (data === null) return null
+  if (typeof data !== 'number' || !Number.isInteger(data) || data < 1 || data > 10) {
+    throw new Error('AGENT_OUTBOUND_CLAIM_UNCONFIRMED')
+  }
+  return { ...input, attempt: data }
+}
+
+async function isOutboundRunCurrent(db: ReturnType<typeof supabaseAdmin>, claim: AgentRunClaim): Promise<boolean> {
+  const { data, error } = await db.rpc('is_outbound_agent_run_claim_current_v1', agentRunClaimArgs(claim))
+  return !error && data === true
+}
+
+async function failOutboundRun(db: ReturnType<typeof supabaseAdmin>, claim: AgentRunClaim, code: string): Promise<string | null> {
+  const { data, error } = await db.rpc('fail_agent_task_outbound_run_fenced_v1', {
+    ...agentRunClaimArgs(claim), p_error_code: errorCode(code), p_delay_secs: 60,
+  })
+  if (error) throw new Error('AGENT_OUTBOUND_FAILURE_UNCONFIRMED')
+  return typeof data === 'string' ? data : null
 }
 
 /**
@@ -226,13 +241,34 @@ export async function processAgentTaskOutboundRunQueue(input: {
 
     result.attempted += 1
 
+    let claim: AgentRunClaim | null = null
+    const isCurrent = () => claim ? isOutboundRunCurrent(db, claim) : Promise.resolve(false)
+    const settleFailure = async (code: string, counter: 'failed' | 'denied') => {
+      // Never settle using a guessed generation (including a lost claim response).
+      if (!claim) {
+        result.reconciliation += 1
+        return
+      }
+      try {
+        const outcome = await failOutboundRun(db, claim, code)
+        if (outcome === 'queued' || outcome === 'exhausted' || outcome === 'paused' || outcome === 'cancelled') {
+          result[counter] += 1
+        } else if (outcome === 'claim_lost') {
+          result.denied += 1
+        } else {
+          // Existing reservation, terminal/changed target, or unknown result:
+          // do not retry or report a failure transition that was not confirmed.
+          result.reconciliation += 1
+        }
+      } catch {
+        result.reconciliation += 1
+        console.error('[agent outbound worker] fenced failure outcome unconfirmed')
+      }
+    }
+
     try {
-      const claim = await claimAgentExecution({
-        runId: run.id,
-        workerId: input.workerId,
-        leaseSeconds: 300,
-      })
-      if (claim !== 'claimed') {
+      claim = await claimOutboundRun(db, { accountId: run.account_id, runId: run.id, workerId: input.workerId })
+      if (!claim) {
         result.denied += 1
         continue
       }
@@ -244,8 +280,7 @@ export async function processAgentTaskOutboundRunQueue(input: {
         providerConnectionId: run.provider_connection_id,
       })
       if (!revision.ok) {
-        await failOutboundRun({ runId: run.id, code: revision.error })
-        result.failed += 1
+        await settleFailure(revision.error, 'failed')
         continue
       }
 
@@ -258,11 +293,7 @@ export async function processAgentTaskOutboundRunQueue(input: {
         .maybeSingle()
       if (targetError) throw targetError
       if (!target?.contact_id || !target.conversation_id) {
-        await failOutboundRun({
-          runId: run.id,
-          code: 'AGENT_OUTBOUND_TARGET_CONTEXT_MISSING',
-        })
-        result.failed += 1
+        await settleFailure('AGENT_OUTBOUND_TARGET_CONTEXT_MISSING', 'failed')
         continue
       }
 
@@ -302,10 +333,7 @@ export async function processAgentTaskOutboundRunQueue(input: {
         .maybeSingle()
       if (storedTaskError) throw storedTaskError
       if (!storedTask) {
-        await failOutboundRun({
-          runId: run.id, code: 'AGENT_OUTBOUND_TASK_CONTEXT_MISSING',
-        })
-        result.failed += 1
+        await settleFailure('AGENT_OUTBOUND_TASK_CONTEXT_MISSING', 'failed')
         continue
       }
       const manifest = CURRENT_AGENT_TASK_PLATFORM.taskTypes.get(
@@ -317,10 +345,7 @@ export async function processAgentTaskOutboundRunQueue(input: {
           )
         : null
       if (!manifest || !messagePolicy || messagePolicy.domain !== manifest.domain) {
-        await failOutboundRun({
-          runId: run.id, code: 'AGENT_OUTBOUND_MESSAGE_POLICY_NOT_REGISTERED',
-        })
-        result.failed += 1
+        await settleFailure('AGENT_OUTBOUND_MESSAGE_POLICY_NOT_REGISTERED', 'failed')
         continue
       }
 
@@ -339,15 +364,15 @@ export async function processAgentTaskOutboundRunQueue(input: {
             auth.task.agentRevisionId !== run.agent_revision_id ||
             auth.task.taskType !== storedTask.task_type ||
             auth.task.taskTypeVersion !== storedTask.task_type_version) {
-          await failOutboundRun({
-            runId: run.id,
-            code: !auth.ok ? auth.code : 'AGENT_OUTBOUND_AUTH_CONTEXT_MISMATCH',
-          })
-          result.failed += 1
+          await settleFailure(!auth.ok ? auth.code : 'AGENT_OUTBOUND_AUTH_CONTEXT_MISMATCH', 'failed')
           continue
         }
       }
 
+      if (!await isCurrent()) {
+        result.denied += 1
+        continue
+      }
       const execution = deterministic
         ? {
             status: 'no_message' as const,
@@ -358,47 +383,48 @@ export async function processAgentTaskOutboundRunQueue(input: {
         : await runClaimedAgentExecution({
             context,
             revision: revision.revision,
+            isExecutionCurrent: isCurrent,
           })
 
       if (execution.status === 'failed' || execution.status === 'needs_human') {
-        await failOutboundRun({
-          runId: run.id,
-          code:
-            execution.error ??
-            (execution.status === 'needs_human'
-              ? 'AGENT_OUTBOUND_NEEDS_HUMAN'
-              : 'AGENT_OUTBOUND_EXECUTION_FAILED'),
-        })
-        result.failed += 1
+        await settleFailure(
+          execution.error ?? (execution.status === 'needs_human'
+            ? 'AGENT_OUTBOUND_NEEDS_HUMAN' : 'AGENT_OUTBOUND_EXECUTION_FAILED'),
+          'failed',
+        )
         continue
       }
 
+      if (!await isCurrent()) {
+        result.denied += 1
+        continue
+      }
       const reservation = await prepareAndReserveCurrentTaskOutboundMessage({
         runId: run.id,
         modelCandidateText: execution.customerMessage,
+        claim,
       })
 
       if (reservation.status !== 'reserved') {
         const code =
           reservation.decision?.reason ??
           reservation.status
-        await failOutboundRun({ runId: run.id, code })
-        result.denied += 1
+        await settleFailure(code, 'denied')
         continue
       }
 
       const reservationId = reservation.decision.reservationId
       if (!reservationId) {
-        await failOutboundRun({
-          runId: run.id,
-          code: 'AGENT_OUTBOUND_RESERVATION_ID_MISSING',
-        })
-        result.failed += 1
+        await settleFailure('AGENT_OUTBOUND_RESERVATION_ID_MISSING', 'failed')
         continue
       }
 
       result.reserved += 1
 
+      if (!await isCurrent()) {
+        result.reconciliation += 1
+        continue
+      }
       const delivery = await deliverAgentTaskOutboundReservation({
         reservationId,
         workerId: input.workerId,
@@ -428,31 +454,11 @@ export async function processAgentTaskOutboundRunQueue(input: {
         continue
       }
 
-      await failOutboundRun({
-        runId: run.id,
-        code: delivery.reason || delivery.status,
-      })
-      result.denied += 1
+      await settleFailure(delivery.reason || delivery.status, 'denied')
     } catch (workerError) {
-      result.failed += 1
-      const detail =
-        workerError instanceof Error
-          ? workerError.message
-          : String(workerError)
-      console.error(
-        '[agent outbound worker] run failed:',
-        run.id,
-        workerError,
-      )
-      try {
-        await failOutboundRun({ runId: run.id, code: detail })
-      } catch (persistError) {
-        console.error(
-          '[agent outbound worker] failure transition failed:',
-          run.id,
-          persistError,
-        )
-      }
+      const detail = workerError instanceof Error ? workerError.message : 'AGENT_OUTBOUND_WORKER_FAILED'
+      console.error('[agent outbound worker] execution interrupted')
+      await settleFailure(detail, 'failed')
     }
   }
 

@@ -4,6 +4,8 @@ const mocked = vi.hoisted(() => ({
   loadPolicy: vi.fn(),
   assertCircuit: vi.fn(),
   claim: vi.fn(),
+  current: vi.fn(),
+  failure: vi.fn(),
   loadRevision: vi.fn(),
   model: vi.fn(),
   authorize: vi.fn(),
@@ -87,7 +89,6 @@ vi.mock('../runtime/circuit-breaker', () => ({
   RuntimeCircuitOpenError: class RuntimeCircuitOpenError extends Error {},
 }))
 vi.mock('../runtime/execution', () => ({
-  claimAgentExecution: mocked.claim,
   loadAgentExecutionRevision: mocked.loadRevision,
   runClaimedAgentExecution: mocked.model,
 }))
@@ -139,7 +140,9 @@ beforeEach(() => {
   mocked.normalSelected.mockResolvedValue(false)
   mocked.normalEnabled.mockReturnValue(false)
   mocked.workerEnabled.mockResolvedValue(true)
-  mocked.claim.mockResolvedValue('claimed')
+  mocked.claim.mockResolvedValue({ data: 1, error: null })
+  mocked.current.mockResolvedValue({ data: true, error: null })
+  mocked.failure.mockResolvedValue({ data: 'queued', error: null })
   mocked.loadRevision.mockResolvedValue({ ok: true, revision: { id: 'revision' } })
   mocked.model.mockResolvedValue({
     status: 'needs_human', error: null, customerMessage: null,
@@ -158,7 +161,12 @@ beforeEach(() => {
     decision: { reservationId: 'reservation' },
   })
   mocked.delivery.mockResolvedValue({ status: 'sent' })
-  mocked.rpc.mockResolvedValue({ data: 'failed', error: null })
+  mocked.rpc.mockImplementation((name: string, args: unknown) => {
+    if (name === 'claim_outbound_agent_run_v1') return mocked.claim(args)
+    if (name === 'is_outbound_agent_run_claim_current_v1') return mocked.current(args)
+    if (name === 'fail_agent_task_outbound_run_fenced_v1') return mocked.failure(args)
+    throw Error('unexpected rpc '+name)
+  })
 })
 
 describe('TEST outbound transport binding, separate from AI model provider', () => {
@@ -275,7 +283,7 @@ describe('SOF-112 finalized delivery outcomes', () => {
     const outcome = await processAgentTaskOutboundRunQueue({ workerId: 'sof112', limit: 1 })
     expect(outcome).toMatchObject({ attempted: 1, reserved: 1, denied: 1, failed: 0 })
     expect(mocked.rpc).not.toHaveBeenCalledWith(
-      'fail_agent_task_outbound_run', expect.anything(),
+      'fail_agent_task_outbound_run_fenced_v1', expect.anything(),
     )
   })
 
@@ -287,7 +295,7 @@ describe('SOF-112 finalized delivery outcomes', () => {
     const outcome = await processAgentTaskOutboundRunQueue({ workerId: 'sof112-unknown', limit: 1 })
     expect(outcome).toMatchObject({ attempted: 1, reserved: 1, reconciliation: 1, failed: 0 })
     expect(mocked.rpc).not.toHaveBeenCalledWith(
-      'fail_agent_task_outbound_run', expect.anything(),
+      'fail_agent_task_outbound_run_fenced_v1', expect.anything(),
     )
   })
 })
@@ -302,6 +310,7 @@ describe('SOF-63 deterministic domain outbound policy', () => {
     expect(mocked.model).not.toHaveBeenCalled()
     expect(mocked.reserve).toHaveBeenCalledWith({
       runId: 'run', modelCandidateText: null,
+      claim: { accountId: 'account', runId: 'run', workerId: 'sof63', attempt: 1 },
     })
     expect(mocked.delivery).toHaveBeenCalledWith({
       reservationId: 'reservation', workerId: 'sof63',
@@ -315,7 +324,7 @@ describe('SOF-63 deterministic domain outbound policy', () => {
     expect(outcome.failed).toBe(1)
     expect(outcome.sent).toBe(0)
     expect(mocked.reserve).not.toHaveBeenCalled()
-    expect(mocked.rpc).toHaveBeenCalledWith('fail_agent_task_outbound_run',
+    expect(mocked.rpc).toHaveBeenCalledWith('fail_agent_task_outbound_run_fenced_v1',
       expect.objectContaining({ p_error_code: 'AGENT_CAPABILITY_MISSING' }))
   })
 
@@ -352,5 +361,53 @@ describe('SOF-63 deterministic domain outbound policy', () => {
     expect(outcome.attempted).toBe(0)
     expect(mocked.claim).not.toHaveBeenCalled()
     expect(mocked.reserve).not.toHaveBeenCalled()
+  })
+})
+
+describe('outbound Run generation fencing', () => {
+  it('does not settle on a lost or unconfirmed claim', async () => {
+    mocked.claim.mockResolvedValueOnce({ data: null, error: null })
+    const lost = await processAgentTaskOutboundRunQueue({ workerId: 'worker', limit: 1 })
+    expect(lost).toMatchObject({ denied: 1, failed: 0, reserved: 0 })
+    expect(mocked.failure).not.toHaveBeenCalled()
+    mocked.claim.mockRejectedValueOnce(new Error('connection lost'))
+    const unknown = await processAgentTaskOutboundRunQueue({ workerId: 'worker', limit: 1 })
+    expect(unknown).toMatchObject({ reconciliation: 1, failed: 0, reserved: 0 })
+    expect(mocked.failure).not.toHaveBeenCalled()
+    expect(mocked.reserve).not.toHaveBeenCalled()
+  })
+
+  it('never prepares or delivers after losing the generation checkpoint', async () => {
+    mocked.current.mockResolvedValue({ data: false, error: null })
+    const outcome = await processAgentTaskOutboundRunQueue({ workerId: 'worker', limit: 1 })
+    expect(outcome).toMatchObject({ denied: 1, failed: 0, reserved: 0 })
+    expect(mocked.claim).toHaveBeenCalledWith({
+      p_account_id: 'account', p_run_id: 'run', p_worker_id: 'worker', p_lease_secs: 300,
+    })
+    expect(mocked.current).toHaveBeenCalledWith({
+      p_account_id: 'account', p_run_id: 'run', p_worker_id: 'worker', p_attempt: 1,
+    })
+    expect(mocked.model).not.toHaveBeenCalled()
+    expect(mocked.reserve).not.toHaveBeenCalled()
+    expect(mocked.delivery).not.toHaveBeenCalled()
+  })
+
+  it('does not count unconfirmed failure as settled or retry the failure RPC', async () => {
+    mocked.authorize.mockResolvedValue({ ok: false, code: 'AGENT_CAPABILITY_MISSING' })
+    mocked.failure.mockRejectedValueOnce(new Error('connection lost'))
+    const outcome = await processAgentTaskOutboundRunQueue({ workerId: 'worker', limit: 1 })
+    expect(outcome).toMatchObject({ reconciliation: 1, failed: 0, sent: 0 })
+    expect(mocked.failure).toHaveBeenCalledTimes(1)
+    expect(mocked.failure).toHaveBeenCalledWith({
+      p_account_id: 'account', p_run_id: 'run', p_worker_id: 'worker', p_attempt: 1,
+      p_error_code: 'AGENT_CAPABILITY_MISSING', p_delay_secs: 60,
+    })
+  })
+
+  it('retains reservation recovery ownership after a denied delivery', async () => {
+    mocked.delivery.mockResolvedValue({ status: 'denied', reason: 'reservation_busy' })
+    mocked.failure.mockResolvedValue({ data: 'reconciliation_required', error: null })
+    const outcome = await processAgentTaskOutboundRunQueue({ workerId: 'worker', limit: 1 })
+    expect(outcome).toMatchObject({ reconciliation: 1, failed: 0, reserved: 1, sent: 0 })
   })
 })

@@ -59,6 +59,11 @@ declare
   v_budget_error text;
   v_task_events bigint;
   v_rpc text;
+  v_out_fenced uuid;
+  v_out_reserved uuid;
+  v_out_terminal uuid;
+  v_wa_fixture uuid:=gen_random_uuid();
+  v_reserved_id uuid;
 begin
   select profile.user_id,profile.account_id
     into strict v_user,v_account
@@ -458,6 +463,118 @@ begin
        OR NOT has_function_privilege('service_role',v_rpc,'EXECUTE') THEN RAISE EXCEPTION 'Fenced effect ACL mismatch: %',v_rpc; END IF;
   END LOOP;
   RAISE NOTICE 'SOF-109 Task reply and budget generation fencing passed';
+  -- Fenced outbound claim, same worker name/new generation, known-unsent
+  -- failure, provider-bound reservation and preservation of transport ownership.
+  v_out_fenced:=public.create_agent_execution(v_account,v_conv_safe,NULL,v_agent,v_revision,v_connection,NULL,
+    'sof109 outbound generation','customer','outbound',v_task,v_target_safe,'task_target','attempt:1','service_customer',
+    'sof109-outbound-fenced-'||v_task::text);
+  SET LOCAL ROLE service_role;
+  IF public.claim_outbound_agent_run_v1(v_other_account,v_out_fenced,'out-worker',300) IS NOT NULL
+     OR public.claim_outbound_agent_run_v1(v_account,v_reply_run,'out-worker',300) IS NOT NULL THEN
+    RAISE EXCEPTION 'Outbound claim crossed account or mode';
+  END IF;
+  v_old_generation:=public.claim_outbound_agent_run_v1(v_account,v_out_fenced,'out-worker',300);
+  RESET ROLE;
+  IF v_old_generation IS DISTINCT FROM 1 THEN RAISE EXCEPTION 'Outbound initial generation missing'; END IF;
+  UPDATE public.ai_agent_runs SET lease_expires_at=now()-interval '1 minute' WHERE account_id=v_account AND id=v_out_fenced;
+  SET LOCAL ROLE service_role;
+  v_new_generation:=public.claim_outbound_agent_run_v1(v_account,v_out_fenced,'out-worker',300);
+  RESET ROLE;
+  IF v_new_generation IS DISTINCT FROM 2 THEN RAISE EXCEPTION 'Outbound reclaim changed'; END IF;
+  SELECT count(*) INTO v_task_events FROM public.ai_agent_task_events WHERE account_id=v_account AND run_id=v_out_fenced;
+  IF public.is_outbound_agent_run_claim_current_v1(v_account,v_out_fenced,'out-worker',v_old_generation)
+     OR NOT public.is_outbound_agent_run_claim_current_v1(v_account,v_out_fenced,'out-worker',v_new_generation) THEN
+    RAISE EXCEPTION 'Outbound generation checkpoint mismatch';
+  END IF;
+  v_result:=public.reserve_outbound_agent_run_fenced_v1(v_account,v_out_fenced,'out-worker',v_old_generation,
+    'bound','services.promotion_message',1,'text','Synthetic stale text',NULL,NULL,'[]'::jsonb,3,0,1440,true,NULL,NULL,NULL,NULL,NULL);
+  IF v_result->>'reason' IS DISTINCT FROM 'claim_lost' THEN RAISE EXCEPTION 'Stale outbound reservation not denied'; END IF;
+  v_result:=public.reserve_outbound_agent_run_fenced_v1(v_other_account,v_out_fenced,'out-worker',v_new_generation,
+    'expected_provider','services.promotion_message',1,'text','Synthetic foreign text',NULL,NULL,'[]'::jsonb,3,0,1440,true,'meta_cloud',NULL,NULL,NULL,NULL);
+  IF v_result->>'reason' IS DISTINCT FROM 'claim_lost' THEN RAISE EXCEPTION 'Cross-account outbound reservation not denied'; END IF;
+  v_result:=public.reserve_outbound_agent_run_fenced_v1(v_account,v_out_fenced,'out-worker',v_old_generation,
+    'normal_test','services.promotion_message',1,'text','Synthetic stale normal text',NULL,NULL,'[]'::jsonb,3,0,1440,true,NULL,
+    gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),decode('00','hex'));
+  IF v_result->>'reason' IS DISTINCT FROM 'claim_lost' THEN RAISE EXCEPTION 'Normal TEST reservation escaped generation fence'; END IF;
+  IF public.fail_agent_task_outbound_run_fenced_v1(v_account,v_out_fenced,'out-worker',v_old_generation,'STALE',60) IS DISTINCT FROM 'claim_lost'
+     OR public.fail_agent_task_outbound_run_fenced_v1(v_other_account,v_out_fenced,'out-worker',v_new_generation,'FOREIGN',60) IS DISTINCT FROM 'claim_lost' THEN
+    RAISE EXCEPTION 'Stale or cross-account outbound failure accepted';
+  END IF;
+  IF (SELECT count(*) FROM public.ai_agent_task_events WHERE account_id=v_account AND run_id=v_out_fenced)<>v_task_events
+     OR NOT EXISTS (SELECT 1 FROM public.ai_agent_runs WHERE account_id=v_account AND id=v_out_fenced AND status='claimed' AND attempt_count=2)
+     OR NOT EXISTS (SELECT 1 FROM public.ai_agent_task_targets WHERE account_id=v_account AND id=v_target_safe AND status='in_progress')
+     OR EXISTS (SELECT 1 FROM public.ai_agent_task_outbound_messages WHERE account_id=v_account AND run_id=v_out_fenced) THEN
+    RAISE EXCEPTION 'Denied outbound generation changed durable state';
+  END IF;
+  SET LOCAL ROLE service_role;
+  v_recovery_outcome:=public.fail_agent_task_outbound_run_fenced_v1(v_account,v_out_fenced,'out-worker',v_new_generation,'FIXTURE_UNSENT',60);
+  RESET ROLE;
+  IF v_recovery_outcome IS DISTINCT FROM 'queued' THEN RAISE EXCEPTION 'Current known-unsent failure denied: %',v_recovery_outcome; END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.ai_agent_runs WHERE id=v_out_fenced AND account_id=v_account AND status='failed' AND error_code='FIXTURE_UNSENT')
+     OR NOT EXISTS (SELECT 1 FROM public.ai_agent_task_targets WHERE account_id=v_account AND id=v_target_safe AND status='queued')
+     OR (SELECT count(*) FROM public.ai_agent_task_events WHERE account_id=v_account AND run_id=v_out_fenced)<>v_task_events+1 THEN
+    RAISE EXCEPTION 'Current outbound failure state/audit mismatch';
+  END IF;
+  v_recovery_outcome:=public.fail_agent_task_outbound_run_fenced_v1(v_account,v_out_fenced,'out-worker',v_new_generation,'DUPLICATE',60);
+  IF v_recovery_outcome IS DISTINCT FROM 'claim_lost' THEN RAISE EXCEPTION 'Terminal outbound run accepted duplicate failure'; END IF;
+  IF (SELECT count(*) FROM public.ai_agent_task_events WHERE account_id=v_account AND run_id=v_out_fenced)<>v_task_events+1 THEN
+    RAISE EXCEPTION 'Duplicate outbound failure appended audit';
+  END IF;
+
+  -- New synthetic run and actual Meta-bound reservation, without provider IO.
+  INSERT INTO public.whatsapp_connections(id,account_id,provider,status,session_id)
+    VALUES(v_wa_fixture,v_account,'meta_cloud','connected',NULL);
+  UPDATE public.ai_agent_tasks SET target_policy=jsonb_build_object('whatsappConnectionId',v_wa_fixture::text)
+    WHERE account_id=v_account AND id=v_task;
+  UPDATE public.ai_agent_task_targets SET status='in_progress',attempt_count=2,next_action_at=NULL
+    WHERE account_id=v_account AND id=v_target_safe;
+  INSERT INTO public.messages(conversation_id,sender_type,content_type,content_text,status,provider,connection_id,created_at)
+    VALUES(v_conv_safe,'customer','text','Synthetic recent Meta inbound','delivered','meta_cloud',v_wa_fixture,now());
+  v_out_reserved:=public.create_agent_execution(v_account,v_conv_safe,NULL,v_agent,v_revision,v_connection,NULL,
+    'sof109 outbound reservation','customer','outbound',v_task,v_target_safe,'task_target','attempt:2','service_customer',
+    'sof109-outbound-reserved-'||v_task::text);
+  SET LOCAL ROLE service_role;
+  v_new_generation:=public.claim_outbound_agent_run_v1(v_account,v_out_reserved,'out-worker',300);
+  IF v_new_generation IS DISTINCT FROM 1 THEN RAISE EXCEPTION 'Reserved run claim failed'; END IF;
+  v_result:=public.reserve_outbound_agent_run_fenced_v1(v_account,v_out_reserved,'out-worker',v_new_generation,
+    'expected_provider','services.promotion_message',1,'text','Synthetic outbound reservation',NULL,NULL,'[]'::jsonb,3,0,1440,true,'meta_cloud',NULL,NULL,NULL,NULL);
+  RESET ROLE;
+  IF (v_result->>'reserved')::boolean IS DISTINCT FROM true THEN
+    RAISE EXCEPTION 'Current fenced reservation denied: %',v_result->>'reason';
+  END IF;
+  v_reserved_id:=(v_result->>'reservation_id')::uuid;
+  IF NOT EXISTS (SELECT 1 FROM public.ai_agent_task_outbound_messages WHERE account_id=v_account AND id=v_reserved_id AND run_id=v_out_reserved AND status='reserved' AND provider='meta_cloud' AND connection_id=v_wa_fixture) THEN
+    RAISE EXCEPTION 'Fenced reservation lost transport binding';
+  END IF;
+  v_recovery_outcome:=public.fail_agent_task_outbound_run_fenced_v1(v_account,v_out_reserved,'out-worker',v_new_generation,'RESERVED_FAILURE',60);
+  IF v_recovery_outcome IS DISTINCT FROM 'reconciliation_required' THEN RAISE EXCEPTION 'Existing reservation was not held: %',v_recovery_outcome; END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.ai_agent_task_outbound_messages WHERE account_id=v_account AND id=v_reserved_id AND status='reserved')
+     OR NOT EXISTS (SELECT 1 FROM public.ai_agent_runs WHERE account_id=v_account AND id=v_out_reserved AND status='claimed')
+     OR NOT EXISTS (SELECT 1 FROM public.ai_agent_task_targets WHERE account_id=v_account AND id=v_target_safe AND status='in_progress') THEN
+    RAISE EXCEPTION 'Failure overwrote transport-owned state';
+  END IF;
+
+  v_out_terminal:=public.create_agent_execution(v_account,v_conv_ambiguous,NULL,v_agent,v_revision,v_connection,NULL,
+    'sof109 terminal target','customer','outbound',v_task,v_target_ambiguous,'task_target','attempt:1','service_customer',
+    'sof109-outbound-terminal-'||v_task::text);
+  v_new_generation:=public.claim_outbound_agent_run_v1(v_account,v_out_terminal,'out-worker',300);
+  IF v_new_generation IS DISTINCT FROM 1 THEN RAISE EXCEPTION 'Terminal target claim fixture failed'; END IF;
+  v_recovery_outcome:=public.fail_agent_task_outbound_run_fenced_v1(v_account,v_out_terminal,'out-worker',v_new_generation,'STALE_TARGET',60);
+  IF v_recovery_outcome IS DISTINCT FROM 'target_not_in_progress'
+     OR NOT EXISTS (SELECT 1 FROM public.ai_agent_task_targets WHERE account_id=v_account AND id=v_target_ambiguous AND status='completed') THEN
+    RAISE EXCEPTION 'Failure resurrected terminal target';
+  END IF;
+  FOREACH v_rpc IN ARRAY ARRAY[
+    'public.claim_outbound_agent_run_v1(uuid,uuid,text,integer)',
+    'public.is_outbound_agent_run_claim_current_v1(uuid,uuid,text,integer)',
+    'public.reserve_outbound_agent_run_fenced_v1(uuid,uuid,text,integer,text,text,integer,text,text,text,text,jsonb,integer,integer,integer,boolean,text,uuid,uuid,uuid,bytea)',
+    'public.fail_agent_task_outbound_run_fenced_v1(uuid,uuid,text,integer,text,integer)'
+  ] LOOP
+    IF has_function_privilege('anon',v_rpc,'EXECUTE') OR has_function_privilege('authenticated',v_rpc,'EXECUTE')
+       OR NOT has_function_privilege('service_role',v_rpc,'EXECUTE') THEN RAISE EXCEPTION 'Outbound fenced effect ACL mismatch: %',v_rpc; END IF;
+  END LOOP;
+  RAISE NOTICE 'SOF-109 outbound generation reservation/failure fencing and transport ownership passed';
+
 
 
 END

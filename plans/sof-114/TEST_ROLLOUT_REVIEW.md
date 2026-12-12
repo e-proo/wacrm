@@ -38,3 +38,5 @@ SOF-109D2: [review](../sof-109/INBOUND_RECOVERY_REVIEW.md) now includes a paired
 SOF-109D3 adds paired review-only inbound generation/settlement candidate and advisory checkpoints. Full external-effect fencing and operator reconciliation remain open; no hosted change.
 
 SOF-109D4 adds review-only inbound Task reply/outcome and budget generation wrappers. Pair after D3; no old application fallback and no hosted changes. Outbound and reconciliation remain gates.
+
+SOF-109D5 adds review-only outbound Run generation, reservation and failure wrappers; pair after D4. Transport reservation/dispatch existing contracts stay authoritative. Legacy caller inventory, outbound model budget and reconciliation remain gates. No hosted change.
