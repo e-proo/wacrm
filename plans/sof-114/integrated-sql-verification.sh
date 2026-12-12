@@ -25,8 +25,9 @@ root = pathlib.Path(sys.argv[1])
 original = (root / 'original.sh').read_text()
 anchor = '# W07 owner revoke wins: dispatch waits, then denies without setting the marker.'
 assert original.count(anchor) == 1
-extension = pathlib.Path('plans/sof-114/suppression-dispatch-race-extension.sh').read_text()
+extension = pathlib.Path('plans/sof-113/lifecycle-race-extension.sh').read_text() + '\n' + pathlib.Path('plans/sof-114/suppression-dispatch-race-extension.sh').read_text()
 (root / 'integrated.sh').write_text(original.replace(anchor, extension + '\n' + anchor))
 PY
 bash -n "$tmp/integrated.sh"
+export SOF113_LIFECYCLE_SMOKE="$(pwd)/plans/sof-113/lifecycle-smoke.sql"
 bash "$tmp/integrated.sh"
