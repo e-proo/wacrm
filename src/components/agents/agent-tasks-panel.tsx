@@ -13,6 +13,7 @@ import { AgentTaskCutoverControls } from './agent-task-cutover-controls'
 import type { SchedulerPulse } from '@/lib/ai/tasks/scheduler-health'
 import { isFreshObservation, type ScheduleObservation } from '@/lib/ai/tasks/operations-summary'
 import { TaskOperationsSummary } from './task-operations-summary'
+import { reviewCoverageForm, canAdvanceCoverageStep, coverageSubmissionFingerprint, type CoverageFormStep } from '@/lib/ai/tasks/coverage-form-review'
 
 interface Connection {
   id: string
@@ -207,6 +208,16 @@ export function AgentTasksPanel({ onOpenSchedules }: { onOpenSchedules: () => vo
   const [selectedContactIds, setSelectedContactIds] = useState<string[]>([])
   const [contactEligible, setContactEligible] = useState<boolean | null>(null)
   const [maxAttempts, setMaxAttempts] = useState(1)
+  const [formStep, setFormStep] = useState<CoverageFormStep>(1)
+  const [reviewedScope, setReviewedScope] = useState<string | null>(null)
+  const submitInFlight = useRef(false)
+  const reviewHeading = useRef<HTMLHeadingElement>(null)
+  const changeStep = (next: CoverageFormStep) => {
+    setReviewedScope(null)
+    setFormStep(next)
+    // Focus the same stable heading after navigation (including keyboard users).
+    reviewHeading.current?.focus()
+  }
 
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editConnection, setEditConnection] = useState('')
@@ -392,32 +403,42 @@ export function AgentTasksPanel({ onOpenSchedules }: { onOpenSchedules: () => vo
   const agentCanUseOpenWA = selectedAgent?.coverageVersions.includes(2) === true
   const maxManualContacts = Math.max(1, Math.min(20, selectedAgent?.maxManualTargets ?? 1))
 
-  const canCreate = !busy && catalogFresh && data?.outboundDeliveryEnabled === true &&
-    Boolean(agentId) && Boolean(requestId) && Boolean(selectedConnection) &&
-    currentReady && agentCanUseCoverage &&
-    selectedContactIds.length > 0 &&
-    selectedContactIds.length <= maxManualContacts && contactEligible === true &&
-    (selectedProvider !== 'openwa' || agentCanUseOpenWA)
+  const selectedRequest = data?.coverageRequests.find(req => req.id === requestId)
+  const formReview = reviewCoverageForm({
+    catalogFresh,
+    agentValid:Boolean(selectedAgent?.status === 'active' && selectedAgent.published && agentCanUseCoverage),
+    requestValid:Boolean(selectedRequest && ['active','partially_reserved'].includes(selectedRequest.status)),
+    routeSelected:Boolean(selectedConnection),routeReady:currentReady,
+    providerCompatible:selectedProvider !== 'openwa' || agentCanUseOpenWA,
+    targetIds:selectedContactIds,maxTargets:maxManualContacts,attempts:maxAttempts,
+    selectionChecked:contactEligible,outboundEnabled:data?.outboundDeliveryEnabled === true,
+  })
+  const payload = {
+    agentId,coverageRequestId:requestId,
+    whatsappConnectionId:selectedConnection === 'latest' ? null : selectedConnection,
+    selectedContactIds,maxTargets:selectedContactIds.length,maxAttemptsPerTarget:maxAttempts,
+  }
+  const scopeFingerprint = coverageSubmissionFingerprint(payload)
+  const canCreate = !busy && formStep === 4 && formReview.canSubmit && reviewedScope === scopeFingerprint
+
+  useEffect(() => {
+    if (!formReview.canSubmit) setReviewedScope(null)
+  }, [formReview.canSubmit])
 
   async function createTask() {
-    if (!canCreate) return
+    if (!canCreate || submitInFlight.current) return
     if (!window.confirm(
       `سيتم إنشاء مهمة لـ ${selectedContactIds.length} جهة اتصال. عند تشغيل العامل قد تُرسل رسالة WhatsApp لكل جهة مؤهلة. هل تأكدت من موافقة الجميع وحدود الإرسال؟`,
     )) return
+    submitInFlight.current = true
     setBusy(true)
     setError(null)
     setSuccess(null)
     try {
-      const payload = {
-        agentId, coverageRequestId: requestId,
-        whatsappConnectionId: selectedConnection === 'latest' ? null : selectedConnection,
-        selectedContactIds,
-        maxTargets: selectedContactIds.length, maxAttemptsPerTarget: maxAttempts,
-      }
       // Preserve the same submission ID on uncertain network retries.
       // A new form submission after success gets a NEW ID, so an older
       // cancelled/completed Task cannot silently swallow the new task.
-      const fingerprint = JSON.stringify(payload)
+      const fingerprint = scopeFingerprint
       if (!submissionRef.current || submissionRef.current.fingerprint !== fingerprint) {
         submissionRef.current = { fingerprint, submissionId: crypto.randomUUID() }
       }
@@ -436,6 +457,10 @@ export function AgentTasksPanel({ onOpenSchedules }: { onOpenSchedules: () => vo
           ? `أُنشئت المهمة ${json.taskId.slice(0, 8)} وظهرت ضمن المهام الحالية.`
           : `المهمة ${json.taskId.slice(0, 8)} موجودة مسبقًا؛ لم يُنشأ تكرار.`)
         submissionRef.current = null
+        setReviewedScope(null)
+        setFormStep(1)
+        setSelectedContactIds([])
+        setContactEligible(null)
       } else if (latest) {
         setError(`أعاد الخادم معرّف المهمة ${json.taskId} لكنها لا تظهر في قائمة الحساب الحالي. تحقق من بيئة TEST والحساب، ثم اضغط تحديث المهام.`)
       } else {
@@ -444,6 +469,7 @@ export function AgentTasksPanel({ onOpenSchedules }: { onOpenSchedules: () => vo
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'تعذّر إنشاء المهمة.')
     } finally {
+      submitInFlight.current = false
       setBusy(false)
     }
   }
@@ -584,10 +610,24 @@ export function AgentTasksPanel({ onOpenSchedules }: { onOpenSchedules: () => vo
               وإعادة تحميل القائمة؛ لن يتم استخدام Meta بدل OpenWA دون اختيارك.
             </p>
           ) : null}
+          <ol aria-label="خطوات تجهيز المهمة" className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+            {(['الوكيل والطلب','الجلسة والمستهدفون','الموافقات والمراجعة','قرار التنفيذ'] as const).map((label,index) => (
+              <li key={label} aria-current={formStep===index+1 ? 'step' : undefined}
+                className={`rounded-md border p-2 text-xs ${formStep===index+1 ? 'border-primary font-semibold' : 'text-muted-foreground'}`}>
+                {index+1}. {label}
+              </li>
+            ))}
+          </ol>
+          <h3 ref={reviewHeading} tabIndex={-1} className="text-sm font-medium focus-visible:outline-none">
+            الخطوة {formStep} من 4
+          </h3>
+          <p className="text-xs text-muted-foreground">التجهيز هنا محلي داخل الصفحة؛ لا ينشئ مهمة ولا يرسل رسالة. تسجيل جهة اتصال أو موافقة إجراء مستقل إذا اخترته صراحةً.</p>
+          <div hidden={formStep!==1} className="space-y-3">
+            <p className="text-xs text-muted-foreground">نوع المهمة الحالي: Coverage sourcing. اختر الوكيل وطلب التغطية.</p>
           <div className="grid gap-3 md:grid-cols-2">
             <label className="space-y-1 text-sm">
               <span className="font-medium">الوكيل المنشور</span>
-              <select value={agentId} onChange={(e) => setAgentId(e.target.value)}
+              <select value={agentId} onChange={(e) => { setAgentId(e.target.value); setReviewedScope(null) }}
                 className="h-10 w-full rounded-md border bg-background px-3" disabled={loading || busy}>
                 <option value="">— اختر وكيلًا —</option>
                 {(data?.agents ?? []).map((agent) => (
@@ -599,7 +639,7 @@ export function AgentTasksPanel({ onOpenSchedules }: { onOpenSchedules: () => vo
             </label>
             <label className="space-y-1 text-sm">
               <span className="font-medium">طلب Coverage المصدر</span>
-              <select value={requestId} onChange={(e) => { setRequestId(e.target.value); setSelectedContactIds([]); setContactEligible(null) }}
+              <select value={requestId} onChange={(e) => { setRequestId(e.target.value); setSelectedContactIds([]); setContactEligible(null); setReviewedScope(null) }}
                 className="h-10 w-full rounded-md border bg-background px-3" disabled={loading || busy}>
                 <option value="">— اختر طلب تغطية —</option>
                 {(data?.coverageRequests ?? []).map((req) => (
@@ -610,9 +650,11 @@ export function AgentTasksPanel({ onOpenSchedules }: { onOpenSchedules: () => vo
               </select>
             </label>
           </div>
+          </div>
+          <div hidden={formStep!==2} className="space-y-3">
           <label className="block space-y-1 text-sm">
             <span className="font-medium">جلسة WhatsApp لهذه المهمة</span>
-            <select value={selectedConnection} onChange={(e) => setSelectedConnection(e.target.value)}
+            <select value={selectedConnection} onChange={(e) => { setSelectedConnection(e.target.value); setReviewedScope(null) }}
               className="h-10 w-full rounded-md border bg-background px-3" disabled={loading || busy}>
               <option value="">— اختر اتصالًا صراحةً —</option>
               <option value="latest">استخدم اتصال أحدث رسالة واردة من المستهدف (دون انتقال تلقائي)</option>
@@ -629,7 +671,7 @@ export function AgentTasksPanel({ onOpenSchedules }: { onOpenSchedules: () => vo
           </label>
           <AgentTaskMultiContactPicker
             selectedContactIds={selectedContactIds}
-            onChange={setSelectedContactIds}
+            onChange={(ids) => { setSelectedContactIds(ids); setContactEligible(null); setReviewedScope(null) }}
             maxSelected={maxManualContacts}
             coverageRequestId={requestId}
             allowPhoneRegistration={selectedProvider === 'openwa' && selectedConnection !== 'latest'}
@@ -637,24 +679,17 @@ export function AgentTasksPanel({ onOpenSchedules }: { onOpenSchedules: () => vo
             disabled={loading || busy}
             onEligibilityChange={setContactEligible}
           />
+          </div>
+          <div hidden={formStep!==3} className="space-y-3">
+            <OperationStatus tone={contactEligible===true ? 'neutral' : 'attention'}
+              label={contactEligible===true ? 'تم التحقق من اختيار جهات الاتصال' : 'اختيار المستهدفين غير مؤكد'}
+              description="هذا فحص اختيار CRM وليس إثبات أهلية الإرسال. راجع الموافقات والحظر وسياسة الجلسة بصورة مستقلة." />
           {selectedProvider === 'openwa' && selectedConnection !== 'latest' && selectedContactIds.length > 0 ? (
             <AgentTaskRecipientConsentEditor
               key={selectedConnection + ':' + selectedContactIds.join(',')}
               contactIds={selectedContactIds} connectionId={selectedConnection} disabled={loading || busy}
             />
           ) : null}
-          <div className="grid gap-3 sm:grid-cols-2">
-            <label className="space-y-1 text-sm">
-              <span className="font-medium">عدد الأرقام المختارة</span>
-              <Input type="number" min={1} max={maxManualContacts} value={selectedContactIds.length} readOnly disabled />
-            </label>
-            <label className="space-y-1 text-sm">
-              <span className="font-medium">أقصى محاولات لكل مستهدف</span>
-              <Input type="number" min={1} max={20} value={maxAttempts}
-                onChange={(e) => setMaxAttempts(Number(e.target.value))}
-                disabled={busy} />
-            </label>
-          </div>
           {selectedProvider === 'openwa' && !agentCanUseOpenWA && selectedAgent ? (
             <p className="text-sm text-amber-700 dark:text-amber-400">
               هذا الوكيل لا يملك Coverage sourcing V2 في نسخته المنشورة. انشر نسخة Builder تتضمن V2 أولًا.
@@ -667,9 +702,47 @@ export function AgentTasksPanel({ onOpenSchedules }: { onOpenSchedules: () => vo
               لا تكفي أي موافقة بمفردها، وتبقى قيود الانسحاب والحظر والحدود والإيقاف نافذة.
             </p>
           ) : null}
-          <Button type="button" onClick={() => void createTask()} disabled={!canCreate}>
-            <Send className="ms-2 h-4 w-4" /> إنشاء المهمة
-          </Button>
+            <p className="text-xs text-muted-foreground">قد تُرفض المهمة أو يتوقف إرسالها عند تحقق الخادم من الموافقات والسياسات. لا تُعتمد الموافقة تلقائيًا.</p>
+          </div>
+          <div hidden={formStep!==4} className="space-y-3">
+            <dl className="grid gap-2 rounded-md border p-3 text-sm sm:grid-cols-2">
+              <div><dt className="text-xs text-muted-foreground">الوكيل</dt><dd>{selectedAgent?.name ?? 'غير محدد'}</dd></div>
+              <div><dt className="text-xs text-muted-foreground">طلب التغطية</dt><dd>{selectedRequest?.id.slice(0,8) ?? 'غير محدد'}</dd></div>
+              <div><dt className="text-xs text-muted-foreground">مسار الاتصال</dt><dd>{selectedConnection==='latest' ? 'أحدث اتصال وارد — يحسمه الخادم' : connections.find(c=>c.id===selectedConnection)?.name ?? 'غير محدد'}</dd></div>
+              <div><dt className="text-xs text-muted-foreground">المستهدفون</dt><dd>{selectedContactIds.length} جهة · {maxAttempts} محاولة كحد أقصى لكل جهة</dd></div>
+            </dl>
+            <details className="rounded-md border p-3"><summary className="cursor-pointer text-sm font-medium">الإعدادات المتقدمة</summary><div className="mt-3">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="space-y-1 text-sm">
+              <span className="font-medium">عدد الأرقام المختارة</span>
+              <Input type="number" min={1} max={maxManualContacts} value={selectedContactIds.length} readOnly disabled />
+            </label>
+            <label className="space-y-1 text-sm">
+              <span className="font-medium">أقصى محاولات لكل مستهدف</span>
+              <Input type="number" min={1} max={20} value={maxAttempts}
+                onChange={(e) => { setMaxAttempts(Number(e.target.value)); setReviewedScope(null) }}
+                disabled={busy} />
+            </label>
+          </div>
+            </div></details>
+            {!formReview.canSubmit ? <p role="status" className="text-sm text-muted-foreground">لا يمكن إدراج المهمة الآن. تحقق من حداثة القائمة، اختيار المستهدفين، الجلسة، حدود المحاولات وبوابة الإرسال.</p> : null}
+            <label className="flex items-start gap-2 rounded-md border p-3 text-sm">
+              <input type="checkbox" checked={reviewedScope===scopeFingerprint} disabled={busy || !formReview.canSubmit}
+                onChange={e => setReviewedScope(e.target.checked ? scopeFingerprint : null)} />
+              <span>راجعت هذه الإعدادات وأطلب إدراج المهمة في قائمة التنفيذ. قد يبدأ العامل التواصل فور تحقق الشروط؛ هذه ليست مسودة ولا موافقة مستلم.</span>
+            </label>
+            <Button type="button" onClick={() => void createTask()} disabled={!canCreate}>
+              <Send className="ms-2 h-4 w-4" /> {busy ? 'جارٍ معالجة الطلب...' : 'إدراج المهمة للتنفيذ'}
+            </Button>
+            <p className="text-xs text-muted-foreground">للجدولة استخدم المسار الحالي المستقل؛ لا تُنشأ مهمة من هذا الانتقال.</p>
+            <Button type="button" variant="link" className="p-0" disabled={busy} onClick={onOpenSchedules}>فتح جدولة المهام (يغادر النموذج المحلي)</Button>
+          </div>
+          <div className="flex flex-wrap justify-between gap-2 border-t pt-3">
+            <Button type="button" variant="outline" disabled={busy || formStep===1}
+              onClick={() => changeStep((formStep-1) as CoverageFormStep)}>السابق</Button>
+            {formStep<4 ? <Button type="button" disabled={busy || !canAdvanceCoverageStep(formStep,formReview)}
+              onClick={() => changeStep((formStep+1) as CoverageFormStep)}>التالي</Button> : null}
+          </div>
         </CardContent>
       </Card>
 
