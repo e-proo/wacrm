@@ -12,10 +12,13 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 for migration in 245_sof103_recipient_consent_evidence 246_sof103_normal_test_execution 247_sof103_w07_dispatch_and_preclaim_finalizer; do
   git show "$pr9:supabase/migrations/$migration.sql" > "$tmp/$migration.sql"
-  psql -X -v ON_ERROR_STOP=1 "$db" -1 -f "$tmp/$migration.sql"
+  # Integrated branch already replayed these exact migrations in db reset.
+  cmp "supabase/migrations/$migration.sql" "$tmp/$migration.sql"
 done
 git show "$pr10:supabase/migrations/248_sof104_atomic_worker_pause_claim_fence.sql" > "$tmp/248.sql"
-psql -X -v ON_ERROR_STOP=1 "$db" -1 -f "$tmp/248.sql"
+cmp supabase/migrations/248_sof104_atomic_worker_pause_claim_fence.sql "$tmp/248.sql"
+# Assert exact replayed RPCs exist rather than applying migrations a second time.
+psql -X -v ON_ERROR_STOP=1 "$db" -c "select 'public.begin_normal_test_agent_task_dispatch_v1(uuid,uuid,uuid,text,uuid,uuid,uuid,uuid,uuid,bytea)'::regprocedure, 'public.claim_agent_run(uuid,text,integer)'::regprocedure;"
 git show "$pr9:supabase/ci/sof103-recipient-consent-fixture.sql" > "$tmp/sof103-recipient-consent-fixture.sql"
 git show "$pr9:supabase/ci/sof103-dispatch-finalizer-races.sh" > "$tmp/original.sh"
 # Insert test extension without editing the reviewed upstream harness or fixtures.

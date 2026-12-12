@@ -105,7 +105,7 @@ export function AgentTaskCutoverControls({ onChanged }: { onChanged: () => Promi
       const result = await jsonResponse(response) as unknown as CutoverStatus
       setStatus(result)
       setNotice(mode === 'pilot'
-        ? 'فُعّلت بوابة Agent Task Pilot على TEST. لا يزال كل اتصال ومُستهدف خاضعًا لقيود الإرسال.'
+        ? 'فُعّلت بوابة المهام المحدودة على TEST. هذا لا يغير Pilot للجلسة أو موافقة المستلم؛ يبقى كل اتصال ومستهدف خاضعًا لقيود التنفيذ.'
         : 'أُوقفت بوابة إرسال Agent Task على TEST. راجع أي رسالة كانت قيد الإرسال.')
       await onChanged()
     } catch (cause) {
@@ -135,7 +135,7 @@ export function AgentTaskCutoverControls({ onChanged }: { onChanged: () => Promi
               {s.mode === 'disabled'
                 ? <ShieldCheck className="h-4 w-4" />
                 : <ShieldAlert className="h-4 w-4" />}
-              <strong>{s.mode === 'pilot' ? 'Pilot مفعّل' : s.mode === 'disabled' ? 'الإرسال معطّل' : 'حالة غير متطابقة — يلزم إيقاف'}</strong>
+              <strong>{s.mode === 'pilot' ? 'بوابة المهام المحدودة مفعّلة' : s.mode === 'disabled' ? 'الإرسال معطّل' : 'حالة غير متطابقة — يلزم إيقاف'}</strong>
               <span>· فحص الجاهزية: {s.ready ? 'ناجح' : 'يوجد مانع'}</span>
             </div>
             <p className="text-muted-foreground">
@@ -155,7 +155,7 @@ export function AgentTaskCutoverControls({ onChanged }: { onChanged: () => Promi
             <div className="flex flex-wrap gap-2">
               <Button type="button" disabled={busy || loading || s.mode !== 'disabled' || !s.ready}
                 onClick={() => void change('pilot')}>
-                تفعيل Pilot على TEST
+                تفعيل بوابة المهام المحدودة على TEST
               </Button>
               <Button type="button" variant="destructive" disabled={busy || loading || s.mode === 'disabled'}
                 onClick={() => void change('disabled')}>
@@ -163,7 +163,7 @@ export function AgentTaskCutoverControls({ onChanged }: { onChanged: () => Promi
               </Button>
             </div>
             <p className="text-xs text-muted-foreground">
-              هذا المفتاح يغيّر بوابة Agent Task وقيد قناة واتساب بشكل ذري، ولا يتجاوز
+              اسم النمط الداخلي pilot يخص بوابة المهام المحدودة، وليس حالة Pilot للجلسة. هذا المفتاح يغيّر بوابة Agent Task وقيد قناة واتساب بشكل ذري، ولا يتجاوز
               Pause أو موافقات المستهدفين أو شروط Meta/OpenWA. لا يُلغي الرسائل التي أُرسلت بالفعل.
               لا يُفعّل الإرسال آليًا عند فتح الصفحة.
             </p>

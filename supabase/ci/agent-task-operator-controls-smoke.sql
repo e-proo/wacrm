@@ -33,6 +33,19 @@ BEGIN
   END IF;
 
   SELECT pg_get_functiondef(p.oid) INTO v_def
+    FROM pg_proc p WHERE p.proname='claim_agent_run'
+      AND p.pronamespace='public'::regnamespace;
+  IF position('task_worker_enabled' IN coalesce(v_def,''))=0
+     OR position('FOR UPDATE' IN coalesce(v_def,''))=0 THEN
+    RAISE EXCEPTION 'Outbound Agent Run claim is not atomically fenced by account pause';
+  END IF;
+  IF has_function_privilege('authenticated','public.claim_agent_run(uuid,text,integer)','EXECUTE')
+     OR has_function_privilege('anon','public.claim_agent_run(uuid,text,integer)','EXECUTE')
+     OR NOT has_function_privilege('service_role','public.claim_agent_run(uuid,text,integer)','EXECUTE') THEN
+    RAISE EXCEPTION 'Agent Run claim must remain service-only';
+  END IF;
+
+  SELECT pg_get_functiondef(p.oid) INTO v_def
     FROM pg_proc p WHERE p.proname='claim_next_agent_task'
       AND p.pronamespace='public'::regnamespace;
   IF position('task_worker_enabled' IN coalesce(v_def,''))=0 THEN

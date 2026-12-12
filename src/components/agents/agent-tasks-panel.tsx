@@ -5,7 +5,10 @@ import { RefreshCw, ShieldAlert, Send, Settings2, Square, Play, CheckCircle2, XC
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
+import { OperationStatus } from '@/components/ui/operation-status'
 import { AgentTaskMultiContactPicker } from './agent-task-contact-picker'
+import { AgentTaskOwnerScopeReview } from './agent-task-owner-scope-review'
+import { AgentTaskRecipientConsentEditor } from './agent-task-recipient-consent-editor'
 import { AgentTaskCutoverControls } from './agent-task-cutover-controls'
 import type { SchedulerPulse } from '@/lib/ai/tasks/scheduler-health'
 
@@ -63,8 +66,9 @@ interface WorkerStatus {
   enabled: boolean
   scheduler: SchedulerPulse
   schedulerUnavailable: boolean
+  accountReadiness?: { workerEnabled: boolean | null; outboundEnabled: boolean | null; killSwitch: boolean | null }
   tasks: { queued: number; running: number; paused: number; scheduled: number; validating: number }
-  outbound: { queued: number; inFlight: number }
+  outbound: { queued: number; inFlight: number; reconciliation?: number }
   scannedAt: string
   truncated: boolean
 }
@@ -272,24 +276,21 @@ export function AgentTasksPanel() {
     }
   }, [scanWorker])
 
-  async function toggleWorker() {
-    if (!workerStatus || workerBusy) return
-    const action = workerStatus.enabled ? 'stop' : 'start'
-    if (!window.confirm(action === 'stop'
-      ? 'إيقاف التقاط أعمال جديدة لهذا الحساب؟ لا يمكن التراجع عن رسائل بدأ إرسالها بالفعل.'
-      : 'تشغيل العامل لهذا الحساب؟ قد يبدأ تنفيذ المهام المعلّقة وإرسال رسائل الموافَق عليها فورًا.')) return
+  async function pauseWorker() {
+    if (!workerStatus?.enabled || workerBusy) return
+    if (!window.confirm('إيقاف التقاط أعمال جديدة لهذا الحساب؟ الأعمال التي بدأت بالفعل تستمر أو تدخل مسار المصالحة؛ لن تُحذف نتائجها.')) return
     setWorkerBusy(true)
     setWorkerError(null)
     try {
       const snapshot = await loadResponse<WorkerStatus>(await fetch('/api/agent-tasks/worker', {
         method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ action }),
+        body: JSON.stringify({ action: 'stop' }),
       }))
       setWorkerStatus(snapshot)
-      setSuccess(action === 'stop' ? 'تم إيقاف بدء مهام جديدة لهذا الحساب.' : 'تم السماح للعامل بالعمل لهذا الحساب.')
+      setSuccess('تم إيقاف التقاط مهام جديدة لهذا الحساب.')
       await reload()
     } catch (cause) {
-      setWorkerError(cause instanceof Error ? cause.message : 'تعذّر التحكم في العامل.')
+      setWorkerError(cause instanceof Error ? cause.message : 'تعذّر إيقاف العامل.')
     } finally { setWorkerBusy(false) }
   }
 
@@ -526,6 +527,15 @@ export function AgentTasksPanel() {
       {error ? <p role="alert" className="rounded-md border border-destructive/50 p-3 text-sm text-destructive">{error}</p> : null}
       {success ? <p role="status" className="rounded-md border p-3 text-sm">{success}</p> : null}
 
+      <Card>
+        <CardHeader><CardTitle className="text-base">سياسات المهام والموافقات</CardTitle></CardHeader>
+        <CardContent className="grid gap-3 text-sm sm:grid-cols-2">
+          <div className="rounded-md border p-3"><p className="font-medium">1. وضع Pilot للجلسة</p><p className="text-xs text-muted-foreground">وضع اختبار منفصل عن دليل موافقة المستلم. تُطبق قائمة المستهدفين وحدود Pilot عند اختيار مساره.</p></div>
+          <div className="rounded-md border p-3"><p className="font-medium">2. موافقة المستلم والانسحاب</p><p className="text-xs text-muted-foreground">دليل صريح مرتبط بالهوية والجلسة. الحظر أو الانسحاب يمنع التواصل ولو سُجل دليل جديد.</p></div>
+          <div className="rounded-md border p-3"><p className="font-medium">3. موافقة المالك ونطاق المهمة</p><p className="text-xs text-muted-foreground">اعتماد سياسة OpenWA ونطاق TEST المحدود لا يفعّلان التنفيذ تلقائيًا.</p></div>
+          <div className="rounded-md border p-3"><p className="font-medium">4. التنفيذ والعامل</p><p className="text-xs text-muted-foreground">بوابة الحساب والحدود ونبضات الجدولة مستقلة. الإيقاف يمنع التقاط عمل جديد؛ الاستئناف يحتاج بوابة منضبطة.</p></div>
+        </CardContent>
+      </Card>
       <AgentTaskCutoverControls onChanged={async () => { await reload() }} />
 
       <Card>
@@ -536,7 +546,7 @@ export function AgentTasksPanel() {
             <p className="flex items-start gap-2 rounded-md border p-3 text-sm text-muted-foreground">
               <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
               بوابة إرسال Agent Task معطّلة حاليًا في TEST. سيبقى إنشاء المهام الحية
-              موقوفًا حتى اكتمال اختبارات الأمان والموافقة على Pilot.
+              موقوفًا حتى اعتماد بوابة التنفيذ المناسبة؛ تسجيل الموافقة أو تغيير Pilot لا يفتح هذه البوابة تلقائيًا.
             </p>
           ) : null}
           {data && !available.some((x) => x.provider === 'openwa') ? (
@@ -585,7 +595,7 @@ export function AgentTasksPanel() {
             </select>
             <span className="block text-xs text-muted-foreground">
               لا تُرسل أي رسالة عبر اتصال آخر إذا توقفت هذه الجلسة. تتطلب OpenWA
-              سياسة Coverage V2 ونافذة محادثة واردة صالحة.
+              سياسة Coverage V2 والتحقق من الهوية والأهلية وفق المسار المصرّح به.
             </span>
           </label>
           <AgentTaskMultiContactPicker
@@ -598,6 +608,12 @@ export function AgentTasksPanel() {
             disabled={loading || busy}
             onEligibilityChange={setContactEligible}
           />
+          {selectedProvider === 'openwa' && selectedConnection !== 'latest' && selectedContactIds.length > 0 ? (
+            <AgentTaskRecipientConsentEditor
+              key={selectedConnection + ':' + selectedContactIds.join(',')}
+              contactIds={selectedContactIds} connectionId={selectedConnection} disabled={loading || busy}
+            />
+          ) : null}
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="space-y-1 text-sm">
               <span className="font-medium">عدد الأرقام المختارة</span>
@@ -617,9 +633,9 @@ export function AgentTasksPanel() {
           ) : null}
           {selectedProvider === 'openwa' ? (
             <p className="text-xs text-muted-foreground">
-              في TEST يقبل OpenWA إما محادثة واردة حديثة، أو موافقة صريحة على رسائل واتساب
-              موثّقة من مكالمة هاتفية لكل مستهدف. يجب اعتماد الأرقام المختارة في Pilot،
-              مع الالتزام بالحظر وإلغاء الاشتراك والحدود والإيقاف.
+              اعتماد Pilot يخص مسار Pilot فقط. الموافقة المستقلة دليل منفصل على الجلسة المختارة؛
+              المسار العادي المحدود في TEST يحتاج نطاقًا معتمدًا وبوابات تنفيذ مستقلة.
+              لا تكفي أي موافقة بمفردها، وتبقى قيود الانسحاب والحظر والحدود والإيقاف نافذة.
             </p>
           ) : null}
           <Button type="button" onClick={() => void createTask()} disabled={!canCreate}>
@@ -640,25 +656,48 @@ export function AgentTasksPanel() {
           </p>}
           {workerStatus ? (
             <div className="space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/20 p-3">
-                <div className="flex items-center gap-2">
-                  <Activity className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
-                  <span className="text-sm font-medium">نبضات جدولة TEST</span>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <div className="min-w-0 rounded-lg border bg-muted/20 p-3">
+                  <div className="mb-2 flex items-center gap-2 text-sm font-medium">
+                    <Activity className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                    نبضات جدولة TEST
+                  </div>
+                  <OperationStatus
+                    tone={workerStatus.scheduler.state === 'healthy' ? 'positive' : workerStatus.scheduler.state === 'stopped' ? 'blocked' : 'attention'}
+                    label={workerStatus.scheduler.state === 'healthy' ? 'نشاط حديث'
+                      : workerStatus.scheduler.state === 'delayed' ? 'تأخر أو تعثر'
+                      : workerStatus.scheduler.state === 'stopped' ? 'توقفت النبضات'
+                      : workerStatus.scheduler.state === 'missing' ? 'لم تُسجل نبضات' : 'الحالة غير مؤكدة'}
+                    description="مؤشر الجدولة، وليس إذن الإرسال."
+                  />
                 </div>
-                <span role="status" className={
-                  'rounded-full px-3 py-1 text-xs font-medium ' +
-                  (workerStatus.scheduler.state === 'healthy'
-                    ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
-                    : workerStatus.scheduler.state === 'stopped'
-                      ? 'bg-destructive/10 text-destructive'
-                      : 'bg-amber-500/10 text-amber-700 dark:text-amber-400')
-                }>
-                  {workerStatus.scheduler.state === 'healthy' ? 'نشاط حديث'
-                    : workerStatus.scheduler.state === 'delayed' ? 'تنبيه: تأخر أو تعثر'
-                    : workerStatus.scheduler.state === 'stopped' ? 'تحذير: توقفت النبضات'
-                    : workerStatus.scheduler.state === 'missing' ? 'لم تُسجل نبضات'
-                    : 'الحالة غير مؤكدة'}
-                </span>
+                <div className="min-w-0 rounded-lg border bg-muted/20 p-3">
+                  <p className="mb-2 text-sm font-medium">صلاحية عامل الحساب</p>
+                  <OperationStatus
+                    tone={workerStatus.accountReadiness?.workerEnabled === true ? 'positive' : workerStatus.accountReadiness?.workerEnabled === false ? 'blocked' : 'neutral'}
+                    label={workerStatus.accountReadiness?.workerEnabled === true ? 'مسموح'
+                      : workerStatus.accountReadiness?.workerEnabled === false ? 'موقوف' : 'غير مؤكدة'}
+                    description="مستقلة عن نشاط المجدول."
+                  />
+                </div>
+                <div className="min-w-0 rounded-lg border p-3">
+                  <p className="mb-2 text-sm font-medium">بوابة إرسال المهام</p>
+                  <OperationStatus
+                    tone={workerStatus.accountReadiness?.outboundEnabled === true ? 'positive' : workerStatus.accountReadiness?.outboundEnabled === false ? 'blocked' : 'neutral'}
+                    label={workerStatus.accountReadiness?.outboundEnabled === true ? 'مفعّلة'
+                      : workerStatus.accountReadiness?.outboundEnabled === false ? 'معطّلة' : 'غير مؤكدة'}
+                    description="لا تتجاوز موافقة المستهدف أو قيود الجلسة."
+                  />
+                </div>
+                <div className="min-w-0 rounded-lg border p-3">
+                  <p className="mb-2 text-sm font-medium">مفتاح الإيقاف العام</p>
+                  <OperationStatus
+                    tone={workerStatus.accountReadiness?.killSwitch === true ? 'blocked' : workerStatus.accountReadiness?.killSwitch === false ? 'neutral' : 'attention'}
+                    label={workerStatus.accountReadiness?.killSwitch === true ? 'مفعّل'
+                      : workerStatus.accountReadiness?.killSwitch === false ? 'غير مفعّل' : 'غير مؤكد'}
+                    description="الحالة المرصودة من سياسة الحساب."
+                  />
+                </div>
               </div>
               {workerStatus.enabled && workerStatus.scheduler.state !== 'healthy' && (
                 <div role="alert" className="flex gap-2 rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-sm text-amber-800 dark:text-amber-300">
@@ -675,7 +714,7 @@ export function AgentTasksPanel() {
                   </span>
                 </div>
               )}
-              <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
+              <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-3">
                 <div className="rounded-md border p-2">
                   <p className="text-muted-foreground">آخر نجاح</p>
                   <p className="mt-1 font-medium">{workerStatus.scheduler.secondsSinceSuccess === null
@@ -692,15 +731,12 @@ export function AgentTasksPanel() {
                   <p className="text-muted-foreground">إخفاقات متتالية</p>
                   <p className="mt-1 font-medium" dir="ltr">{workerStatus.scheduler.consecutiveFailures}</p>
                 </div>
-                <div className="rounded-md border p-2">
-                  <p className="text-muted-foreground">صلاحية الحساب</p>
-                  <p className="mt-1 font-medium">{workerStatus.enabled ? 'مسموح' : 'موقوف'}</p>
-                </div>
               </div>
               <p className="text-xs text-muted-foreground">
                 انتظار: {workerStatus.tasks.queued} · تنفيذ: {workerStatus.tasks.running} ·
                 توقف مؤقت: {workerStatus.tasks.paused} · جدولة: {workerStatus.tasks.scheduled} ·
-                Outbound انتظار: {workerStatus.outbound.queued} · Outbound معالجة: {workerStatus.outbound.inFlight}
+                Outbound محجوز: {workerStatus.outbound.queued} · قيد الإرسال: {workerStatus.outbound.inFlight} ·
+                تحتاج مصالحة: {workerStatus.outbound.reconciliation ?? 'غير متاح'}
                 {workerStatus.truncated ? ' · الفحص يعرض أول 1000 سجل فقط' : ''}
               </p>
               <p className="text-xs text-muted-foreground">
@@ -709,16 +745,22 @@ export function AgentTasksPanel() {
               </p>
               <p className="text-xs text-muted-foreground">
                 المصدر: نبضات TEST المشتركة في قاعدة البيانات؛ لا تحدد ما إذا كان المنفذ Docker أو Windows أو GitHub.
-                زر التشغيل/الإيقاف يخص هذا الحساب ولا يوقف حاوية Docker.
+                زر الإيقاف يخص صلاحية التقاط مهام هذا الحساب؛ لا يوقف حاوية Docker ولا يلغي العمل الجاري.
               </p>
             </div>
           ) : !workerError ? <p className="text-xs text-muted-foreground">جارٍ التحقق من حالة العامل...</p> : null}
-          <div className="flex flex-wrap gap-2">
-            <Button type="button" size="sm" variant={workerStatus?.enabled ? 'destructive' : 'default'}
-              disabled={workerBusy || !workerStatus} onClick={() => void toggleWorker()}>
-              {workerStatus?.enabled ? <Square className="ms-2 h-4 w-4" /> : <Play className="ms-2 h-4 w-4" />}
-              {workerStatus?.enabled ? 'إيقاف العامل' : 'تشغيل العامل'}
-            </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            {workerStatus?.enabled ? (
+              <Button type="button" size="sm" variant="destructive"
+                disabled={workerBusy} onClick={() => void pauseWorker()}>
+                <Square className="ms-2 h-4 w-4" />
+                إيقاف التقاط مهام جديدة
+              </Button>
+            ) : (
+              <p className="text-xs text-muted-foreground">
+                العامل موقوف لهذا الحساب؛ الاستئناف يتطلب بوابة تشغيل منضبطة وموافقة مستقلة.
+              </p>
+            )}
             <Button type="button" size="sm" variant="outline" disabled={workerBusy}
               onClick={() => void scanWorker()}>
               <ScanSearch className="ms-2 h-4 w-4" />
@@ -780,7 +822,7 @@ export function AgentTasksPanel() {
                     )}
                     {task.status === 'queued' && conn?.provider === 'openwa' ? (
                       <p className="mt-1 text-xs text-amber-700 dark:text-amber-400">
-                        يبدأ التنفيذ تلقائيًا بعد تفعيل جلسة OpenWA واعتماد جميع أرقام الوكيل في Pilot.
+                        المهمة في قائمة الانتظار. يتحقق الخادم من سياسة المسار والجلسة والموافقات والعامل قبل التنفيذ؛ لا يعني الانتظار وجود إذن إرسال.
                       </p>
                     ) : null}
                     <p className="mt-1 text-xs text-muted-foreground" dir="ltr">
@@ -843,6 +885,7 @@ export function AgentTasksPanel() {
                     {progress?.recipients.map((recipient, index) => (
                       <div key={recipient.contactId} className="space-y-1 rounded-md border bg-background p-2 text-xs">
                         <p className="font-medium">{index + 1}. {recipient.name || 'جهة اتصال'} · <bdi>{recipient.phone || recipient.contactId.slice(0, 8)}</bdi></p>
+                        {task.connectionId && task.version===2 && task.taskType==='coverage.sourcing' && task.maxTargets<=3 && task.maxAttemptsPerTarget===1 && !terminalTaskStatuses.has(task.status) ? <AgentTaskOwnerScopeReview key={task.id+':'+recipient.contactId} taskId={task.id} contactId={recipient.contactId}/> : null}
                         {recipient.pilotApproval && (
                           <p role="status" className={recipient.pilotApproval === 'approved'
                             ? 'text-emerald-700 dark:text-emerald-400'
