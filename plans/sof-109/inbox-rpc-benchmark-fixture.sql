@@ -1,7 +1,7 @@
 -- Disposable runner only. All canonical fixtures and temporary function swaps roll back.
 BEGIN;
 SET LOCAL statement_timeout='120s';
-CREATE TEMP TABLE sof109_bench_context(account_id uuid,actor_id uuid,channel_id uuid,tag_id uuid) ON COMMIT DROP;
+CREATE TEMP TABLE sof109_bench_context(account_id uuid,actor_id uuid,channel_id uuid,tag_id uuid,session_id text,instance_id text) ON COMMIT DROP;
 CREATE TEMP TABLE sof109_bench_reference(operation text PRIMARY KEY,result jsonb NOT NULL) ON COMMIT DROP;
 CREATE TEMP TABLE sof109_bench_samples(variant text,phase integer,operation text,elapsed_ms numeric,payload_bytes integer) ON COMMIT DROP;
 DO $test$
@@ -52,7 +52,7 @@ BEGIN
    token:=gen_random_uuid();
    INSERT INTO public.whatsapp_webhook_event_receipts(account_id,connection_id,provider,provider_event_id,received_at,processing_token,processing_started_at)
      VALUES(a,pri,'openwa',bench_key,clock_timestamp(),token,clock_timestamp());
-   v:=public.inbox_commit_canonical_inbound_context(a,pri,bench_key,token,bench_conversation,bench_key,NULL,bench_key,true,'text','Synthetic benchmark body',NULL,bench_phone||'@c.us',at+((i*2+j)*interval '1 second'),NULL,'{}',false,false);
+   v:=public.inbox_commit_canonical_inbound_context(a,pri,bench_key,token,bench_conversation,(SELECT session_id FROM public.whatsapp_connections WHERE id=pri AND account_id=a),(SELECT instance_id FROM public.whatsapp_connections WHERE id=pri AND account_id=a),bench_key,true,'text','Synthetic benchmark body',NULL,bench_phone||'@c.us',at+((i*2+j)*interval '1 second'),NULL,'{}',false,false);
    IF v->>'state' IS DISTINCT FROM 'inserted' THEN RAISE EXCEPTION 'SOF109 canonical benchmark fixture failed: %',v->>'state'; END IF;
   END LOOP;
  END LOOP;
@@ -61,7 +61,8 @@ BEGIN
     OR (SELECT count(*) FROM public.messages m JOIN public.conversations cv ON cv.id=m.conversation_id WHERE cv.account_id=a)<>83 THEN
    RAISE EXCEPTION 'SOF109 benchmark fixture cardinality mismatch';
  END IF;
- INSERT INTO pg_temp.sof109_bench_context VALUES(a,u,ch,tg);
+ INSERT INTO pg_temp.sof109_bench_context SELECT a,u,ch,tg,wc.session_id,wc.instance_id FROM public.whatsapp_connections wc WHERE wc.id=pri AND wc.account_id=a;
+ IF NOT FOUND THEN RAISE EXCEPTION 'SOF109 benchmark primary connection context missing'; END IF;
  RAISE NOTICE 'SOF109_RPC_FIXTURE threads=42 associated_messages=82 source_messages=83 unknown_messages=1';
 END $test$;
 
