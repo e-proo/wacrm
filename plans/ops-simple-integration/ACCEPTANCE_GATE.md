@@ -26,3 +26,17 @@ No approval inferred from "tests ready" or "continue". Candidate migration packa
 Exact c10c4f993c722817914097d5ce3ce1d0771e0d6e all CI green: [CI](https://github.com/e-proo/wacrm/actions/runs/49040635763), [Migrations](https://github.com/e-proo/wacrm/actions/runs/49040635755), [integrated](https://github.com/e-proo/wacrm/actions/runs/49040635751). Job 150845931001 explicitly confirms incremental 251–259 upgrade, clean replay, catalog parity and post-reset recovery regressions. Artifact [16644971310](https://github.com/e-proo/wacrm/actions/runs/49040635751/artifacts/16644971310), size 15920 bytes, archive digest sha256:8de01f96c076e5487096acbef0b68209de30dcf512b7d4bc8e23fb9fd8dc8433, expires 2026-12-19 23:35:32 UTC. Verified via CI logs and artifact metadata; archive not independently unpacked. Disposable slots are not approved release versions. Nonfatal cleanup FK diagnostics (consent route membership, connection membership, account owner user) reflect restrictive lifecycle; no cleanup policy change authorized. No hosted mutation.
 
 See [consolidated decision packet](DECISION_PACKET.md) for separate approval authorities and partial-release boundaries.
+
+## Verified 5d9bb27 — canonical RPC and integrated migration evidence
+All exact-head workflows passed: [CI 49041934110](https://github.com/e-proo/wacrm/actions/runs/49041934110), [Migrations 49041934115](https://github.com/e-proo/wacrm/actions/runs/49041934115), [Integrated 49041934129](https://github.com/e-proo/wacrm/actions/runs/49041934129), job 150850161414. Fixed fixture-only wrong session argument (event key supplied as session) in 5d9bb27. The actual RPC comparison passed full JSONB/byte parity and rollback catalog/ACL checks; 42 threads, 83 source messages, 82 associated, one unknown, 24 samples per variant/op.
+
+| Operation | Baseline p50/p95 ms | Candidate p50/p95 ms | p95 change | Payload bytes |
+|---|---:|---:|---:|---:|
+| active_counts | 5.451/5.890 | 5.858/6.274 | +6.52% | 316 |
+| active_list | 5.260/5.367 | 5.455/5.528 | +3.00% | 27123 |
+| exact_filters | 3.973/4.174 | 3.404/3.853 | -7.69% | 916 |
+| unknown_list | 2.661/2.697 | 1.824/1.869 | -30.70% | 882 |
+
+Mixed results, one runner and small synthetic fixture; no claim of general speedup or API/browser SLA. Both small positive deltas under 0.4 ms absolute; not enough evidence to revert the candidate or claim no regression. [Benchmark artifact 16645392004](https://github.com/e-proo/wacrm/actions/runs/49041934129/artifacts/16645392004) SHA256 38575cc0e1b19667b01732b7100a577e083b8790ad37b338ba9d48fd8b39c313. [Integrated artifact 16646010594](https://github.com/e-proo/wacrm/actions/runs/49041934129/artifacts/16646010594) SHA256 78860647bd6279f63bccfa01e7a49ff8b5f8464f501776f68464b7121fef7bde. Logs and artifact metadata verified, not independently unpacked. Expire December 19 2026. New review-only benchmark repeats both ABBA and BAAB on 42 and 402 threads (83/803 messages), 48 warm samples per variant/operation/scale, phase p95 range diagnostic, exact JSON and payload parity, explicit fixture rollback, same immutable 218/250 functions. New CI adds downloaded migration artifact byte/source/hash/manifest/result verification and benchmark artifact round-trip. These are not hosted release IDs, promotion or approval. New exact-head CI pending.
+
+TEST preflight remains false (last observed 2026-12-12 23:46 UTC); no policy, ledger or held Run changes. Decisions and exact deployed/local QA remain open.

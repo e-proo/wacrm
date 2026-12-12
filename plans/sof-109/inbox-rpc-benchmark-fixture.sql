@@ -1,12 +1,15 @@
 -- Disposable runner only. All canonical fixtures and temporary function swaps roll back.
 BEGIN;
 SET LOCAL statement_timeout='120s';
-CREATE TEMP TABLE sof109_bench_context(account_id uuid,actor_id uuid,channel_id uuid,tag_id uuid,session_id text,instance_id text) ON COMMIT DROP;
+SELECT set_config('wacrm.sof109_bench_extra', :'extra_threads', true);
+CREATE TEMP TABLE sof109_bench_context(account_id uuid,actor_id uuid,channel_id uuid,tag_id uuid,extra_threads integer) ON COMMIT DROP;
 CREATE TEMP TABLE sof109_bench_reference(operation text PRIMARY KEY,result jsonb NOT NULL) ON COMMIT DROP;
 CREATE TEMP TABLE sof109_bench_samples(variant text,phase integer,operation text,elapsed_ms numeric,payload_bytes integer) ON COMMIT DROP;
 DO $test$
-DECLARE u uuid:='00000000-0000-4000-8000-000000002181';u2 uuid:='00000000-0000-4000-8000-000000002182';a uuid;a2 uuid;pri uuid;sec uuid;x uuid;ch uuid;ch2 uuid;ep uuid;d timestamptz;cv timestamptz;v jsonb;p uuid;c uuid;p2 uuid;c2 uuid;token uuid;mid uuid;t uuid;t2 uuid;raw uuid;anchor uuid;at timestamptz;arr jsonb;z jsonb;scope text;tg uuid;fg uuid; bench_contact uuid; bench_conversation uuid; bench_phone text; bench_key text;
+DECLARE u uuid:='00000000-0000-4000-8000-000000002181';u2 uuid:='00000000-0000-4000-8000-000000002182';a uuid;a2 uuid;pri uuid;sec uuid;x uuid;ch uuid;ch2 uuid;ep uuid;d timestamptz;cv timestamptz;v jsonb;p uuid;c uuid;p2 uuid;c2 uuid;token uuid;mid uuid;t uuid;t2 uuid;raw uuid;anchor uuid;at timestamptz;arr jsonb;z jsonb;scope text;tg uuid;fg uuid; bench_contact uuid; bench_conversation uuid; bench_phone text; bench_key text; bench_session text; bench_instance text;
+ extra integer:=current_setting('wacrm.sof109_bench_extra')::integer;
 BEGIN
+ IF extra NOT IN (40,400) THEN RAISE EXCEPTION 'SOF109 unsupported fixture scale'; END IF;
  INSERT INTO auth.users(id,email,raw_user_meta_data) VALUES(u,'inbox218@example.test','{"full_name":"Inbox 217"}'),(u2,'inbox218-foreign@example.test','{"full_name":"Foreign"}');
  SELECT account_id INTO STRICT a FROM public.profiles WHERE user_id=u;
  SELECT account_id INTO STRICT a2 FROM public.profiles WHERE user_id=u2;
@@ -40,8 +43,10 @@ BEGIN
  INSERT INTO public.contact_tags(contact_id,tag_id) VALUES(p,tg);
 
  -- Extend the already proven smoke fixture via the canonical inbound path.
- -- 40 additional conversations x 2 messages, with no worker/provider I/O.
- FOR i IN 1..40 LOOP
+ -- Bounded scale: 40 or 400 additional conversations x 2 messages, no provider I/O.
+ SELECT session_id,instance_id INTO STRICT bench_session,bench_instance
+ FROM public.whatsapp_connections WHERE id=pri AND account_id=a AND provider='openwa';
+ FOR i IN 1..extra LOOP
   bench_phone:='1555001'||lpad(i::text,4,'0');
   INSERT INTO public.contacts(user_id,account_id,phone,name)
     VALUES(u,a,'+'||bench_phone,'SOF109 Synthetic Contact '||i) RETURNING id INTO bench_contact;
@@ -52,18 +57,17 @@ BEGIN
    token:=gen_random_uuid();
    INSERT INTO public.whatsapp_webhook_event_receipts(account_id,connection_id,provider,provider_event_id,received_at,processing_token,processing_started_at)
      VALUES(a,pri,'openwa',bench_key,clock_timestamp(),token,clock_timestamp());
-   v:=public.inbox_commit_canonical_inbound_context(a,pri,bench_key,token,bench_conversation,(SELECT session_id FROM public.whatsapp_connections WHERE id=pri AND account_id=a),(SELECT instance_id FROM public.whatsapp_connections WHERE id=pri AND account_id=a),bench_key,true,'text','Synthetic benchmark body',NULL,bench_phone||'@c.us',at+((i*2+j)*interval '1 second'),NULL,'{}',false,false);
+   v:=public.inbox_commit_canonical_inbound_context(a,pri,bench_key,token,bench_conversation,bench_session,bench_instance,bench_key,true,'text','Synthetic benchmark body',NULL,bench_phone||'@c.us',at+((i*2+j)*interval '0.1 second'),NULL,'{}',false,false);
    IF v->>'state' IS DISTINCT FROM 'inserted' THEN RAISE EXCEPTION 'SOF109 canonical benchmark fixture failed: %',v->>'state'; END IF;
   END LOOP;
  END LOOP;
- IF (SELECT count(*) FROM public.inbox_threads WHERE account_id=a)<>42
-    OR (SELECT count(*) FROM public.inbox_message_memberships WHERE account_id=a)<>82
-    OR (SELECT count(*) FROM public.messages m JOIN public.conversations cv ON cv.id=m.conversation_id WHERE cv.account_id=a)<>83 THEN
+ IF (SELECT count(*) FROM public.inbox_threads WHERE account_id=a)<>extra+2
+    OR (SELECT count(*) FROM public.inbox_message_memberships WHERE account_id=a)<>2*extra+2
+    OR (SELECT count(*) FROM public.messages m JOIN public.conversations cv ON cv.id=m.conversation_id WHERE cv.account_id=a)<>2*extra+3 THEN
    RAISE EXCEPTION 'SOF109 benchmark fixture cardinality mismatch';
  END IF;
- INSERT INTO pg_temp.sof109_bench_context SELECT a,u,ch,tg,wc.session_id,wc.instance_id FROM public.whatsapp_connections wc WHERE wc.id=pri AND wc.account_id=a;
- IF NOT FOUND THEN RAISE EXCEPTION 'SOF109 benchmark primary connection context missing'; END IF;
- RAISE NOTICE 'SOF109_RPC_FIXTURE threads=42 associated_messages=82 source_messages=83 unknown_messages=1';
+ INSERT INTO pg_temp.sof109_bench_context VALUES(a,u,ch,tg,extra);
+ RAISE NOTICE 'SOF109_RPC_FIXTURE threads=% associated_messages=% source_messages=% unknown_messages=1',extra+2,2*extra+2,2*extra+3;
 END $test$;
 
 -- Each sample calls the deployed RPC as service_role, including its actor check.
@@ -94,9 +98,9 @@ BEGIN
    END IF;
    IF (op='active_list' AND jsonb_array_length(result->'rows') IS DISTINCT FROM 31)
       OR (op IN ('exact_filters','unknown_list') AND jsonb_array_length(result->'rows') IS DISTINCT FROM 1)
-      OR (op='active_counts' AND (result->'counts'->>'threads' IS DISTINCT FROM '42'
-          OR result->'counts'->>'lane_messages' IS DISTINCT FROM '82'
-          OR result->'counts'->>'source_messages' IS DISTINCT FROM '83')) THEN
+      OR (op='active_counts' AND (result->'counts'->>'threads' IS DISTINCT FROM (ctx.extra_threads+2)::text
+          OR result->'counts'->>'lane_messages' IS DISTINCT FROM (2*ctx.extra_threads+2)::text
+          OR result->'counts'->>'source_messages' IS DISTINCT FROM (2*ctx.extra_threads+3)::text)) THEN
      RAISE EXCEPTION 'SOF109 unexpected bounded rows/counts: %',op;
    END IF;
    INSERT INTO pg_temp.sof109_bench_reference(operation,result) VALUES(op,result) ON CONFLICT DO NOTHING;

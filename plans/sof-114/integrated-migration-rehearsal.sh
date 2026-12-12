@@ -133,5 +133,36 @@ case "${1:-}" in
     printf 'incremental_upgrade=PASS\nclean_replay=PASS\ncatalog_parity=PASS\npost_reset_smokes=PASS\n' > "$artifact/result.txt"
     echo 'Integrated candidate clean replay, catalog parity and post-reset regressions: PASS'
     ;;
-  *) fail 'Usage: integrated-migration-rehearsal.sh upgrade|replay' ;;
+  verify-artifact)
+    stage=downloaded-artifact
+    downloaded="${2:?downloaded artifact path required}"
+    check 'Missing downloaded manifest' test -f "$downloaded/manifest.tsv"
+    # Verify the archive received back from Actions, rather than just the
+    # generated working directory or the server-reported archive digest.
+    diff -r "$artifact" "$downloaded"
+    check 'Artifact source mismatch' grep -Fx "source_commit=$(git rev-parse HEAD)" "$downloaded/manifest.tsv"
+    check 'Artifact scope mismatch' grep -Fx 'status=REVIEW_ONLY_NOT_APPROVED' "$downloaded/manifest.tsv"
+    check 'Artifact CLI mismatch' grep -Fx 'cli_version=2.113.0' "$downloaded/manifest.tsv"
+    check 'Manifest line count mismatch' test "$(wc -l < "$downloaded/manifest.tsv")" -eq 14
+    mapfile -t rows < <(tail -n +6 "$downloaded/manifest.tsv")
+    check 'Manifest candidate count mismatch' test "${#rows[@]}" -eq "${#sources[@]}"
+    for i in "${!sources[@]}"; do
+      IFS=
+esac
+\t' read -r version original source blob digest extra <<< "${rows[i]}"
+      check 'Manifest sequence mismatch' test "$version" = "$((251+i))"
+      check 'Manifest source mismatch' test "$source" = "${sources[i]}"
+      [[ "$original" =~ ^[0-9]{14}_${names[i]}\.sql$ ]] || fail 'Manifest CLI name mismatch'
+      check 'Unexpected manifest field' test -z "$extra"
+      check 'Source Git blob mismatch' test "$blob" = "$(git hash-object "$source")"
+      check 'Source SHA256 mismatch' test "$digest" = "$(sha256sum "$source" | cut -d' ' -f1)"
+      f="$downloaded/migrations/${version}_${names[i]}.sql"
+      cmp "$source" "$f"
+      check 'Downloaded SHA256 mismatch' test "$digest" = "$(sha256sum "$f" | cut -d' ' -f1)"
+    done
+    cmp "$downloaded/incremental-catalog.sha" "$downloaded/clean-catalog.sha"
+    check 'Missing completed verification markers' test "$(cat "$downloaded/result.txt")" = "$(printf 'incremental_upgrade=PASS\nclean_replay=PASS\ncatalog_parity=PASS\npost_reset_smokes=PASS\n')"
+    echo 'Integrated downloaded artifact: exact source, manifest, file hashes and result parity PASS'
+    ;;
+  *) fail 'Usage: integrated-migration-rehearsal.sh upgrade|replay|verify-artifact <downloaded directory>' ;;
 esac
