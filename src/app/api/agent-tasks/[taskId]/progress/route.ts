@@ -88,7 +88,7 @@ export async function GET(
       db.from('contacts').select('id,name,phone')
         .eq('account_id', ctx.accountId).in('id', [...selected]).limit(selected.length),
       db.from('ai_agent_task_targets')
-        .select('id,contact_id,conversation_id,status,attempt_count,skip_reason,failure_code,last_outbound_message_id')
+        .select('id,contact_id,conversation_id,status,replied_at,attempt_count,skip_reason,failure_code,last_outbound_message_id')
         .eq('account_id', ctx.accountId).eq('task_id', taskId)
         .in('contact_id', [...selected]).limit(selected.length),
     ])
@@ -174,6 +174,8 @@ export async function GET(
           name: contact?.name ?? null,
           phone: contact?.phone ?? null,
           targetStatus: target?.status ?? null,
+          repliedAt: typeof target?.replied_at==='string' && Number.isFinite(Date.parse(target.replied_at)) ? target.replied_at : null,
+          humanTakeover: target?.status==='paused_for_human',
           attemptCount: target?.attempt_count ?? 0,
           skipReason: target?.skip_reason ?? null,
           failureCode: target?.failure_code ?? null,

@@ -359,3 +359,5 @@ This file is the canonical place for important findings that are **outside the s
 - SOF-107D: f22137a all CI green. Explicit pre-RPC rejection contract unlocks matching original journal only, schedule review revision-bound; unknown/replay conflicts remain fenced. Durable preparation ADR proposed, no schema change. New CI pending.
 
 - SOF-108A (2026-12-12): SOF-107D 1e77416 all CI green. Task V2 parent/contact scoped resolver, recorded reservation-to-Inbox membership link under existing TEST scoped gate. No new send route; SOF-95/100 remain open. See integration README.
+
+- SOF-108B: recorded reply timestamp and target human pause projected independently of outbound status. Existing parent-wide takeover and canonical/legacy routing limits remain NOTE-021; no new routing activation.

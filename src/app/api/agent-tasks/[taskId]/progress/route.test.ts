@@ -99,6 +99,19 @@ describe('SOF-66 per-recipient progress, read-only and tenant-scoped', () => {
     for(const {value:q} of stubs.from.mock.results)expect(q.eq).toHaveBeenCalledWith('account_id',acct)
   })
 
+  it('reports durable reply and human pause separately from transport outcome',async()=>{
+    stubs.from.mockImplementation((table:string)=>{
+      const q=query(table)
+      if(table==='ai_agent_task_targets')q.limit.mockResolvedValue({data:[{id:targetId,contact_id:first,status:'paused_for_human',replied_at:'2026-12-12T12:00:00Z',attempt_count:1}],error:null})
+      if(table==='ai_agent_task_outbound_messages')q.limit.mockResolvedValue({data:[{task_target_id:targetId,status:'sending',provider:'openwa'}],error:null})
+      return q
+    })
+    const body=await (await GET(new Request('http://localhost'),ctx)).json()
+    expect(body.recipients[0]).toMatchObject({repliedAt:null,humanTakeover:false})
+    expect(body.recipients[1]).toMatchObject({repliedAt:'2026-12-12T12:00:00Z',humanTakeover:true,outboundStatus:'sending'})
+    expect(stubs.from).toHaveBeenCalledTimes(5)
+    for(const {value:q} of stubs.from.mock.results)expect(q.eq).toHaveBeenCalledWith('account_id',acct)
+  })
   it('returns only validated guardrail denial code without raw provider details', async () => {
     stubs.from.mockImplementation((name: string) => {
       const q = query(name)

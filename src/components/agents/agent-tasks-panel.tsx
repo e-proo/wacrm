@@ -89,6 +89,8 @@ interface TaskRecipientProgress {
   name: string | null
   phone: string | null
   targetStatus: string | null
+  repliedAt?: string | null
+  humanTakeover?: boolean
   attemptCount: number
   skipReason: string | null
   failureCode: string | null
@@ -1073,6 +1075,8 @@ export function AgentTasksPanel({ onOpenSchedules,workspace }: { onOpenSchedules
                           ? outboundStatusLabel[recipient.outboundStatus] || recipient.outboundStatus
                           : 'لم تُحجز رسالة'} · المحاولات: {recipient.attemptCount}
                           {recipient.provider ? ' · ' + (recipient.provider === 'openwa' ? 'OpenWA' : 'Meta Cloud') : ''}</p>
+                        {recipient.repliedAt ? <p>أول رد مرتبط بالمستهدف: {new Date(recipient.repliedAt).toLocaleString('ar')}</p>:null}
+                        {recipient.humanTakeover===true ? <p role="status" className="font-medium">المستهدف متوقف للتحكم البشري. لا يعني ذلك إلغاء إرسال بدأ بالفعل.</p>:null}
                         {recipient.recordedRoute ? <div className="space-y-1 border-t pt-1">
                           <p>الاتصال المسجل لهذه المحاولة: <bdi>{recipient.recordedRoute.connectionId.slice(0,8)}</bdi> · {recipient.recordedRoute.provider==='openwa'?'OpenWA':'Meta Cloud'}</p>
                           {recipient.recordedRoute.href?<Link className="underline underline-offset-4" href={recipient.recordedRoute.href}>عرض سجل المحادثة المرتبط في Inbox</Link>:<p className="text-muted-foreground">لا يوجد رابط سجل مؤكد لهذه المحاولة أو أن Inbox المحدد غير مفعّل.</p>}
