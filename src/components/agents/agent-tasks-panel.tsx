@@ -1,6 +1,7 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { coverageScheduleSeed, type ScheduleSeed, type TaskDraftWorkspace } from '@/lib/ai/tasks/task-draft-workspace'
 import { RefreshCw, ShieldAlert, Send, Settings2, Square, Play, CheckCircle2, XCircle, ScanSearch, Activity, AlertTriangle } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -31,6 +32,7 @@ interface Agent {
   slug: string
   status: string
   published: boolean
+  publishedRevisionId?: string | null
   coverageVersions: number[]
   maxManualTargets: number
 }
@@ -103,6 +105,7 @@ interface TaskProgressResponse {
   holdReason?: string | null
   recipients: TaskRecipientProgress[]
 }
+const uuidReceipt=(value:string)=>/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)
 const terminalTaskStatuses = new Set(['completed','partially_completed','failed','cancelled'])
 const taskStatusLabel: Record<string, string> = {
   draft: 'مسودة', validating: 'قيد التحقق', scheduled: 'مجدولة', queued: 'بانتظار التنفيذ',
@@ -197,19 +200,22 @@ function connectionLabel(value: Connection) {
  * One Task can use OpenWA and a different Task of the same Agent can use Meta.
  * No credentials or raw OpenWA engine settings ever enter this client.
  */
-export function AgentTasksPanel({ onOpenSchedules }: { onOpenSchedules: () => void }) {
+export function AgentTasksPanel({ onOpenSchedules,workspace }: { onOpenSchedules: (seed?:ScheduleSeed) => void;workspace:TaskDraftWorkspace }) {
+  const workspaceState=useSyncExternalStore(workspace.subscribe,workspace.getSnapshot,workspace.getSnapshot)
+  const draft=workspaceState.draft
+  const pending=workspaceState.pending
   const [data, setData] = useState<ResponseData | null>(null)
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [success, setSuccess] = useState<string | null>(null)
 
-  const [agentId, setAgentId] = useState('')
-  const [requestId, setRequestId] = useState('')
-  const [selectedConnection, setSelectedConnection] = useState('')
-  const [selectedContactIds, setSelectedContactIds] = useState<string[]>([])
+  const [agentId, setAgentId] = useState(draft.agentId)
+  const [requestId, setRequestId] = useState(draft.requestId)
+  const [selectedConnection, setSelectedConnection] = useState(draft.connectionId)
+  const [selectedContactIds, setSelectedContactIds] = useState([...draft.contactIds])
   const [contactEligible, setContactEligible] = useState<boolean | null>(null)
-  const [maxAttempts, setMaxAttempts] = useState(1)
+  const [maxAttempts, setMaxAttempts] = useState(draft.attempts)
   const [formStep, setFormStep] = useState<CoverageFormStep>(1)
   const [reviewedScope, setReviewedScope] = useState<string | null>(null)
   const [preview,setPreview] = useState<{scope:string;receivedAt:number;value:CoveragePreflight}|null>(null)
@@ -241,7 +247,14 @@ export function AgentTasksPanel({ onOpenSchedules }: { onOpenSchedules: () => vo
   const [progressLoading, setProgressLoading] = useState(false)
   const [progressError, setProgressError] = useState<string | null>(null)
   const progressRequest = useRef<AbortController | null>(null)
-  const submissionRef = useRef<{ fingerprint: string; submissionId: string } | null>(null)
+  useEffect(()=>{workspace.saveDraft({agentId,requestId,connectionId:selectedConnection,contactIds:selectedContactIds,attempts:maxAttempts})},[workspace,agentId,requestId,selectedConnection,selectedContactIds,maxAttempts])
+  const lastReceipt=useRef(workspaceState.receipt)
+  useEffect(()=>{
+    if(lastReceipt.current===workspaceState.receipt)return
+    lastReceipt.current=workspaceState.receipt
+    if(!workspaceState.receipt)return
+    setAgentId('');setRequestId('');setSelectedConnection('');setSelectedContactIds([]);setMaxAttempts(1);setContactEligible(null);setFormStep(1);invalidatePreview()
+  },[workspaceState.receipt,invalidatePreview])
   const [tasksRefreshedAt, setTasksRefreshedAt] = useState<string | null>(null)
   const [workerSnapshot, setWorkerStatus] = useState<WorkerStatus | null>(null)
   const [workerReceivedAt, setWorkerReceivedAt] = useState<number | null>(null)
@@ -433,7 +446,7 @@ export function AgentTasksPanel({ onOpenSchedules }: { onOpenSchedules: () => vo
   const scopeFingerprint = coverageSubmissionFingerprint(payload)
   const currentPreview=preview?.scope===scopeFingerprint && isFreshObservation(preview.receivedAt,clock) ? preview.value : null
   const previewAllowsQueue=permitsQueueReview(currentPreview,selectedContactIds)
-  const canCreate = !busy && !evidenceBusy && !previewBusy && formStep === 4 && formReview.canSubmit && previewAllowsQueue && reviewedScope === scopeFingerprint
+  const canCreate = !pending && !workspaceState.schedulePending && Boolean(selectedAgent?.publishedRevisionId) && !busy && !evidenceBusy && !previewBusy && formStep === 4 && formReview.canSubmit && previewAllowsQueue && reviewedScope === scopeFingerprint
 
   useEffect(()=>{invalidatePreview();return ()=>{previewRequest.current?.abort();previewRequest.current=null}},[scopeFingerprint,invalidatePreview])
   async function inspectSelection(){
@@ -457,53 +470,50 @@ export function AgentTasksPanel({ onOpenSchedules }: { onOpenSchedules: () => vo
   }, [formReview.canSubmit,previewAllowsQueue])
 
   async function createTask() {
-    if (!canCreate || submitInFlight.current || !isFreshObservation(preview?.receivedAt??null,Date.now()) || !isFreshObservation(dataReceivedAt,Date.now())) return
+    const revisionId=selectedAgent?.publishedRevisionId
+    if (!revisionId || !canCreate || submitInFlight.current || !isFreshObservation(preview?.receivedAt??null,Date.now()) || !isFreshObservation(dataReceivedAt,Date.now())) return
     if (!window.confirm(
       `سيتم إنشاء مهمة لـ ${selectedContactIds.length} جهة اتصال. عند تشغيل العامل قد تُرسل رسالة WhatsApp لكل جهة مؤهلة. هل تأكدت من موافقة الجميع وحدود الإرسال؟`,
     )) return
     if(!isFreshObservation(preview?.receivedAt??null,Date.now())||!isFreshObservation(dataReceivedAt,Date.now())){invalidatePreview();return}
+    const submissionId=crypto.randomUUID()
+    if(!workspace.begin({submissionId,revisionId,draft:{agentId,requestId,connectionId:selectedConnection,contactIds:selectedContactIds,attempts:maxAttempts}}))return
     submitInFlight.current = true
-    setBusy(true)
-    setError(null)
-    setSuccess(null)
+    setBusy(true);setError(null);setSuccess(null)
+    const abort=new AbortController()
+    const timeout=window.setTimeout(()=>abort.abort(),30_000)
     try {
-      // Preserve the same submission ID on uncertain network retries.
-      // A new form submission after success gets a NEW ID, so an older
-      // cancelled/completed Task cannot silently swallow the new task.
-      const fingerprint = scopeFingerprint
-      if (!submissionRef.current || submissionRef.current.fingerprint !== fingerprint) {
-        submissionRef.current = { fingerprint, submissionId: crypto.randomUUID() }
-      }
-      const json = await loadResponse<{ taskId: string; created: boolean }>(
-        await fetch('/api/agent-tasks', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            ...payload, submissionId: submissionRef.current.submissionId,
-          }),
-        }),
-      )
-      const latest = await reload()
-      if (latest && latest.tasks.some(task => task.id === json.taskId)) {
-        setSuccess(json.created
-          ? `أُنشئت المهمة ${json.taskId.slice(0, 8)} وظهرت ضمن المهام الحالية.`
-          : `المهمة ${json.taskId.slice(0, 8)} موجودة مسبقًا؛ لم يُنشأ تكرار.`)
-        submissionRef.current = null
-        setReviewedScope(null)
-        setFormStep(1)
-        setSelectedContactIds([])
-        setContactEligible(null)
-      } else if (latest) {
-        setError(`أعاد الخادم معرّف المهمة ${json.taskId} لكنها لا تظهر في قائمة الحساب الحالي. تحقق من بيئة TEST والحساب، ثم اضغط تحديث المهام.`)
-      } else {
-        setError(`تمت معالجة طلب المهمة ${json.taskId} لكن تعذّر تأكيد ظهورها في القائمة. استخدم تحديث المهام أو أعد المحاولة بنفس الإعدادات؛ لن يُنشأ تكرار بسبب خطأ الشبكة.`)
-      }
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'تعذّر إنشاء المهمة.')
-    } finally {
-      submitInFlight.current = false
-      setBusy(false)
-    }
+      const result = await loadResponse<{taskId:string;created:boolean}>(await fetch('/api/agent-tasks',{
+        method:'POST',headers:{'content-type':'application/json'},signal:abort.signal,
+        body:JSON.stringify({...payload,submissionId,expectedRevisionId:revisionId}),
+      }))
+      if(typeof result.taskId!=='string'||!uuidReceipt(result.taskId)||typeof result.created!=='boolean')throw Error('نتيجة الطلب غير مؤكدة')
+      // The server receipt is sufficient, even when the bounded list refresh fails.
+      workspace.confirm(submissionId,result)
+      setSuccess(result.created?'أعاد الخادم إيصال إنشاء المهمة '+result.taskId:'أعاد الخادم المهمة الموجودة '+result.taskId)
+      await reload()
+    } catch {
+      workspace.uncertain(submissionId)
+      setError('لم يُحسم الطلب. لا تُعد الإدراج؛ تحقق من الإيصال المحفوظ أولًا.')
+    } finally {window.clearTimeout(timeout);submitInFlight.current=false;setBusy(false)}
+  }
+
+  async function reconcileSubmission(){
+    const submission=pending?.submission
+    if(!submission||!workspace.beginReconciliation(submission.submissionId))return
+    setError(null)
+    const abort=new AbortController();const timer=window.setTimeout(()=>abort.abort(),15_000)
+    try{
+      const params=new URLSearchParams({submissionId:submission.submissionId,revisionId:submission.revisionId,
+        agentId:submission.draft.agentId,coverageRequestId:submission.draft.requestId})
+      const result=await loadResponse<{state:string;taskId?:string}>(await fetch('/api/agent-tasks/submission?'+params,{cache:'no-store',signal:abort.signal}))
+      if(result.state==='recorded'&&typeof result.taskId==='string'&&uuidReceipt(result.taskId)){
+        workspace.confirm(submission.submissionId,{taskId:result.taskId,created:false})
+        setSuccess('تم العثور على إيصال المهمة '+result.taskId+'؛ لم يُعد إرسال الطلب.')
+        await reload()
+      }else setError('لم يظهر إيصال مؤكد حتى الآن. غياب الإيصال ليس دليلًا على عدم إنشاء المهمة.')
+    }catch{setError('تعذّر التحقق من الإيصال؛ لا تُعد الإدراج.')}
+    finally{window.clearTimeout(timer);workspace.uncertain(submission.submissionId)}
   }
 
   async function refreshCurrentTasks() {
@@ -612,7 +622,7 @@ export function AgentTasksPanel({ onOpenSchedules }: { onOpenSchedules: () => vo
 
       <TaskOperationsSummary catalog={catalogFresh ? data : null} worker={workerStatus}
         refreshing={loading || workerBusy} onRefresh={() => { void reload(); void scanWorker() }}
-        onSchedules={onOpenSchedules} />
+        onSchedules={() => onOpenSchedules()} />
       {!catalogFresh && data ? <p role="status" className="text-sm text-muted-foreground">بيانات قائمة المهام قديمة أو غير مؤكدة؛ حدّثها قبل إنشاء مهمة.</p> : null}
       <Card>
         <CardHeader><CardTitle className="text-base">سياسات المهام والموافقات</CardTitle></CardHeader>
@@ -642,6 +652,11 @@ export function AgentTasksPanel({ onOpenSchedules }: { onOpenSchedules: () => vo
               وإعادة تحميل القائمة؛ لن يتم استخدام Meta بدل OpenWA دون اختيارك.
             </p>
           ) : null}
+          <p className="text-xs text-muted-foreground">تُحفظ إعدادات المسودة في ذاكرة صفحة الوكلاء لهذا الحساب والمستخدم فقط؛ لا تبقى بعد تحديث الصفحة أو إغلاقها. لا تُحفظ الموافقات أو نتيجة الفحص.</p>
+          {workspaceState.receipt?<p role="status" className="text-sm">إيصال آخر مهمة: {workspaceState.receipt.taskId}</p>:null}
+          {workspaceState.schedulePending?<p role="status" className="text-sm">يوجد طلب حفظ جدولة غير محسوم؛ راجع تبويب الجدولة قبل إدراج مهمة جديدة.</p>:null}
+          {pending?<div role="status" className="space-y-2 rounded-md border p-3 text-sm"><p>طلب إدراج غير محسوم: {pending.submission.submissionId}. لا يمكن تغيير المسودة أو إدراج مهمة جديدة من هذا النموذج قبل حسم الإيصال. لا تغلق الصفحة قبل المراجعة.</p><Button type="button" variant="outline" disabled={pending.inFlight} onClick={()=>void reconcileSubmission()}>{pending.inFlight?'جارٍ التحقق…':'التحقق من إيصال الطلب دون إعادة إدراجه'}</Button></div>:null}
+          <fieldset disabled={Boolean(pending)||busy} className="min-w-0 space-y-4">
           <ol aria-label="خطوات تجهيز المهمة" className="grid grid-cols-2 gap-2 sm:grid-cols-4">
             {(['الوكيل والطلب','الجلسة والمستهدفون','الموافقات والمراجعة','قرار التنفيذ'] as const).map((label,index) => (
               <li key={label} aria-current={formStep===index+1 ? 'step' : undefined}
@@ -772,7 +787,11 @@ export function AgentTasksPanel({ onOpenSchedules }: { onOpenSchedules: () => vo
               <Send className="ms-2 h-4 w-4" /> {busy ? 'جارٍ معالجة الطلب...' : 'إدراج المهمة للتنفيذ'}
             </Button>
             <p className="text-xs text-muted-foreground">للجدولة استخدم المسار الحالي المستقل؛ لا تُنشأ مهمة من هذا الانتقال.</p>
-            <Button type="button" variant="link" className="p-0" disabled={busy} onClick={onOpenSchedules}>فتح جدولة المهام (يغادر النموذج المحلي)</Button>
+            <Button type="button" variant="outline" disabled={busy||evidenceBusy||previewBusy||!formReview.step3||!coverageScheduleSeed({agentId,requestId,connectionId:selectedConnection,contactIds:selectedContactIds,attempts:maxAttempts},agentCanUseOpenWA)} onClick={()=>{
+              const seed=coverageScheduleSeed({agentId,requestId,connectionId:selectedConnection,contactIds:selectedContactIds,attempts:maxAttempts},agentCanUseOpenWA)
+              if(seed)onOpenSchedules(seed)
+            }}>نقل الإعدادات إلى الجدولة الموقوفة</Button>
+            <p className="text-xs text-muted-foreground">الانتقال ينقل الوكيل والطلب والجلسة المحددة والمستهدفين فقط إلى Coverage V2؛ حدود المحاولات في الجدولة تتبع السياسة المعتمدة، ويجب إعادة المعاينة. لا ينقل أي موافقة.</p>
           </div>
           <div className="flex flex-wrap justify-between gap-2 border-t pt-3">
             <Button type="button" variant="outline" disabled={busy || evidenceBusy || previewBusy || formStep===1}
@@ -780,6 +799,8 @@ export function AgentTasksPanel({ onOpenSchedules }: { onOpenSchedules: () => vo
             {formStep<4 ? <Button type="button" disabled={busy || evidenceBusy || previewBusy || !canAdvanceCoverageStep(formStep,formReview) || (formStep===3&&!currentPreview)}
               onClick={() => changeStep((formStep+1) as CoverageFormStep)}>التالي</Button> : null}
           </div>
+          <Button type="button" variant="ghost" onClick={()=>{if(workspace.clearDraft()){setAgentId('');setRequestId('');setSelectedConnection('');setSelectedContactIds([]);setMaxAttempts(1);setFormStep(1);setContactEligible(null);invalidatePreview()}}}>مسح المسودة المحلية</Button>
+          </fieldset>
         </CardContent>
       </Card>
 

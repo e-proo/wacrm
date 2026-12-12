@@ -1,6 +1,7 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { createTaskDraftWorkspace, type ScheduleSeed, type TaskDraftWorkspace } from '@/lib/ai/tasks/task-draft-workspace'
 import { CalendarClock, Clock3, PauseCircle, PlayCircle, RefreshCw, ShieldCheck, Eye, Plus, AlertTriangle, Pencil, Ban, ListChecks } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 
@@ -97,7 +98,11 @@ function nextSubmission(): string {
 /** A strictly no-send admin editor. Create only PAUSED policies; start is separately
  * operator-confirmed and additionally server-gated in TEST.
  */
-export function AgentTaskSchedulesPanel({ onOpenTasks }: { onOpenTasks?: () => void } = {}) {
+export function AgentTaskSchedulesPanel({ onOpenTasks,seed,workspace }: { onOpenTasks?: () => void;seed?:ScheduleSeed;workspace?:TaskDraftWorkspace } = {}) {
+  const [fallbackWorkspace]=useState(createTaskDraftWorkspace)
+  const journal=workspace??fallbackWorkspace
+  const journalState=useSyncExternalStore(journal.subscribe,journal.getSnapshot,journal.getSnapshot)
+  const pendingSchedule=journalState.schedulePending
   const [catalog, setCatalog] = useState<Catalog | null>(null)
   const [health, setHealth] = useState<HealthResponse | null>(null)
   const [healthUnavailable, setHealthUnavailable] = useState(false)
@@ -106,12 +111,12 @@ export function AgentTaskSchedulesPanel({ onOpenTasks }: { onOpenTasks?: () => v
   const [success, setSuccess] = useState<string | null>(null)
   const [preview, setPreview] = useState<Preview | null>(null)
   const [timezone, setTimezone] = useState('UTC')
-  const [agentId, setAgentId] = useState('')
+  const [agentId, setAgentId] = useState(seed?.agentId??'')
   const [taskType, setTaskType] = useState<'coverage.sourcing' | 'services.promotion'>('coverage.sourcing')
   const [version, setVersion] = useState<1 | 2>(2)
-  const [sourceId, setSourceId] = useState('')
-  const [connectionId, setConnectionId] = useState('')
-  const [selectedContactIds, setSelectedContactIds] = useState<string[]>([])
+  const [sourceId, setSourceId] = useState(seed?.sourceId??'')
+  const [connectionId, setConnectionId] = useState(seed?.connectionId??'')
+  const [selectedContactIds, setSelectedContactIds] = useState(seed?.contactIds??[])
   const [promotionReview, setPromotionReview] = useState<PromotionPreview | null>(null)
   const [consentAcknowledged, setConsentAcknowledged] = useState(false)
   const [approvalAcknowledged, setApprovalAcknowledged] = useState(false)
@@ -122,7 +127,8 @@ export function AgentTaskSchedulesPanel({ onOpenTasks }: { onOpenTasks?: () => v
   const [nextLocal, setNextLocal] = useState('')
   const [intervalMinutes, setIntervalMinutes] = useState(60)
   const [overlapPolicy, setOverlapPolicy] = useState<'skip' | 'defer'>('skip')
-  const [submissionId, setSubmissionId] = useState('')
+  const [previewScope,setPreviewScope]=useState<string|null>(null)
+  const writeInFlight=useRef(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editKind, setEditKind] = useState<'once' | 'recurring'>('once')
   const [editLocalTime, setEditLocalTime] = useState('')
@@ -196,15 +202,17 @@ export function AgentTaskSchedulesPanel({ onOpenTasks }: { onOpenTasks?: () => v
         recurringAcknowledged: scheduleKind === 'recurring' && recurringAcknowledged,
       } : null,
     overlapPolicy,
-  }), [agentId, submissionId, taskType, version, triggerKind, scheduleKind, nextLocal,
+  }), [agentId, taskType, version, triggerKind, scheduleKind, nextLocal,
     intervalMinutes, eventType, sourceId, connectionId, selectedContactIds,
     promotionReview, consentAcknowledged, approvalAcknowledged,
     recurringAcknowledged, overlapPolicy])
 
+  const scope=JSON.stringify([agentId,taskType,version,sourceId,connectionId,selectedContactIds,triggerKind,scheduleKind,nextLocal,intervalMinutes,eventType,overlapPolicy])
   const inspect = async () => {
+    if(pendingSchedule||busy!==null)return
     setBusy('preview')
     setError(null)
-    setPreview(null)
+    setPreview(null);setPreviewScope(null)
     try {
       if (taskType === 'services.promotion') {
         const params = new URLSearchParams({ serviceId: sourceId, agentId, connectionId })
@@ -221,36 +229,55 @@ export function AgentTaskSchedulesPanel({ onOpenTasks }: { onOpenTasks?: () => v
       } else {
         const result = await json<Preview>(await fetch('/api/agent-tasks/triggers/preview', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(draft(submissionId || nextSubmission())),
+          body: JSON.stringify(draft(nextSubmission())),
         }))
         setPreview(result)
       }
+      setPreviewScope(scope)
     } catch (e) { setError(e instanceof Error ? e.message : 'تعذّرت المعاينة.') }
     finally { setBusy(null) }
   }
 
   const save = async () => {
-    setBusy('create')
-    setError(null)
-    setSuccess(null)
-    const id = submissionId || nextSubmission()
-    setSubmissionId(id)
+    if(writeInFlight.current||busy!==null||pendingSchedule||journalState.pending||previewScope!==scope||!coverageReady||!promoReady)return
+    if(!window.confirm('حفظ القاعدة بحالة إيقاف فقط؟ لا يتم تمكين الجدولة أو إرسال رسالة.'))return
+    const id=nextSubmission()
+    // Serialize payload before journal begin; invalid local time never creates an unknown request.
+    let body:string
+    try {body=JSON.stringify(draft(id))}catch{setError('موعد الجدولة غير صالح.');return}
+    if(!journal.beginSchedule(id))return
+    writeInFlight.current=true;setBusy('create');setError(null);setSuccess(null)
+    const abort=new AbortController();const timer=window.setTimeout(()=>abort.abort(),30_000)
     try {
       const result = await json<{ id: string; status: string }>(
         await fetch('/api/agent-tasks/triggers', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(draft(id)),
+          method: 'POST', headers: { 'Content-Type': 'application/json' },signal:abort.signal,body,
         }))
-      setSuccess('حُفظت قاعدة الجدولة ' + result.id.slice(0, 8) + ' بحالة إيقاف. لم تُرسل رسائل.')
-      setSubmissionId('')
-      setPreview(null)
-      setPromotionReview(null)
-      setConsentAcknowledged(false)
-      setApprovalAcknowledged(false)
-      setRecurringAcknowledged(false)
+      if(typeof result.id!=='string'||!/^[0-9a-f-]{36}$/i.test(result.id)||result.status!=='paused')throw Error('unconfirmed')
+      journal.confirmSchedule(id,result.id)
+      setSuccess('أعاد الخادم إيصال حفظ قاعدة الجدولة '+result.id+' بحالة إيقاف. لم تُرسل رسائل.')
+      setPreviewScope(null);setPreview(null);setPromotionReview(null)
+      setConsentAcknowledged(false);setApprovalAcknowledged(false);setRecurringAcknowledged(false)
       await reload()
-    } catch (e) { setError(e instanceof Error ? e.message : 'تعذّر حفظ الجدولة.') }
-    finally { setBusy(null) }
+    } catch {journal.uncertainSchedule(id);setError('لم يُحسم حفظ الجدولة. تحقق من إيصال الطلب دون إعادة حفظه.')}
+    finally {window.clearTimeout(timer);writeInFlight.current=false;setBusy(null)}
+  }
+
+  const reconcileSchedule=async()=>{
+    const id=pendingSchedule?.submissionId
+    if(!id||!journal.beginScheduleReconciliation(id))return
+    const abort=new AbortController();const timer=window.setTimeout(()=>abort.abort(),15_000)
+    setError(null)
+    try{
+      const result=await json<{state:string;ruleId?:string}>(await fetch('/api/agent-tasks/triggers/submission?submissionId='+encodeURIComponent(id),{cache:'no-store',signal:abort.signal}))
+      if(result.state==='recorded'&&typeof result.ruleId==='string'&&/^[0-9a-f-]{36}$/i.test(result.ruleId)){
+        journal.confirmSchedule(id,result.ruleId)
+        setSuccess('تم العثور على قاعدة الجدولة '+result.ruleId+' دون إعادة الطلب. راجع حالتها الحالية.')
+        setPreviewScope(null);setPreview(null);setPromotionReview(null);setConsentAcknowledged(false);setApprovalAcknowledged(false);setRecurringAcknowledged(false)
+        await reload()
+      }else setError('لا يوجد إيصال مؤكد بعد؛ لا يُستنتج من ذلك أن الحفظ لم يحدث.')
+    }catch{setError('تعذّر تأكيد إيصال الجدولة.')}
+    finally{window.clearTimeout(timer);journal.uncertainSchedule(id)}
   }
 
   const beginEdit = (rule: Rule) => {
@@ -342,8 +369,9 @@ export function AgentTaskSchedulesPanel({ onOpenTasks }: { onOpenTasks?: () => v
       promotionReview.connection.id === connectionId &&
       consentAcknowledged && approvalAcknowledged &&
       (scheduleKind !== 'recurring' || recurringAcknowledged))
+  const missingContacts=selectedContactIds.filter(id=>!catalog?.contacts.some(c=>c.id===id))
   const coverageReady = taskType !== 'coverage.sourcing' || version !== 2 ||
-    (selectedConnection?.ready === true && selectedContactIds.length > 0)
+    (selectedConnection?.ready === true && selectedContactIds.length > 0 && missingContacts.length===0)
 
   const selectClass = 'w-full rounded-lg border border-border bg-background px-3 py-2.5 text-sm outline-none focus-visible:ring-2 focus-visible:ring-primary/50'
   const labelClass = 'mb-1.5 block text-xs font-semibold text-muted-foreground'
@@ -427,7 +455,11 @@ export function AgentTaskSchedulesPanel({ onOpenTasks }: { onOpenTasks?: () => v
       <section className="rounded-xl border bg-card p-4 shadow-sm sm:p-5">
         <h3 className="mb-1 flex items-center gap-2 font-semibold"><Plus className="h-4 w-4" /> قاعدة جديدة</h3>
         <p className="mb-5 text-xs text-muted-foreground">التوقيت المعروض حسب {timezone}. التكرار بالدقائق المنقضية، وليس تقويمًا شهريًا أو توقيتًا صيفيًا.</p>
-        <div className="grid gap-4 sm:grid-cols-2">
+        {seed?<p className="mb-3 text-sm">تم نقل إعدادات المهمة إلى هذه المسودة. لا توجد موافقات أو مواعيد منقولة؛ راجع القاعدة وعاينها قبل حفظها موقوفة.</p>:null}
+        {journalState.scheduleReceipt?<p role="status" className="mb-3 text-sm">آخر إيصال جدولة: {journalState.scheduleReceipt}</p>:null}
+        {journalState.pending?<p role="status" className="mb-3 text-sm">طلب مهمة يدوية غير محسوم؛ راجع إيصال المهمة أولًا.</p>:null}
+        {pendingSchedule?<div className="mb-3 space-y-2 text-sm" role="status"><p>طلب حفظ غير محسوم: {pendingSchedule.submissionId}. لا تحفظ قاعدة جديدة قبل حسم الإيصال، ولا تغلق الصفحة.</p><Button type="button" variant="outline" disabled={pendingSchedule.inFlight} onClick={()=>void reconcileSchedule()}>التحقق من إيصال الجدولة</Button></div>:null}
+        <fieldset disabled={busy!==null||Boolean(pendingSchedule)} className="min-w-0 grid gap-4 sm:grid-cols-2">
           <div>
             <label className={labelClass} htmlFor="sch-agent">الوكيل المنشور</label>
             <select id="sch-agent" className={selectClass} value={agentId} onChange={e => { setAgentId(e.target.value); setPreview(null); setPromotionReview(null) }}>
@@ -495,6 +527,7 @@ export function AgentTaskSchedulesPanel({ onOpenTasks }: { onOpenTasks?: () => v
                 </label>)}
             </div>
             <p className="mt-1 text-xs text-muted-foreground">المحدد: {selectedContactIds.length}. سيتم التحقق من أهلية كل جهة اتصال عند الاستحقاق.</p>
+            {catalog&&missingContacts.length>0?<div className="space-y-1 text-xs"><p role="alert">{missingContacts.length} جهة مختارة غير موجودة ضمن القائمة المحدودة؛ لن تُحذف بصمت. اختر إزالتها صراحةً أو ارجع للمهمة.</p><Button type="button" variant="outline" size="sm" onClick={()=>setSelectedContactIds(ids=>ids.filter(id=>!missingContacts.includes(id)))}>إزالة الجهات غير المعروضة</Button></div>:null}
           </div>}
           <div>
             <label className={labelClass} htmlFor="sch-kind">نوع المشغّل</label>
@@ -545,7 +578,7 @@ export function AgentTaskSchedulesPanel({ onOpenTasks }: { onOpenTasks?: () => v
               <option value="defer">تأجيل ومحاولة لاحقة (defer)</option>
             </select>
           </div>
-        </div>
+        </fieldset>
         {taskType === 'services.promotion' && promotionReview && (
           <section className="mt-4 rounded-xl border border-primary/25 bg-muted/20 p-4 space-y-3">
             <h4 className="text-sm font-semibold">مراجعة الترويج V2 — بدون إرسال</h4>
@@ -558,34 +591,34 @@ export function AgentTaskSchedulesPanel({ onOpenTasks }: { onOpenTasks?: () => v
                 <p key={c.id} className="text-xs">{c.name || c.id.slice(0, 8)} · {c.phone || 'بدون رقم'}</p>)}
             </div>
             <label className="flex items-start gap-2 text-xs">
-              <input type="checkbox" checked={consentAcknowledged}
+              <input type="checkbox" checked={consentAcknowledged} disabled={busy!==null||Boolean(pendingSchedule)}
                 onChange={e => setConsentAcknowledged(e.target.checked)} />
               أؤكد مراجعة أهلية التواصل والموافقة من جهات الاتصال المحددة.
             </label>
             <label className="flex items-start gap-2 text-xs">
-              <input type="checkbox" checked={approvalAcknowledged}
+              <input type="checkbox" checked={approvalAcknowledged} disabled={busy!==null||Boolean(pendingSchedule)}
                 onChange={e => setApprovalAcknowledged(e.target.checked)} />
               أعتمد هذه الحملة وجمهورها واتصالها وبصمتها لأغراض الجدولة.
             </label>
             {scheduleKind === 'recurring' && <label className="flex items-start gap-2 text-xs">
-              <input type="checkbox" checked={recurringAcknowledged}
+              <input type="checkbox" checked={recurringAcknowledged} disabled={busy!==null||Boolean(pendingSchedule)}
                 onChange={e => setRecurringAcknowledged(e.target.checked)} />
               أوافق صراحة على التكرار، مع إعادة التحقق عند كل تشغيل وصلاحية مراجعة محدودة.
             </label>}
             <p className="text-xs text-muted-foreground">تُرفض الحملة إذا تغيّر الجمهور أو الاتصال أو النسخة المنشورة، وتنتهي الموافقة بعد 30 يومًا كحد أقصى.</p>
           </section>
         )}
-        {preview && <div role="status" className="mt-4 rounded-xl border bg-muted/30 p-3 text-sm">
+        {preview && previewScope===scope && <div role="status" className="mt-4 rounded-xl border bg-muted/30 p-3 text-sm">
           <p className="font-medium">معاينة بلا إرسال</p>
           <p className="mt-1">{preview.notice}</p>
           {preview.nextFireAt && <p className="mt-1"><Clock3 className="ms-1 inline h-4 w-4" /> التشغيل المتوقع: {displayTime(preview.nextFireAt)}</p>}
         </div>}
         <div className="mt-5 flex flex-wrap gap-2">
-          <Button variant="outline" disabled={busy !== null || !agentId || !sourceId ||
+          <Button variant="outline" disabled={busy !== null || Boolean(pendingSchedule) || !agentId || !sourceId ||
               (version === 2 && !connectionId)} onClick={() => void inspect()}>
             <Eye className="me-2 h-4 w-4" /> {busy === 'preview' ? 'جارٍ التحقق…' : 'معاينة'}
           </Button>
-          <Button disabled={busy !== null || !agentId || !sourceId || !promoReady || !coverageReady}
+          <Button disabled={busy !== null || !agentId || !sourceId || !promoReady || !coverageReady || previewScope!==scope || Boolean(pendingSchedule) || Boolean(journalState.pending)}
             onClick={() => void save()}>
             <Plus className="me-2 h-4 w-4" /> {busy === 'create' ? 'جارٍ الحفظ…' : 'حفظ كقاعدة موقوفة'}
           </Button>

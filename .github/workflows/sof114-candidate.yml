@@ -9,6 +9,8 @@ on:
       - 'src/app/api/ai/runtime-policy/**'
       - 'src/app/api/agent-tasks/outreach-suppression/**'
       - 'src/app/api/agent-tasks/preflight/**'
+      - 'src/app/api/agent-tasks/submission/**'
+      - 'src/lib/ai/tasks/task-draft-workspace*.ts'
       - 'src/lib/ai/tasks/coverage-preflight*.ts'
       - 'src/lib/ai/runtime/runtime-policy-patch.ts'
       - 'scripts/sof114-inventory.sh'

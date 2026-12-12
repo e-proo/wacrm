@@ -84,6 +84,17 @@ describe('per-Task WhatsApp configuration API (SOF-64)', () => {
     expect(response.headers.get('Cache-Control')).toContain('no-store')
   })
 
+  it('binds a reviewed manual submission to its exact revision', async () => {
+    const submissionId = '99999999-9999-4999-8999-999999999999'
+    const payload = {agentId,coverageRequestId:requestId,whatsappConnectionId:connectionId,
+      selectedContactIds:[contactId],maxTargets:1,maxAttemptsPerTarget:1}
+    expect((await POST(jsonRequest('POST',{...payload,submissionId,expectedRevisionId:agentId}))).status).toBe(201)
+    expect(stubs.startCoverageSourcingTask).toHaveBeenCalledWith(expect.objectContaining({manualSubmissionId:submissionId,approvedRevisionId:agentId}))
+    stubs.startCoverageSourcingTask.mockClear()
+    expect((await POST(jsonRequest('POST',{...payload,expectedRevisionId:agentId}))).status).toBe(400)
+    expect(stubs.startCoverageSourcingTask).not.toHaveBeenCalled()
+  })
+
   it('rejects malformed manual submission identifiers before invoking the creator', async () => {
     for (const submissionId of ['not-a-uuid', null, 'foreign-user']) {
       const response = await POST(jsonRequest('POST', {

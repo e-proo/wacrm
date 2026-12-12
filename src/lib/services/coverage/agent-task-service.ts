@@ -138,8 +138,9 @@ export async function startCoverageSourcingTask(
     coverageRequestId: input.coverageRequestId,
   })
 
-  // A reused Task must still match the frozen reviewed revision.
-  if (input.trigger && input.approvedRevisionId) {
+  // A reused Task must still match the frozen reviewed revision, including
+  // an explicitly revision-bound manual submission (idempotency key includes revision).
+  if (input.approvedRevisionId) {
     const { data: pinned, error: pinError } = await db.from('ai_agents')
       .select('id,status,published_revision_id')
       .eq('account_id', input.accountId).eq('id', input.agentId).maybeSingle()
@@ -173,8 +174,7 @@ export async function startCoverageSourcingTask(
       agent_revision_id: string
       target_policy: Record<string, unknown> | null
     }
-    if (input.trigger && input.approvedRevisionId &&
-        row.agent_revision_id !== input.approvedRevisionId) {
+    if (input.approvedRevisionId && row.agent_revision_id !== input.approvedRevisionId) {
       throw new CoverageSourcingTaskError('COVERAGE_SOURCING_SCHEDULE_REVISION_CHANGED',
         'The active Task belongs to another approved agent revision.')
     }

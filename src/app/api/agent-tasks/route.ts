@@ -120,6 +120,7 @@ export async function GET() {
       agents: (agents ?? []).map((row) => ({
         id: row.id, name: row.name, slug: row.slug,
         status: row.status, published: Boolean(row.published_revision_id),
+        publishedRevisionId: row.published_revision_id ?? null,
         coverageVersions: row.published_revision_id
           ? versionsByRevision.get(row.published_revision_id) ?? [] : [],
         maxManualTargets: row.published_revision_id
@@ -172,6 +173,7 @@ export async function POST(request: Request) {
     if (!record(body) || !isUUID(body.agentId) ||
         !isUUID(body.coverageRequestId) ||
         !(body.submissionId === undefined || isUUID(body.submissionId)) ||
+        !(body.expectedRevisionId === undefined || (isUUID(body.expectedRevisionId) && isUUID(body.submissionId))) ||
         !(body.whatsappConnectionId === null || isUUID(body.whatsappConnectionId)) ||
         !validSelectedContacts(body) ||
         (Array.isArray(body.selectedContactIds) &&
@@ -188,6 +190,7 @@ export async function POST(request: Request) {
       actorUserId: ctx.userId,
       ...(typeof body.submissionId === 'string'
         ? { manualSubmissionId: body.submissionId } : {}),
+      ...(typeof body.expectedRevisionId === 'string' ? { approvedRevisionId: body.expectedRevisionId } : {}),
       whatsappConnectionId: body.whatsappConnectionId,
       ...(body.selectedContactId ? { selectedContactId: body.selectedContactId as string } : {}),
       ...(Array.isArray(body.selectedContactIds)
