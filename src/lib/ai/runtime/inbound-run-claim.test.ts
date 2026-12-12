@@ -25,6 +25,19 @@ describe('inbound run generation contract', () => {
     expect(await isInboundRunClaimCurrent(f.db, claim)).toBe(false)
     expect(await finishInboundRun(f.db, claim, { outcome: 'failed' })).toBe(false)
   })
+  it.each([true, false, null])('settles a correlated message only on confirmed RPC result %s', async (data) => {
+    const f = setup(data)
+    const result = await finishInboundRun(f.db, claim, {
+      outcome: 'succeeded', messageId: 'correlated-event-message', inputTokens: 7, outputTokens: 9,
+    })
+    expect(result).toBe(data === true)
+    expect(f.rpc).toHaveBeenCalledTimes(1)
+    expect(f.rpc).toHaveBeenCalledWith('finish_inbound_agent_run_v1', {
+      p_account_id: input.accountId, p_run_id: input.runId, p_worker_id: input.workerId, p_attempt: 2,
+      p_outcome: 'succeeded', p_error_code: null, p_message_id: 'correlated-event-message',
+      p_input_tokens: 7, p_output_tokens: 9,
+    })
+  })
   it('forwards exact owner/generation and outcome without direct update fallback', async () => {
     const f = setup(false)
     expect(await finishInboundRun(f.db, claim, { outcome: 'succeeded', messageId: 'message-a', inputTokens: 1, outputTokens: 2 })).toBe(false)
