@@ -7,6 +7,11 @@ on:
       - 'plans/sof-114/**'
       - 'plans/sof-109/**'
       - 'src/lib/ai/runtime/recovery*.ts'
+      - 'src/lib/ai/runtime/inbound-run-claim*.ts'
+      - 'src/lib/ai/runtime/runtime-budget*.ts'
+      - 'src/lib/ai/runtime/agent-loop*.ts'
+      - 'src/lib/ai/runtime/execution.ts'
+      - 'src/lib/ai/tasks/outbound-*.ts'
       - 'src/lib/ai/runtime/worker.ts'
       - 'src/lib/ai/runtime/dispatch.ts'
       - 'plans/sof-113/**'
@@ -99,15 +104,18 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 "$db" -v account_a="$a" -v account_b="$b" -v admin_a=00000000-0000-4000-8000-000000001141 -v low_role_a=00000000-0000-4000-8000-000000001143 -f plans/sof-114/runtime-settings-smoke.sql
           psql -X -v ON_ERROR_STOP=1 "$db" -v account_a="$a" -v account_b="$b" -v admin_a=00000000-0000-4000-8000-000000001144 -v low_role_a=00000000-0000-4000-8000-000000001145 -f plans/sof-114/runtime-settings-smoke.sql
           bash plans/sof-114/runtime-settings-races.sh
+      - name: Preserve baseline legacy Task/Run RLS contract before candidate upgrade
+        run: psql -X -v ON_ERROR_STOP=1 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -f supabase/ci/agent-task-rls-smoke.sql
+      - name: Rehearse full integrated candidate migration upgrade (loopback only)
+        shell: bash
+        run: bash plans/sof-114/integrated-migration-rehearsal.sh upgrade
       - name: Verify Task and Run state-machine ACL candidate (loopback only)
         shell: bash
         run: |
           set -euo pipefail
           db='postgresql://postgres:postgres@127.0.0.1:54322/postgres'
-          # Legacy contract still passes before candidate; then prove intended replacement.
-          psql -X -v ON_ERROR_STOP=1 "$db" -f supabase/ci/agent-task-rls-smoke.sql
-          psql -X -v ON_ERROR_STOP=1 "$db" -1 -f plans/sof-114/task-run-control-candidate.sql
-          psql -X -v ON_ERROR_STOP=1 "$db" -1 -f plans/sof-114/task-target-control-candidate.sql
+          # The integrated upgrade installed the candidates through the CLI ledger.
+          # The prior step preserved the legacy baseline before that upgrade.
           psql -X -v ON_ERROR_STOP=1 "$db" -f plans/sof-114/task-run-control-smoke.sql
           # Existing SQL-only creation and lifecycle regression, rollback fixtures.
           psql -X -v ON_ERROR_STOP=1 "$db" -c BEGIN -f supabase/ci/agent-task-creation-smoke.sql -c ROLLBACK
@@ -118,7 +126,6 @@ jobs:
         run: |
           set -euo pipefail
           db='postgresql://postgres:postgres@127.0.0.1:54322/postgres'
-          psql -X -v ON_ERROR_STOP=1 "$db" -1 -f plans/sof-114/outreach-suppression-candidate.sql
           psql -X -v ON_ERROR_STOP=1 "$db" -f plans/sof-114/outreach-suppression-smoke.sql
       - name: Pinned SOF-103 and SOF-104 SQL integration (loopback only)
         shell: bash
@@ -128,14 +135,18 @@ jobs:
         run: |
           set -euo pipefail
           db='postgresql://postgres:postgres@127.0.0.1:54322/postgres'
-          psql -X -v ON_ERROR_STOP=1 "$db" -1 -f plans/sof-109/inbound-recovery-claim-candidate.sql
           psql -X -v ON_ERROR_STOP=1 "$db" -f plans/sof-109/inbound-recovery-claim-smoke.sql
           psql -X -v ON_ERROR_STOP=1 "$db" -f supabase/ci/agent-task-crash-recovery-smoke.sql
-          psql -X -v ON_ERROR_STOP=1 "$db" -1 -f plans/sof-109/atomic-recovery-candidate.sql
-          psql -X -v ON_ERROR_STOP=1 "$db" -1 -f plans/sof-109/inbound-execution-fencing-candidate.sql
-          psql -X -v ON_ERROR_STOP=1 "$db" -1 -f plans/sof-109/inbound-task-budget-fencing-candidate.sql
-          psql -X -v ON_ERROR_STOP=1 "$db" -1 -f plans/sof-109/outbound-run-fencing-candidate.sql
           psql -X -v ON_ERROR_STOP=1 "$db" -f plans/sof-109/atomic-recovery-smoke.sql
+      - name: Clean replay integrated review bundle and verify catalog/behavior
+        shell: bash
+        run: bash plans/sof-114/integrated-migration-rehearsal.sh replay
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sof114-integrated-migrations-REVIEW-ONLY
+          path: sof114-integrated-migration-review/
+          if-no-files-found: error
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
           name: sof114-runtime-migration-REVIEW-ONLY
