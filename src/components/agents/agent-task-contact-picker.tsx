@@ -236,8 +236,7 @@ export function AgentTaskMultiContactPicker({
         const statuses = response.eligibilityById ?? {}
         setVerified(statuses)
         onEligibilityChange?.(selectedContactIds.every(id =>
-          statuses[id]?.reason !== 'contact_not_found' &&
-          statuses[id]?.reason !== 'requester_contact' &&
+          (statuses[id]?.eligible === true || statuses[id]?.reason === 'not_eligible_supplier') &&
           response.contacts.some(contact => contact.id === id)))
         setError(null)
       } catch (cause) {

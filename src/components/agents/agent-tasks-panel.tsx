@@ -14,6 +14,8 @@ import type { SchedulerPulse } from '@/lib/ai/tasks/scheduler-health'
 import { isFreshObservation, type ScheduleObservation } from '@/lib/ai/tasks/operations-summary'
 import { TaskOperationsSummary } from './task-operations-summary'
 import { reviewCoverageForm, canAdvanceCoverageStep, coverageSubmissionFingerprint, type CoverageFormStep } from '@/lib/ai/tasks/coverage-form-review'
+import { isCoveragePreflight, permitsQueueReview, type CoveragePreflight } from '@/lib/ai/tasks/coverage-preflight-contract'
+import { CoveragePreflightSummary } from './coverage-preflight-summary'
 
 interface Connection {
   id: string
@@ -210,6 +212,16 @@ export function AgentTasksPanel({ onOpenSchedules }: { onOpenSchedules: () => vo
   const [maxAttempts, setMaxAttempts] = useState(1)
   const [formStep, setFormStep] = useState<CoverageFormStep>(1)
   const [reviewedScope, setReviewedScope] = useState<string | null>(null)
+  const [preview,setPreview] = useState<{scope:string;receivedAt:number;value:CoveragePreflight}|null>(null)
+  const [previewBusy,setPreviewBusy] = useState(false)
+  const [previewError,setPreviewError] = useState<string|null>(null)
+  const [evidenceBusy,setEvidenceBusy] = useState(false)
+  const previewRequest = useRef<AbortController|null>(null)
+  const invalidatePreview=useCallback(()=>{
+    previewRequest.current?.abort();previewRequest.current=null
+    setPreview(null);setPreviewBusy(false);setPreviewError(null);setReviewedScope(null)
+  },[])
+  const evidenceMutation=useCallback((active:boolean)=>{setEvidenceBusy(active);invalidatePreview()},[invalidatePreview])
   const submitInFlight = useRef(false)
   const reviewHeading = useRef<HTMLHeadingElement>(null)
   const changeStep = (next: CoverageFormStep) => {
@@ -419,17 +431,37 @@ export function AgentTasksPanel({ onOpenSchedules }: { onOpenSchedules: () => vo
     selectedContactIds,maxTargets:selectedContactIds.length,maxAttemptsPerTarget:maxAttempts,
   }
   const scopeFingerprint = coverageSubmissionFingerprint(payload)
-  const canCreate = !busy && formStep === 4 && formReview.canSubmit && reviewedScope === scopeFingerprint
+  const currentPreview=preview?.scope===scopeFingerprint && isFreshObservation(preview.receivedAt,clock) ? preview.value : null
+  const previewAllowsQueue=permitsQueueReview(currentPreview,selectedContactIds)
+  const canCreate = !busy && !evidenceBusy && !previewBusy && formStep === 4 && formReview.canSubmit && previewAllowsQueue && reviewedScope === scopeFingerprint
+
+  useEffect(()=>{invalidatePreview();return ()=>{previewRequest.current?.abort();previewRequest.current=null}},[scopeFingerprint,invalidatePreview])
+  async function inspectSelection(){
+    if(!formReview.step3||previewRequest.current||busy||evidenceBusy)return
+    const startedAt=Date.now()
+    const controller=new AbortController();previewRequest.current=controller
+    setPreview(null);setPreviewError(null);setReviewedScope(null);setPreviewBusy(true)
+    const timer=window.setTimeout(()=>controller.abort(),30_000)
+    try{
+      const params=new URLSearchParams({coverageRequestId:requestId,connectionId:selectedConnection,contactIds:selectedContactIds.join(',')})
+      const value=await loadResponse<unknown>(await fetch('/api/agent-tasks/preflight?'+params,{cache:'no-store',signal:controller.signal}))
+      if(previewRequest.current!==controller||controller.signal.aborted)return
+      if(!isCoveragePreflight(value,selectedContactIds))throw Error('نتيجة الفحص ناقصة.')
+      const receivedAt=Date.now();setPreview({scope:scopeFingerprint,receivedAt:startedAt,value});setClock(receivedAt)
+    }catch{if(previewRequest.current===controller)setPreviewError('تعذّر تأكيد الفحص المسبق. أعد المحاولة؛ لا يُفترض أن المستهدفين مؤهلون.')}
+    finally{window.clearTimeout(timer);if(previewRequest.current===controller){previewRequest.current=null;setPreviewBusy(false)}}
+  }
 
   useEffect(() => {
-    if (!formReview.canSubmit) setReviewedScope(null)
-  }, [formReview.canSubmit])
+    if (!formReview.canSubmit || !previewAllowsQueue) setReviewedScope(null)
+  }, [formReview.canSubmit,previewAllowsQueue])
 
   async function createTask() {
-    if (!canCreate || submitInFlight.current) return
+    if (!canCreate || submitInFlight.current || !isFreshObservation(preview?.receivedAt??null,Date.now()) || !isFreshObservation(dataReceivedAt,Date.now())) return
     if (!window.confirm(
       `سيتم إنشاء مهمة لـ ${selectedContactIds.length} جهة اتصال. عند تشغيل العامل قد تُرسل رسالة WhatsApp لكل جهة مؤهلة. هل تأكدت من موافقة الجميع وحدود الإرسال؟`,
     )) return
+    if(!isFreshObservation(preview?.receivedAt??null,Date.now())||!isFreshObservation(dataReceivedAt,Date.now())){invalidatePreview();return}
     submitInFlight.current = true
     setBusy(true)
     setError(null)
@@ -687,7 +719,7 @@ export function AgentTasksPanel({ onOpenSchedules }: { onOpenSchedules: () => vo
           {selectedProvider === 'openwa' && selectedConnection !== 'latest' && selectedContactIds.length > 0 ? (
             <AgentTaskRecipientConsentEditor
               key={selectedConnection + ':' + selectedContactIds.join(',')}
-              contactIds={selectedContactIds} connectionId={selectedConnection} disabled={loading || busy}
+              contactIds={selectedContactIds} connectionId={selectedConnection} disabled={loading || busy || previewBusy} onMutation={evidenceMutation}
             />
           ) : null}
           {selectedProvider === 'openwa' && !agentCanUseOpenWA && selectedAgent ? (
@@ -702,6 +734,9 @@ export function AgentTasksPanel({ onOpenSchedules }: { onOpenSchedules: () => vo
               لا تكفي أي موافقة بمفردها، وتبقى قيود الانسحاب والحظر والحدود والإيقاف نافذة.
             </p>
           ) : null}
+            <Button type="button" variant="outline" disabled={!formReview.step3||previewBusy||busy||evidenceBusy} onClick={()=>void inspectSelection()}>{previewBusy?'جارٍ الفحص...':'فحص المستهدفين والسياسات دون إرسال'}</Button>
+            {previewError?<p role="alert" className="text-sm text-destructive">{previewError}</p>:null}
+            {currentPreview?<CoveragePreflightSummary value={currentPreview}/>:<p className="text-xs text-muted-foreground">يلزم فحص حديث لكل المستهدفين قبل الإدراج.</p>}
             <p className="text-xs text-muted-foreground">قد تُرفض المهمة أو يتوقف إرسالها عند تحقق الخادم من الموافقات والسياسات. لا تُعتمد الموافقة تلقائيًا.</p>
           </div>
           <div hidden={formStep!==4} className="space-y-3">
@@ -725,9 +760,11 @@ export function AgentTasksPanel({ onOpenSchedules }: { onOpenSchedules: () => vo
             </label>
           </div>
             </div></details>
+            {!previewAllowsQueue?<div className="space-y-2"><p role="status" className="text-sm text-muted-foreground">الفحص المسبق غير حديث أو توجد موانع؛ راجع الخطوة الثالثة أو أعد الفحص.</p><Button type="button" variant="outline" disabled={!formReview.step3||previewBusy||busy||evidenceBusy} onClick={()=>void inspectSelection()}>إعادة الفحص</Button>{previewError?<p role="alert" className="text-xs text-destructive">{previewError}</p>:null}</div>:null}
+            {currentPreview?<CoveragePreflightSummary value={currentPreview}/>:null}
             {!formReview.canSubmit ? <p role="status" className="text-sm text-muted-foreground">لا يمكن إدراج المهمة الآن. تحقق من حداثة القائمة، اختيار المستهدفين، الجلسة، حدود المحاولات وبوابة الإرسال.</p> : null}
             <label className="flex items-start gap-2 rounded-md border p-3 text-sm">
-              <input type="checkbox" checked={reviewedScope===scopeFingerprint} disabled={busy || !formReview.canSubmit}
+              <input type="checkbox" checked={reviewedScope===scopeFingerprint} disabled={busy || evidenceBusy || previewBusy || !formReview.canSubmit || !previewAllowsQueue}
                 onChange={e => setReviewedScope(e.target.checked ? scopeFingerprint : null)} />
               <span>راجعت هذه الإعدادات وأطلب إدراج المهمة في قائمة التنفيذ. قد يبدأ العامل التواصل فور تحقق الشروط؛ هذه ليست مسودة ولا موافقة مستلم.</span>
             </label>
@@ -738,9 +775,9 @@ export function AgentTasksPanel({ onOpenSchedules }: { onOpenSchedules: () => vo
             <Button type="button" variant="link" className="p-0" disabled={busy} onClick={onOpenSchedules}>فتح جدولة المهام (يغادر النموذج المحلي)</Button>
           </div>
           <div className="flex flex-wrap justify-between gap-2 border-t pt-3">
-            <Button type="button" variant="outline" disabled={busy || formStep===1}
+            <Button type="button" variant="outline" disabled={busy || evidenceBusy || previewBusy || formStep===1}
               onClick={() => changeStep((formStep-1) as CoverageFormStep)}>السابق</Button>
-            {formStep<4 ? <Button type="button" disabled={busy || !canAdvanceCoverageStep(formStep,formReview)}
+            {formStep<4 ? <Button type="button" disabled={busy || evidenceBusy || previewBusy || !canAdvanceCoverageStep(formStep,formReview) || (formStep===3&&!currentPreview)}
               onClick={() => changeStep((formStep+1) as CoverageFormStep)}>التالي</Button> : null}
           </div>
         </CardContent>

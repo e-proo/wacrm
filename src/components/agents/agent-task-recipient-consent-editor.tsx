@@ -18,8 +18,8 @@ const labels:Record<string,string>={
   consent_write_rejected:'تعذّر حفظ الموافقة؛ أعد فحص حالتها',
 }
 
-export function AgentTaskRecipientConsentEditor({contactIds,connectionId,disabled=false}:{
-  contactIds:readonly string[];connectionId:string;disabled?:boolean
+export function AgentTaskRecipientConsentEditor({contactIds,connectionId,disabled=false,onMutation}:{
+  contactIds:readonly string[];connectionId:string;disabled?:boolean;onMutation?:(active:boolean)=>void
 }) {
   const [open,setOpen]=useState(false)
   const [contacts,setContacts]=useState<Array<{id:string;name:string|null;phone:string}>>([])
@@ -58,7 +58,7 @@ export function AgentTaskRecipientConsentEditor({contactIds,connectionId,disable
   },[open,contactId,connectionId,refresh])
   async function save(action:'grant'|'revoke'){
     if(disabled||busy||!contactId||!status||status.revision===null||!confirmed)return
-    setBusy(true);setError('')
+    onMutation?.(true);setBusy(true);setError('')
     try{
       const res=await fetch('/api/agent-tasks/recipient-consent',{
         method:'POST',headers:{'content-type':'application/json'},cache:'no-store',
@@ -68,11 +68,11 @@ export function AgentTaskRecipientConsentEditor({contactIds,connectionId,disable
       const value=await res.json()
       if(!res.ok)throw Error(labels[value.code]??'تعذّر حفظ الموافقة')
     }catch(cause){setError(cause instanceof Error?cause.message:'تعذّر حفظ الموافقة')}
-    finally{setStatus(null);setConfirmed(false);setRefresh(n=>n+1);setBusy(false)}
+    finally{setStatus(null);setConfirmed(false);setRefresh(n=>n+1);setBusy(false);onMutation?.(false)}
   }
   async function prepare(){
     if(disabled||busy||!contactId||!canPrepare)return
-    setBusy(true);setError('');setNotice('')
+    onMutation?.(true);setBusy(true);setError('');setNotice('')
     try{
       const res=await fetch('/api/agent-tasks/recipient-consent',{
         method:'POST',headers:{'content-type':'application/json'},cache:'no-store',
@@ -84,7 +84,7 @@ export function AgentTaskRecipientConsentEditor({contactIds,connectionId,disable
         'تم تجهيز المحادثة، لكن الهوية تحتاج مراجعة في Inbox قبل تسجيل الموافقة.')
       setRefresh(n=>n+1)
     }catch(cause){setError(cause instanceof Error?cause.message:'تعذّر تهيئة المحادثة')}
-    finally{setBusy(false);setConfirmed(false)}
+    finally{setBusy(false);setConfirmed(false);onMutation?.(false)}
   }
   const current=status?.reason==='recipient_consent_evidence_current'
   return <Card>
