@@ -363,3 +363,5 @@ This file is the canonical place for important findings that are **outside the s
 - SOF-108B: recorded reply timestamp and target human pause projected independently of outbound status. Existing parent-wide takeover and canonical/legacy routing limits remain NOTE-021; no new routing activation.
 
 - SOF-109A (2026-12-12): TEST-only read profiling found a repeated expensive evidence lookup for a canonical review receipt already ineligible due to non-null processing_error (393.281 ms / 2,255 shared hits); materialized cheap-prefilter plan skips the evidence function (0.240 ms / 8 hits). Added additive migration 249 and SQL contract smoke; no hosted apply. One review receipt continues to block 28 pending receipts on that route pending operator disposition; no worker/provider action.
+
+- SOF-109B (2026-12-12): filtered Inbox read microbenchmark identified a redundant second channel-directory lookup (4.377 ms / 956 shared hits). Candidate reuses the already verified thread payload; same TEST filters measured 12.942 ms / 2,474 hits before vs 8.662 ms / 1,635 hits candidate. Additive migration 250 and active/unknown payload + ACL smoke added; hosted DB unchanged.

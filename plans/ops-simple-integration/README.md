@@ -52,3 +52,10 @@ The current TEST ledger has one canonical `review/processing_uncertain` receipt 
 Migration 249 replaces only the existing v2 claim function. It prefilters on the same receipt predicates already required by `openwa_returned_intake_evidence`, then retains the exact evidence function, route recovery call, FIFO ordering, limit 5, `FOR UPDATE SKIP LOCKED`, legacy claim pipeline and service-only ACL. Existing ambiguous receipts are not modified and no retry/send behavior changes.
 
 Operational observation: the TEST fixture currently has 28 pending canonical receipts on the same route as the one review receipt; the review state intentionally blocks that route. This work does not resolve or bypass the operator review. TEST migration ledger is applied through 246; 247/248 from the open Draft PR are not applied, so migration 249 has not been applied to hosted TEST. No worker activation, provider call, data mutation or Production change. Exact-head clean replay/CI pending.
+
+
+## SOF-109B — filtered Inbox directory reuse (2026-12-12)
+
+Read-only hosted TEST microbenchmark using the same TEST account and filtered-list arguments: existing `inbox_read_filtered_rows` took 12.942 ms / 2,474 shared buffer hits. An equivalent candidate query reusing `channel_name` and `own_phone` already projected by `inbox_read_thread_rows` took 8.662 ms / 1,635 hits. The redundant `inbox_read_channel_directory` call alone measured 4.377 ms / 956 hits. This is a small-fixture microbenchmark, not a production p95.
+
+Migration 250 replaces only `inbox_read_filtered_rows`: it removes the second directory join and reads the same fields from the existing thread payload. Unknown-lane rows still receive explicit JSON null values for both keys; active/historical labels remain from the existing verified directory projection. Assignment, search, status, unread, tag, company, exact-row and tenant filters remain unchanged. The scoped-list smoke now asserts active values, unknown null shape, no duplicate directory join and service-only helper ACL. No new endpoint, index, data migration or browser grant. No hosted apply or provider/worker action.
