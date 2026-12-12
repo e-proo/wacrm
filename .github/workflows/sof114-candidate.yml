@@ -6,6 +6,7 @@ on:
     paths:
       - 'plans/sof-114/**'
       - 'src/app/api/ai/runtime-policy/**'
+      - 'src/app/api/agent-tasks/outreach-suppression/**'
       - 'src/lib/ai/runtime/runtime-policy-patch.ts'
       - 'scripts/sof114-inventory.sh'
       - 'tests/runtime-policy-patch.test.mjs'
@@ -72,3 +73,10 @@ jobs:
           # Existing SQL-only creation and lifecycle regression, rollback fixtures.
           psql -X -v ON_ERROR_STOP=1 "$db" -c BEGIN -f supabase/ci/agent-task-creation-smoke.sql -c ROLLBACK
           psql -X -v ON_ERROR_STOP=1 "$db" -c BEGIN -f supabase/ci/agent-task-orchestrator-smoke.sql -c ROLLBACK
+      - name: Verify monotonic outreach suppression candidate (loopback only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          db='postgresql://postgres:postgres@127.0.0.1:54322/postgres'
+          psql -X -v ON_ERROR_STOP=1 "$db" -1 -f plans/sof-114/outreach-suppression-candidate.sql
+          psql -X -v ON_ERROR_STOP=1 "$db" -f plans/sof-114/outreach-suppression-smoke.sql
