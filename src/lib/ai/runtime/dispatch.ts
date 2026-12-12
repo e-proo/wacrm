@@ -500,7 +500,7 @@ async function executeAgentRun(
         trustedAdminIdentityId: trustedAdmin?.id ?? null,
         trustedAdminCapabilities: trustedAdmin?.allowedCapabilities ?? [],
         isExecutionCurrent: isCurrent,
-        inboundClaim: claim,
+        executionClaim: { mode: 'inbound', claim },
       })
 
   if (!await isCurrent()) return 'lost'

@@ -17,8 +17,7 @@ import {
   recordRuntimeCircuitEvent,
   RuntimeCircuitOpenError,
 } from './circuit-breaker'
-import { reserveRuntimeBudget, releaseRuntimeBudget, RuntimeBudgetError } from './runtime-budget'
-import type { InboundRunClaim } from './inbound-run-claim'
+import { reserveRuntimeBudget, releaseRuntimeBudget, RuntimeBudgetError, type ClaimedRuntimeBudget } from './runtime-budget'
 import { CURRENT_PLATFORM_REGISTRY, getCurrentPlatformTool } from '../tools/platform/current-domain-registry'
 import {
   coverageRegionIdsFromArgs,
@@ -70,7 +69,7 @@ export interface AgentLoopInput {
   simulation?: boolean
   /** Optional inbound generation checkpoint, not an atomic effect fence. */
   isExecutionCurrent?: () => Promise<boolean>
-  inboundClaim?: InboundRunClaim
+  executionClaim?: ClaimedRuntimeBudget
 }
 
 export interface AgentLoopResult {
@@ -114,6 +113,9 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<AgentLoopResu
   }
 
   try {
+    if (input.executionClaim && (input.executionClaim.claim.accountId !== accountId || input.executionClaim.claim.runId !== runId)) {
+      return failed('AGENT_RUN_CLAIM_CONTEXT_MISMATCH')
+    }
     await assertExecutionCurrent()
     const policy = await loadAccountRuntimePolicy(db, accountId)
     if (policy.killSwitch || !policy.multiAgentEnabled) return failed('runtime_disabled')
@@ -376,7 +378,7 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<AgentLoopResu
         db,
         accountId,
         runId,
-        inboundClaim: input.inboundClaim,
+        executionClaim: input.executionClaim,
         estimatedInputTokens: Math.ceil(
           (systemPrompt.length + input.messages.reduce((n, m) => n + m.content.length, 0)) / 4,
         ),
@@ -770,8 +772,8 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<AgentLoopResu
   } finally {
     // Never release an unconfirmed or denied generation-aware reservation.
     // An uncertain result is retained until its existing expiry.
-    if (!input.inboundClaim || budgetReserved) {
-      await releaseRuntimeBudget(db, runId, input.inboundClaim)
+    if (!input.executionClaim || budgetReserved) {
+      await releaseRuntimeBudget(db, runId, input.executionClaim)
     }
   }
 

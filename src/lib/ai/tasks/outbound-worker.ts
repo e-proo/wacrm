@@ -384,6 +384,7 @@ export async function processAgentTaskOutboundRunQueue(input: {
             context,
             revision: revision.revision,
             isExecutionCurrent: isCurrent,
+            executionClaim: { mode: 'outbound', claim },
           })
 
       if (execution.status === 'failed' || execution.status === 'needs_human') {

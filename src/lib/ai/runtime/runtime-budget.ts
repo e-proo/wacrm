@@ -1,5 +1,11 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { inboundRunClaimArgs, type InboundRunClaim } from './inbound-run-claim'
+import { agentRunClaimArgs, type AgentRunClaim } from './inbound-run-claim'
+
+/** A live execution claim, never inferred from a run-id-only context. */
+export type ClaimedRuntimeBudget = Readonly<{
+  mode: 'inbound' | 'outbound'
+  claim: AgentRunClaim
+}>
 
 export class RuntimeBudgetError extends Error {
   constructor(readonly code: string) {
@@ -8,44 +14,47 @@ export class RuntimeBudgetError extends Error {
   }
 }
 
+function budgetClaimArgs(execution: ClaimedRuntimeBudget) {
+  return { ...agentRunClaimArgs(execution.claim), p_run_mode: execution.mode }
+}
+
 export async function reserveRuntimeBudget(args: {
   db: SupabaseClient
   accountId: string
   runId: string | null
   estimatedInputTokens: number
   estimatedOutputTokens: number
-  inboundClaim?: InboundRunClaim
+  executionClaim?: ClaimedRuntimeBudget
 }): Promise<void> {
-  if (!args.runId) return
-  if (args.inboundClaim && (args.inboundClaim.accountId !== args.accountId || args.inboundClaim.runId !== args.runId)) {
+  const execution = args.executionClaim
+  if (execution && (execution.claim.accountId !== args.accountId || execution.claim.runId !== args.runId)) {
     throw new RuntimeBudgetError('AGENT_RUN_CLAIM_CONTEXT_MISMATCH')
   }
+  if (!args.runId) return
   const { data, error } = await args.db.rpc(
-    args.inboundClaim ? 'reserve_inbound_run_budget_v1' : 'reserve_ai_agent_runtime_budget',
+    execution ? 'reserve_agent_run_budget_fenced_v1' : 'reserve_ai_agent_runtime_budget',
     {
-      ...(args.inboundClaim ? inboundRunClaimArgs(args.inboundClaim) : {
-        p_account_id: args.accountId, p_run_id: args.runId,
-      }),
+      ...(execution ? budgetClaimArgs(execution) : { p_account_id: args.accountId, p_run_id: args.runId }),
       p_estimated_input_tokens: Math.max(0, Math.floor(args.estimatedInputTokens)),
       p_estimated_output_tokens: Math.max(0, Math.floor(args.estimatedOutputTokens)),
     },
   )
   if (error) throw error
   if (typeof data === 'string' && data) throw new RuntimeBudgetError(data)
-  if (args.inboundClaim && data !== null) throw new RuntimeBudgetError('AGENT_RUN_BUDGET_UNCONFIRMED')
+  if (execution && data !== null) throw new RuntimeBudgetError('AGENT_RUN_BUDGET_UNCONFIRMED')
 }
 
 export async function releaseRuntimeBudget(
-  db: SupabaseClient, runId: string | null, inboundClaim?: InboundRunClaim,
+  db: SupabaseClient, runId: string | null, execution?: ClaimedRuntimeBudget,
 ): Promise<void> {
-  if (!runId) return
-  if (inboundClaim && inboundClaim.runId !== runId) {
+  if (execution && execution.claim.runId !== runId) {
     console.error('[ai runtime] budget release claim mismatch')
     return
   }
+  if (!runId) return
   const { data, error } = await db.rpc(
-    inboundClaim ? 'release_inbound_run_budget_v1' : 'release_ai_agent_runtime_budget',
-    inboundClaim ? inboundRunClaimArgs(inboundClaim) : { p_run_id: runId },
+    execution ? 'release_agent_run_budget_fenced_v1' : 'release_ai_agent_runtime_budget',
+    execution ? budgetClaimArgs(execution) : { p_run_id: runId },
   )
-  if (error || (inboundClaim && data !== true)) console.error('[ai runtime] budget release unconfirmed')
+  if (error || (execution && data !== true)) console.error('[ai runtime] budget release unconfirmed')
 }

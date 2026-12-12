@@ -40,3 +40,7 @@ SOF-109D3 adds paired review-only inbound generation/settlement candidate and ad
 SOF-109D4 adds review-only inbound Task reply/outcome and budget generation wrappers. Pair after D3; no old application fallback and no hosted changes. Outbound and reconciliation remain gates.
 
 SOF-109D5 adds review-only outbound Run generation, reservation and failure wrappers; pair after D4. Transport reservation/dispatch existing contracts stay authoritative. Legacy caller inventory, outbound model budget and reconciliation remain gates. No hosted change.
+
+SOF-109D6 consolidates the D4 budget candidate into shared Inbound/Outbound generation-aware reserve/release and adds read-only recovery evidence plus operator review protocol. This supersedes the unpromoted D4 budget RPC names; no hosted migration or release authority.
+
+2026-12-12 23:23 UTC repeat observation on pinned TEST: gate remains false, worker paused, outbound enabled, one held legacy inbound Run, no active lease or other unsettled work; one expired budget row on another failed non-task inbound Run. Evidence query observes no local effect linkage for held Run but cannot prove no external effect. Ledger 246 unchanged, A RPC absent, authenticated runtime DML still granted. No changes.

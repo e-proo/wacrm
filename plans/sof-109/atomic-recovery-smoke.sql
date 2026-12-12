@@ -384,26 +384,26 @@ begin
   SET LOCAL ROLE service_role;
   v_old_generation:=public.claim_inbound_agent_run_v1(v_account,v_reply_run,'reused-worker-name',300);
   IF v_old_generation IS DISTINCT FROM 1 THEN RAISE EXCEPTION 'Task reply initial claim failed'; END IF;
-  v_budget_error:=public.reserve_inbound_run_budget_v1(v_account,v_reply_run,'reused-worker-name',v_old_generation,10,20);
+  v_budget_error:=public.reserve_agent_run_budget_fenced_v1(v_account,v_reply_run,'reused-worker-name',v_old_generation,'inbound',10,20);
   RESET ROLE;
   IF v_budget_error IS NOT NULL THEN RAISE EXCEPTION 'Task reply initial budget denied: %',v_budget_error; END IF;
   IF NOT EXISTS (SELECT 1 FROM public.ai_runtime_budget_reservations WHERE account_id=v_account AND run_id=v_reply_run AND estimated_input_tokens=10 AND estimated_output_tokens=20) THEN
     RAISE EXCEPTION 'Initial generation reservation missing';
   END IF;
   UPDATE public.ai_agent_runs SET lease_expires_at=now()-interval '1 minute' WHERE account_id=v_account AND id=v_reply_run;
-  IF public.release_inbound_run_budget_v1(v_account,v_reply_run,'reused-worker-name',v_old_generation) THEN
+  IF public.release_agent_run_budget_fenced_v1(v_account,v_reply_run,'reused-worker-name',v_old_generation,'inbound') THEN
     RAISE EXCEPTION 'Expired generation released budget';
   END IF;
   SET LOCAL ROLE service_role;
   v_new_generation:=public.claim_inbound_agent_run_v1(v_account,v_reply_run,'reused-worker-name',300);
   IF v_new_generation IS DISTINCT FROM v_old_generation+1 THEN RAISE EXCEPTION 'Task reply reclaim contract changed'; END IF;
-  v_budget_error:=public.reserve_inbound_run_budget_v1(v_account,v_reply_run,'reused-worker-name',v_new_generation,30,40);
+  v_budget_error:=public.reserve_agent_run_budget_fenced_v1(v_account,v_reply_run,'reused-worker-name',v_new_generation,'inbound',30,40);
   RESET ROLE;
   IF v_budget_error IS NOT NULL THEN RAISE EXCEPTION 'New generation budget denied: %',v_budget_error; END IF;
-  v_budget_error:=public.reserve_inbound_run_budget_v1(v_account,v_reply_run,'reused-worker-name',v_old_generation,99,99);
+  v_budget_error:=public.reserve_agent_run_budget_fenced_v1(v_account,v_reply_run,'reused-worker-name',v_old_generation,'inbound',99,99);
   IF v_budget_error IS DISTINCT FROM 'AGENT_RUN_CLAIM_LOST' THEN RAISE EXCEPTION 'Stale generation reserved budget'; END IF;
-  IF public.release_inbound_run_budget_v1(v_account,v_reply_run,'reused-worker-name',v_old_generation)
-     OR public.release_inbound_run_budget_v1(v_other_account,v_reply_run,'reused-worker-name',v_new_generation) THEN
+  IF public.release_agent_run_budget_fenced_v1(v_account,v_reply_run,'reused-worker-name',v_old_generation,'inbound')
+     OR public.release_agent_run_budget_fenced_v1(v_other_account,v_reply_run,'reused-worker-name',v_new_generation,'inbound') THEN
     RAISE EXCEPTION 'Stale or cross-account budget release accepted';
   END IF;
   IF NOT EXISTS (SELECT 1 FROM public.ai_runtime_budget_reservations WHERE account_id=v_account AND run_id=v_reply_run AND estimated_input_tokens=30 AND estimated_output_tokens=40) THEN
@@ -447,15 +447,15 @@ begin
     RAISE EXCEPTION 'Terminal target resurrected or duplicated audit';
   END IF;
   SET LOCAL ROLE service_role;
-  v_finished:=public.release_inbound_run_budget_v1(v_account,v_reply_run,'reused-worker-name',v_new_generation);
+  v_finished:=public.release_agent_run_budget_fenced_v1(v_account,v_reply_run,'reused-worker-name',v_new_generation,'inbound');
   RESET ROLE;
   IF v_finished IS DISTINCT FROM true THEN RAISE EXCEPTION 'Current budget release denied'; END IF;
   IF EXISTS (SELECT 1 FROM public.ai_runtime_budget_reservations WHERE account_id=v_account AND run_id=v_reply_run) THEN
     RAISE EXCEPTION 'Current reservation not released';
   END IF;
   FOREACH v_rpc IN ARRAY ARRAY[
-    'public.reserve_inbound_run_budget_v1(uuid,uuid,text,integer,integer,integer)',
-    'public.release_inbound_run_budget_v1(uuid,uuid,text,integer)',
+    'public.reserve_agent_run_budget_fenced_v1(uuid,uuid,text,integer,text,integer,integer)',
+    'public.release_agent_run_budget_fenced_v1(uuid,uuid,text,integer,text)',
     'public.record_agent_task_target_outcome_fenced_v1(uuid,uuid,text,integer,text,text)',
     'public.complete_agent_task_reply_turn_fenced_v1(uuid,uuid,text,integer,uuid)'
   ] LOOP
@@ -476,11 +476,39 @@ begin
   v_old_generation:=public.claim_outbound_agent_run_v1(v_account,v_out_fenced,'out-worker',300);
   RESET ROLE;
   IF v_old_generation IS DISTINCT FROM 1 THEN RAISE EXCEPTION 'Outbound initial generation missing'; END IF;
+  SET LOCAL ROLE service_role;
+  v_budget_error:=public.reserve_agent_run_budget_fenced_v1(v_account,v_out_fenced,'out-worker',v_old_generation,'outbound',10,20);
+  RESET ROLE;
+  IF v_budget_error IS NOT NULL THEN RAISE EXCEPTION 'Outbound initial budget denied: %',v_budget_error; END IF;
   UPDATE public.ai_agent_runs SET lease_expires_at=now()-interval '1 minute' WHERE account_id=v_account AND id=v_out_fenced;
   SET LOCAL ROLE service_role;
   v_new_generation:=public.claim_outbound_agent_run_v1(v_account,v_out_fenced,'out-worker',300);
   RESET ROLE;
   IF v_new_generation IS DISTINCT FROM 2 THEN RAISE EXCEPTION 'Outbound reclaim changed'; END IF;
+  SET LOCAL ROLE service_role;
+  v_budget_error:=public.reserve_agent_run_budget_fenced_v1(v_account,v_out_fenced,'out-worker',v_new_generation,'outbound',30,40);
+  RESET ROLE;
+  IF v_budget_error IS NOT NULL THEN RAISE EXCEPTION 'Outbound new generation budget denied: %',v_budget_error; END IF;
+  v_budget_error:=public.reserve_agent_run_budget_fenced_v1(v_account,v_out_fenced,'out-worker',v_old_generation,'outbound',99,99);
+  IF v_budget_error IS DISTINCT FROM 'AGENT_RUN_CLAIM_LOST' THEN RAISE EXCEPTION 'Outbound stale reserve escaped fence'; END IF;
+  v_budget_error:=public.reserve_agent_run_budget_fenced_v1(v_account,v_out_fenced,'out-worker',v_new_generation,'inbound',99,99);
+  IF v_budget_error IS DISTINCT FROM 'AGENT_RUN_CLAIM_LOST' THEN RAISE EXCEPTION 'Wrong mode budget reserve accepted'; END IF;
+  IF public.release_agent_run_budget_fenced_v1(v_account,v_out_fenced,'out-worker',v_old_generation,'outbound')
+     OR public.release_agent_run_budget_fenced_v1(v_account,v_out_fenced,'out-worker',v_new_generation,'inbound')
+     OR public.release_agent_run_budget_fenced_v1(v_other_account,v_out_fenced,'out-worker',v_new_generation,'outbound') THEN
+    RAISE EXCEPTION 'Outbound stale, wrong-mode or cross-account budget release accepted';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.ai_runtime_budget_reservations WHERE account_id=v_account AND run_id=v_out_fenced AND estimated_input_tokens=30 AND estimated_output_tokens=40) THEN
+    RAISE EXCEPTION 'Outbound new generation budget changed';
+  END IF;
+  SET LOCAL ROLE service_role;
+  v_finished:=public.release_agent_run_budget_fenced_v1(v_account,v_out_fenced,'out-worker',v_new_generation,'outbound');
+  RESET ROLE;
+  IF v_finished IS DISTINCT FROM true THEN RAISE EXCEPTION 'Outbound current budget release denied'; END IF;
+  IF EXISTS (SELECT 1 FROM public.ai_runtime_budget_reservations WHERE account_id=v_account AND run_id=v_out_fenced) THEN
+    RAISE EXCEPTION 'Outbound budget release not persisted';
+  END IF;
+  RAISE NOTICE 'SOF-109 shared inbound/outbound budget generation fence passed';
   SELECT count(*) INTO v_task_events FROM public.ai_agent_task_events WHERE account_id=v_account AND run_id=v_out_fenced;
   IF public.is_outbound_agent_run_claim_current_v1(v_account,v_out_fenced,'out-worker',v_old_generation)
      OR NOT public.is_outbound_agent_run_claim_current_v1(v_account,v_out_fenced,'out-worker',v_new_generation) THEN
