@@ -43,6 +43,12 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
+      - name: Validate candidate shell scripts before database setup
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash -n plans/sof-114/integrated-migration-rehearsal.sh
+          bash -n plans/sof-109/inbox-rpc-benchmark.sh
       - uses: actions/setup-node@v7
         with:
           node-version: 22

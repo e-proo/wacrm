@@ -147,9 +147,8 @@ case "${1:-}" in
     mapfile -t rows < <(tail -n +6 "$downloaded/manifest.tsv")
     check 'Manifest candidate count mismatch' test "${#rows[@]}" -eq "${#sources[@]}"
     for i in "${!sources[@]}"; do
-      IFS=
-esac
-\t' read -r version original source blob digest extra <<< "${rows[i]}"
+      tab="$(printf '\011')"
+      IFS="$tab" read -r version original source blob digest extra <<< "${rows[i]}"
       check 'Manifest sequence mismatch' test "$version" = "$((251+i))"
       check 'Manifest source mismatch' test "$source" = "${sources[i]}"
       [[ "$original" =~ ^[0-9]{14}_${names[i]}\.sql$ ]] || fail 'Manifest CLI name mismatch'
