@@ -21,21 +21,21 @@ function chain(result: unknown) {
   return builder
 }
 
-function fixture(rows: unknown[], changed: unknown, reviewClaims = 1, reviewQueued = 2) {
+function fixture(rows: unknown[], outcome: unknown, reviewClaims = 1, reviewQueued = 2) {
   const expired = chain({ data: rows, error: null })
   const held = chain({ count: reviewClaims, error: null })
   const queued = chain({ count: reviewQueued, error: null })
-  const update = chain({ data: changed, error: null })
+  const update = chain({ data: null, error: null })
   const from = vi.fn().mockReturnValueOnce(expired).mockReturnValueOnce(held)
     .mockReturnValueOnce(queued).mockReturnValue(update)
-  const rpc = vi.fn().mockResolvedValue({ error: null })
+  const rpc = vi.fn().mockResolvedValue({ data: outcome, error: null })
   return { db: { from, rpc } as unknown as SupabaseClient, expired, held, queued, update, from, rpc }
 }
 
 describe('Agent recovery review fence', () => {
   it('observes ambiguous legacy inbound work without requeue or mutation', async () => {
     const f = fixture([], null)
-    expect(await sweepAgentRuns(f.db, { now })).toEqual({ scanned: 0, reaped: 0, requiresReview: 3 })
+    expect(await sweepAgentRuns(f.db, { now })).toEqual({ scanned: 0, reaped: 0, requiresReview: 3, recoveryErrors: 0 })
     expect(f.expired.or).toHaveBeenCalledWith('run_mode.neq.inbound,task_id.not.is.null')
     expect(f.held.is).toHaveBeenCalledWith('task_id', null)
     expect(f.queued.gt).toHaveBeenCalledWith('attempt_count', 0)
@@ -46,22 +46,36 @@ describe('Agent recovery review fence', () => {
 
   it('does not count or audit a CAS lost to another worker', async () => {
     const f = fixture([row], null)
-    expect(await sweepAgentRuns(f.db, { now })).toEqual({ scanned: 1, reaped: 0, requiresReview: 3 })
-    expect(f.update.eq).toHaveBeenCalledWith('account_id', row.account_id)
-    expect(f.update.eq).toHaveBeenCalledWith('attempt_count', row.attempt_count)
-    expect(f.update.eq).toHaveBeenCalledWith('lease_expires_at', row.lease_expires_at)
-    expect(f.update.eq).toHaveBeenCalledWith('claimed_by', row.claimed_by)
-    expect(f.update.lt).toHaveBeenCalledWith('lease_expires_at', now.toISOString())
-    expect(f.rpc).not.toHaveBeenCalled()
+    expect(await sweepAgentRuns(f.db, { now })).toEqual({ scanned: 1, reaped: 0, requiresReview: 3, recoveryErrors: 0 })
+    expect(f.rpc).toHaveBeenCalledWith('recover_expired_agent_run_v1', {
+      p_account_id: row.account_id, p_run_id: row.id,
+      p_expected_attempt: row.attempt_count, p_expected_owner: row.claimed_by,
+      p_expected_expiry: row.lease_expires_at, p_cutoff: now.toISOString(),
+    })
+    expect(f.update.update).not.toHaveBeenCalled()
   })
 
-  it('keeps existing non-legacy recovery and audits only a confirmed update', async () => {
-    const f = fixture([row], { id: row.id })
-    expect(await sweepAgentRuns(f.db, { now })).toEqual({ scanned: 1, reaped: 1, requiresReview: 3 })
-    expect(f.update.update).toHaveBeenCalledWith(expect.objectContaining({ status: 'queued' }))
-    expect(f.update.or).toHaveBeenCalledWith('run_mode.neq.inbound,task_id.not.is.null')
-    expect(f.rpc).toHaveBeenCalledWith('append_agent_run_event', expect.objectContaining({
-      p_account_id: row.account_id, p_run_id: row.id,
-    }))
+  it.each(['queued', 'failed'])('counts only confirmed atomic recovery: %s', async (outcome) => {
+    const f = fixture([row], outcome)
+    expect(await sweepAgentRuns(f.db, { now })).toEqual({
+      scanned: 1, reaped: 1, requiresReview: 3, recoveryErrors: 0,
+    })
+    expect(f.rpc).toHaveBeenCalledTimes(1)
+    expect(f.from).toHaveBeenCalledTimes(3)
+    expect(f.update.update).not.toHaveBeenCalled()
+  })
+
+  it('reports RPC failure without falling back to direct mutation or audit', async () => {
+    const f = fixture([row], null)
+    f.rpc.mockResolvedValue({ data: null, error: { code: 'PGRST202' } })
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      expect(await sweepAgentRuns(f.db, { now })).toEqual({
+        scanned: 1, reaped: 0, requiresReview: 3, recoveryErrors: 1,
+      })
+      expect(f.rpc).toHaveBeenCalledTimes(1)
+      expect(f.from).toHaveBeenCalledTimes(3)
+      expect(f.update.update).not.toHaveBeenCalled()
+    } finally { log.mockRestore() }
   })
 })

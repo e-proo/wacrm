@@ -131,6 +131,8 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 "$db" -1 -f plans/sof-109/inbound-recovery-claim-candidate.sql
           psql -X -v ON_ERROR_STOP=1 "$db" -f plans/sof-109/inbound-recovery-claim-smoke.sql
           psql -X -v ON_ERROR_STOP=1 "$db" -f supabase/ci/agent-task-crash-recovery-smoke.sql
+          psql -X -v ON_ERROR_STOP=1 "$db" -1 -f plans/sof-109/atomic-recovery-candidate.sql
+          psql -X -v ON_ERROR_STOP=1 "$db" -f plans/sof-109/atomic-recovery-smoke.sql
       - uses: actions/upload-artifact@v4
         with:
           name: sof114-runtime-migration-REVIEW-ONLY

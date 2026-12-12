@@ -1,0 +1,255 @@
+begin;
+
+-- Rollback-only audit fault injection on disposable database.
+CREATE FUNCTION pg_temp.sof109_fail_recovery_audit() RETURNS trigger LANGUAGE plpgsql AS $fault$
+BEGIN
+  IF NEW.actor_id='recovery-sweep' AND current_setting('wacrm.sof109_fail_audit',true)='on' THEN
+    RAISE EXCEPTION 'sof109_injected_audit_failure';
+  END IF;
+  RETURN NEW;
+END
+$fault$;
+CREATE TRIGGER sof109_test_audit_failure BEFORE INSERT ON public.ai_agent_run_events
+  FOR EACH ROW EXECUTE FUNCTION pg_temp.sof109_fail_recovery_audit();
+
+do $$
+declare
+  v_user uuid;
+  v_account uuid;
+  v_connection uuid := gen_random_uuid();
+  v_agent uuid := gen_random_uuid();
+  v_revision uuid := gen_random_uuid();
+  v_task uuid := gen_random_uuid();
+
+  v_contact_safe uuid := gen_random_uuid();
+  v_contact_ambiguous uuid := gen_random_uuid();
+  v_conv_safe uuid := gen_random_uuid();
+  v_conv_ambiguous uuid := gen_random_uuid();
+  v_target_safe uuid := gen_random_uuid();
+  v_target_ambiguous uuid := gen_random_uuid();
+
+  v_run_safe uuid;
+  v_run_retry uuid;
+  v_run_ambiguous uuid;
+  v_reservation_safe uuid;
+  v_reservation_retry uuid;
+  v_reservation_ambiguous uuid;
+  v_local_message uuid := gen_random_uuid();
+  v_result jsonb;
+  v_sweep jsonb;
+  v_expiry timestamptz;
+  v_events bigint;
+  v_other_account uuid;
+  v_legacy uuid;
+  v_inbound uuid;
+begin
+  select profile.user_id,profile.account_id
+    into strict v_user,v_account
+  from public.profiles as profile
+  where profile.user_id='00000000-0000-4000-8000-000000001141';
+
+  insert into public.ai_provider_connections(
+    id,account_id,name,preset_id,protocol,api_root,
+    encrypted_api_key,connection_fingerprint,status
+  ) values (
+    v_connection,v_account,
+    'Phase17 Recovery '||substr(v_connection::text,1,8),
+    'phase17-recovery','openai','https://example.test/v1',
+    'encrypted-phase17-recovery',
+    'phase17-recovery-'||v_connection::text,'verified'
+  );
+
+  insert into public.ai_agents(
+    id,account_id,slug,name,purpose,status
+  ) values (
+    v_agent,v_account,
+    'phase17-recovery-'||substr(v_agent::text,1,8),
+    'Phase 17 Recovery Agent','custom','active'
+  );
+
+  insert into public.ai_agent_revisions(
+    id,account_id,agent_id,revision_number,status,
+    provider_connection_id,model
+  ) values (
+    v_revision,v_account,v_agent,1,'published',
+    v_connection,'phase17-recovery-model'
+  );
+
+  update public.ai_agents
+  set published_revision_id=v_revision
+  where id=v_agent;
+
+  insert into public.contacts(
+    id,user_id,account_id,phone,name
+  ) values
+    (
+      v_contact_safe,v_user,v_account,
+      '+96775'||right(replace(v_contact_safe::text,'-',''),7),
+      'Phase 17 Recovery Safe'
+    ),
+    (
+      v_contact_ambiguous,v_user,v_account,
+      '+96776'||right(replace(v_contact_ambiguous::text,'-',''),7),
+      'Phase 17 Recovery Ambiguous'
+    );
+
+  insert into public.conversations(
+    id,user_id,account_id,contact_id,status
+  ) values
+    (v_conv_safe,v_user,v_account,v_contact_safe,'open'),
+    (v_conv_ambiguous,v_user,v_account,v_contact_ambiguous,'open');
+
+  insert into public.messages(
+    conversation_id,sender_type,content_type,content_text,status,created_at
+  ) values
+    (
+      v_conv_safe,'customer','text',
+      'Recovery safe recent inbound','sent',now()
+    ),
+    (
+      v_conv_ambiguous,'customer','text',
+      'Recovery ambiguous recent inbound','sent',now()
+    );
+
+  insert into public.ai_runtime_policies(
+    account_id,multi_agent_enabled,recovery_worker_enabled,
+    outbound_task_delivery_enabled,kill_switch,task_worker_enabled,
+    max_runs_per_minute,updated_by
+  ) values (
+    v_account,true,true,true,false,false,100,v_user
+  )
+  on conflict (account_id) do update set
+    multi_agent_enabled=true,
+    recovery_worker_enabled=true,
+    outbound_task_delivery_enabled=true,
+    kill_switch=false,
+    task_worker_enabled=false,
+    max_runs_per_minute=100,
+    updated_by=v_user;
+
+  insert into public.ai_agent_tasks(
+    id,account_id,task_type,task_type_version,
+    agent_id,agent_revision_id,trigger_type,status,
+    objective,task_context,target_policy,channel,
+    max_targets,max_attempts_per_target,budget_policy,
+    idempotency_key,correlation_id,created_by,started_at
+  ) values (
+    v_task,v_account,'services.promotion',1,
+    v_agent,v_revision,'manual','running',
+    'Phase 17 crash recovery',
+    '{}'::jsonb,'{}'::jsonb,'whatsapp',
+    5,4,'{}'::jsonb,
+    'phase17-recovery-task-'||v_task::text,
+    'phase17-recovery-correlation-'||v_task::text,
+    v_user,now()
+  );
+
+  insert into public.ai_agent_task_targets(
+    id,account_id,task_id,contact_id,counterparty_role,status,
+    conversation_id,attempt_count,idempotency_key
+  ) values
+    (
+      v_target_safe,v_account,v_task,v_contact_safe,
+      'service_customer','in_progress',v_conv_safe,1,
+      'phase17-recovery-target-safe-'||v_target_safe::text
+    ),
+    (
+      v_target_ambiguous,v_account,v_task,v_contact_ambiguous,
+      'service_customer','in_progress',v_conv_ambiguous,1,
+      'phase17-recovery-target-ambiguous-'||v_target_ambiguous::text
+    );
+
+  -- Crash after the worker has claimed the Agent Run (model/tool phase).
+  v_run_safe:=public.create_agent_execution(
+    v_account,v_conv_safe,null,
+    v_agent,v_revision,v_connection,
+    null,'phase17 recovery safe','customer','outbound',
+    v_task,v_target_safe,'task_target','attempt:1','service_customer',
+    'phase17-recovery-safe-run-'||v_task::text
+  );
+
+  -- The durable account pause must fence task-backed run claims at the RPC,
+  -- not only through the worker's earlier application-level policy read.
+  if public.claim_agent_run(v_run_safe,'phase17-worker-paused',30) IS NOT NULL then
+    raise exception 'Paused account allowed an outbound Agent Run claim';
+  end if;
+
+  update public.ai_runtime_policies
+  set task_worker_enabled=true
+  where account_id=v_account;
+
+  if public.claim_agent_run(v_run_safe,'phase17-worker-a',30)<>'claimed' then
+    raise exception 'Initial run claim failed after explicit unpause';
+  end if;
+
+  -- The fixture is derived from the existing Phase 17 smoke, not a live task.
+  SELECT account_id INTO STRICT v_other_account FROM public.profiles
+    WHERE user_id='00000000-0000-4000-8000-000000001142';
+  IF v_other_account=v_account THEN RAISE EXCEPTION 'Missing separate account fixture'; END IF;
+
+  SELECT lease_expires_at INTO STRICT v_expiry FROM public.ai_agent_runs WHERE id=v_run_safe AND account_id=v_account;
+  IF public.recover_expired_agent_run_v1(v_account,v_run_safe,1,'phase17-worker-a',v_expiry,now()+interval '1 day') IS NOT NULL THEN
+    RAISE EXCEPTION 'Future cutoff recovered active lease';
+  END IF;
+  UPDATE public.ai_agent_runs SET lease_expires_at=now()-interval '1 minute' WHERE id=v_run_safe AND account_id=v_account RETURNING lease_expires_at INTO v_expiry;
+  SELECT count(*) INTO v_events FROM public.ai_agent_run_events WHERE account_id=v_account AND run_id=v_run_safe;
+  IF public.recover_expired_agent_run_v1(v_other_account,v_run_safe,1,'phase17-worker-a',v_expiry,now()) IS NOT NULL
+     OR public.recover_expired_agent_run_v1(v_account,v_run_safe,2,'phase17-worker-a',v_expiry,now()) IS NOT NULL
+     OR public.recover_expired_agent_run_v1(v_account,v_run_safe,1,'other-worker',v_expiry,now()) IS NOT NULL
+     OR public.recover_expired_agent_run_v1(v_account,v_run_safe,1,'phase17-worker-a',v_expiry-interval '1 second',now()) IS NOT NULL THEN
+    RAISE EXCEPTION 'CAS or account fence failed';
+  END IF;
+
+  PERFORM set_config('wacrm.sof109_fail_audit','on',true);
+  BEGIN
+    PERFORM public.recover_expired_agent_run_v1(v_account,v_run_safe,1,'phase17-worker-a',v_expiry,now());
+    RAISE EXCEPTION 'Expected injected failure did not happen';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'sof109_injected_audit_failure' THEN RAISE; END IF;
+  END;
+  PERFORM set_config('wacrm.sof109_fail_audit','off',true);
+  IF NOT EXISTS (SELECT 1 FROM public.ai_agent_runs WHERE account_id=v_account AND id=v_run_safe AND status='claimed' AND attempt_count=1 AND claimed_by='phase17-worker-a' AND lease_expires_at=v_expiry)
+     OR (SELECT count(*) FROM public.ai_agent_run_events WHERE account_id=v_account AND run_id=v_run_safe)<>v_events THEN
+    RAISE EXCEPTION 'Audit failure did not roll back recovery';
+  END IF;
+
+  -- Execute the successful transition under the actual service role.
+  SET LOCAL ROLE service_role;
+  IF public.recover_expired_agent_run_v1(v_account,v_run_safe,1,'phase17-worker-a',v_expiry,now()) IS DISTINCT FROM 'queued' THEN
+    RAISE EXCEPTION 'Service recovery failed';
+  END IF;
+  RESET ROLE;
+  IF NOT EXISTS (SELECT 1 FROM public.ai_agent_runs WHERE account_id=v_account AND id=v_run_safe AND status='queued' AND attempt_count=1 AND claimed_by IS NULL AND lease_expires_at IS NULL)
+     OR (SELECT count(*) FROM public.ai_agent_run_events WHERE account_id=v_account AND run_id=v_run_safe)<>v_events+1
+     OR NOT EXISTS (SELECT 1 FROM public.ai_agent_run_events WHERE account_id=v_account AND run_id=v_run_safe AND actor_id='recovery-sweep' AND payload->>'reason'='lease_expired') THEN
+    RAISE EXCEPTION 'Atomic transition or event missing';
+  END IF;
+  IF public.recover_expired_agent_run_v1(v_account,v_run_safe,1,'phase17-worker-a',v_expiry,now()) IS NOT NULL
+     OR (SELECT count(*) FROM public.ai_agent_run_events WHERE account_id=v_account AND run_id=v_run_safe)<>v_events+1 THEN
+    RAISE EXCEPTION 'Duplicate recovery changed state or audit';
+  END IF;
+
+  -- Exhausted retry budget is terminal, using the same existing error code.
+  UPDATE public.ai_agent_runs SET status='claimed',attempt_count=10,claimed_by=NULL,lease_expires_at=v_expiry WHERE id=v_run_safe AND account_id=v_account;
+  IF public.recover_expired_agent_run_v1(v_account,v_run_safe,10,NULL,v_expiry,now()) IS DISTINCT FROM 'failed'
+     OR NOT EXISTS (SELECT 1 FROM public.ai_agent_runs WHERE id=v_run_safe AND account_id=v_account AND status='failed' AND completed_at IS NOT NULL AND error_code='LEASE_LOST_MAX_ATTEMPTS')
+     OR (SELECT count(*) FROM public.ai_agent_run_events WHERE account_id=v_account AND run_id=v_run_safe)<>v_events+2 THEN
+    RAISE EXCEPTION 'Exhausted recovery regression';
+  END IF;
+
+  SELECT id INTO STRICT v_inbound FROM public.messages WHERE conversation_id=v_conv_safe;
+  v_legacy:=public.create_agent_run(v_account,v_conv_safe,v_inbound,v_agent,v_revision,v_connection,NULL,'sof109-atomic','customer');
+  IF public.claim_agent_run(v_legacy,'sof109-legacy',30) IS DISTINCT FROM 'claimed' THEN RAISE EXCEPTION 'Legacy claim fixture failed'; END IF;
+  UPDATE public.ai_agent_runs SET lease_expires_at=v_expiry WHERE id=v_legacy AND account_id=v_account;
+  IF public.recover_expired_agent_run_v1(v_account,v_legacy,1,'sof109-legacy',v_expiry,now()) IS NOT NULL THEN
+    RAISE EXCEPTION 'Legacy inbound escaped review fence';
+  END IF;
+  IF has_function_privilege('authenticated','public.recover_expired_agent_run_v1(uuid,uuid,integer,text,timestamptz,timestamptz)','EXECUTE')
+     OR has_function_privilege('anon','public.recover_expired_agent_run_v1(uuid,uuid,integer,text,timestamptz,timestamptz)','EXECUTE')
+     OR NOT has_function_privilege('service_role','public.recover_expired_agent_run_v1(uuid,uuid,integer,text,timestamptz,timestamptz)','EXECUTE') THEN
+    RAISE EXCEPTION 'Recovery RPC ACL mismatch';
+  END IF;
+  RAISE NOTICE 'SOF-109 atomic recovery CAS, service ACL, audit rollback and replay denial passed';
+END
+$$;
+ROLLBACK;

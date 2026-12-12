@@ -5,6 +5,8 @@ export interface RecoverySweepResult {
   reaped: number
   /** Legacy inbound attempts without an authoritative no-effect proof. */
   requiresReview: number
+  /** RPC failure or unconfirmed outcome; never reported as reaped. */
+  recoveryErrors: number
 }
 
 /**
@@ -42,52 +44,33 @@ export async function sweepAgentRuns(
     throw new Error('AGENT_RECOVERY_REVIEW_COUNT_UNAVAILABLE')
   }
   let reaped = 0
+  let recoveryErrors = 0
   for (const row of expired.data ?? []) {
     const r = row as {
       id: string; account_id: string; attempt_count: number
       claimed_by: string | null; lease_expires_at: string
     }
-    const nextStatus = r.attempt_count >= 10 ? 'failed' : 'queued'
-    const update = db.from('ai_agent_runs')
-      .update({
-        status: nextStatus,
-        lease_expires_at: null,
-        claimed_by: null,
-        available_at: now,
-        error_code: nextStatus === 'failed' ? 'LEASE_LOST_MAX_ATTEMPTS' : null,
-        completed_at: nextStatus === 'failed' ? now : null,
-      })
-      .eq('id', r.id)
-      .eq('account_id', r.account_id)
-      .eq('status', 'claimed')
-      .eq('attempt_count', r.attempt_count)
-      .eq('lease_expires_at', r.lease_expires_at)
-      .lt('lease_expires_at', now)
-      .or('run_mode.neq.inbound,task_id.not.is.null')
-    const fenced = r.claimed_by === null
-      ? update.is('claimed_by', null)
-      : update.eq('claimed_by', r.claimed_by)
-    const { data: changed, error: updateError } = await fenced.select('id').maybeSingle()
-    if (updateError) {
-      console.error('[ai sweep] fenced recovery update failed')
-      continue
-    }
-    if (!changed) continue
-    reaped++
-    const { error: auditError } = await db.rpc('append_agent_run_event', {
+    // State transition, compare-and-set and audit share one DB transaction.
+    // No direct-update fallback if the paired RPC is unavailable.
+    const { data: outcome, error } = await db.rpc('recover_expired_agent_run_v1', {
       p_account_id: r.account_id,
       p_run_id: r.id,
-      p_event_type: nextStatus === 'failed' ? 'failed' : 'claimed',
-      p_actor_type: 'system',
-      p_actor_id: 'recovery-sweep',
-      p_payload: { reason: 'lease_expired', attempt: r.attempt_count },
+      p_expected_attempt: r.attempt_count,
+      p_expected_owner: r.claimed_by,
+      p_expected_expiry: r.lease_expires_at,
+      p_cutoff: now,
     })
-    // The legacy audit and mutation are still separate transactions.
-    if (auditError) console.error('[ai sweep] recovery audit append failed')
+    if (error || (outcome !== null && outcome !== 'queued' && outcome !== 'failed')) {
+      recoveryErrors++
+      console.error('[ai sweep] atomic recovery outcome unconfirmed')
+      continue
+    }
+    if (outcome === 'queued' || outcome === 'failed') reaped++
   }
   return {
     scanned: (expired.data ?? []).length,
     reaped,
     requiresReview: heldClaims.count + heldQueued.count,
+    recoveryErrors,
   }
 }
