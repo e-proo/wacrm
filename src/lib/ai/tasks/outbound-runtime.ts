@@ -163,13 +163,14 @@ export async function prepareAndReserveCurrentTaskOutboundMessage(input: {
   let expectedProvider: 'meta_cloud' | 'openwa' | null = null
   let connectionId: string | null = null
   if (manifest.messagePolicy.version >= 2) {
-    if (!targetRow.conversation_id) {
+    if (!targetRow.conversation_id || !targetRow.contact_id) {
       return { status: 'denied', candidate: null, decision: null }
     }
     try {
       const binding = await resolveTaskMessageConnection(db, {
         accountId: runRow.account_id,
         conversationId: targetRow.conversation_id,
+        contactId: targetRow.contact_id,
         targetPolicy: taskRow.target_policy ?? {},
       })
       expectedProvider = binding.provider

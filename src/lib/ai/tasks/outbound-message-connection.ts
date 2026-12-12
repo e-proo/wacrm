@@ -22,6 +22,7 @@ export async function resolveTaskMessageConnection(
   input: {
     accountId: string
     conversationId: string
+    contactId?: string | null
     targetPolicy: Readonly<Record<string, unknown>>
   },
 ): Promise<TaskMessageConnection> {
@@ -32,7 +33,17 @@ export async function resolveTaskMessageConnection(
       throw new TaskMessageConnectionError('connection_selection_invalid')
     }
     connectionId = selected
-  } else {
+  }
+  // messages are scoped by their owning conversation, not by a client ID.
+  // Check the parent even for an explicit connection; no cross-tenant read.
+  let parentQuery=db.from('conversations').select('id,contact_id')
+    .eq('account_id',input.accountId).eq('id',input.conversationId)
+  if(input.contactId)parentQuery=parentQuery.eq('contact_id',input.contactId)
+  const {data:parent,error:parentError}=await parentQuery.maybeSingle()
+  if(parentError)throw parentError
+  if(parent?.id!==input.conversationId||(input.contactId&&parent.contact_id!==input.contactId))
+    throw new TaskMessageConnectionError('conversation_scope_invalid')
+  if (!connectionId) {
     const { data, error } = await db.from('messages')
       .select('connection_id')
       .eq('conversation_id', input.conversationId)

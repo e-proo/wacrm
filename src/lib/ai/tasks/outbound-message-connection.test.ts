@@ -10,7 +10,7 @@ const conversationId = 'conversation-a'
 type ConnectionRow = { id: string; account_id: string; provider: string; status: string; archived_at: string | null; session_id: string | null }
 type InboundRow = { connection_id: string | null } | null
 
-function fakeDb(connection: ConnectionRow | null, inbound?: InboundRow) {
+function fakeDb(connection: ConnectionRow | null, inbound?: InboundRow, parentAccount=tenant, parentContact='contact-a') {
   const reads: string[] = []
   const db = {
     from(table: string) {
@@ -22,6 +22,7 @@ function fakeDb(connection: ConnectionRow | null, inbound?: InboundRow) {
         limit() { return query },
         async maybeSingle() {
           reads.push(table)
+          if(table==='conversations')return {data:where.account_id===parentAccount&&where.id===conversationId&&(!where.contact_id||where.contact_id===parentContact)?{id:conversationId,contact_id:parentContact}:null,error:null}
           if (table === 'messages') {
             if (where.conversation_id !== conversationId || where.sender_type !== 'customer')
               return { data: null, error: new Error('invalid conversation scope') }
@@ -57,7 +58,7 @@ describe('Task-only WhatsApp provider selection (SOF-60)', () => {
       accountId: tenant, conversationId,
       targetPolicy: { whatsappConnectionId: id },
     })).resolves.toEqual({ connectionId: id, provider: 'openwa' })
-    expect(scoped.reads).toEqual(['whatsapp_connections'])
+    expect(scoped.reads).toEqual(['conversations','whatsapp_connections'])
     expect(reads).toEqual([])
   })
 
@@ -67,15 +68,25 @@ describe('Task-only WhatsApp provider selection (SOF-60)', () => {
     expect(await resolveTaskMessageConnection(db, {
       accountId: tenant, conversationId, targetPolicy: {},
     })).toEqual({ connectionId: id, provider: 'openwa' })
-    expect(reads).toEqual(['messages', 'whatsapp_connections'])
+    expect(reads).toEqual(['conversations','messages', 'whatsapp_connections'])
   })
 
+  it('does not read inbound history or resolve a provider for a foreign parent or mismatched target',async()=>{
+    const id='11111111-1111-4111-8111-111111111111'
+    for(const targetPolicy of [{},{whatsappConnectionId:id}]){
+      for(const [account,contact] of [['foreign','contact-a'],[tenant,'another-contact']]){
+        const {db,reads}=fakeDb({...wa,id},{connection_id:id},account,contact)
+        await expect(resolveTaskMessageConnection(db,{accountId:tenant,conversationId,contactId:'contact-a',targetPolicy})).rejects.toMatchObject({code:'conversation_scope_invalid'})
+        expect(reads).toEqual(['conversations'])
+      }
+    }
+  })
   it('never falls back to Meta without an exact connection', async () => {
     const { db, reads } = fakeDb(wa, { connection_id: null })
     await expect(resolveTaskMessageConnection(db, {
       accountId: tenant, conversationId, targetPolicy: {},
     })).rejects.toMatchObject({ code: 'connection_selection_required' })
-    expect(reads).toEqual(['messages'])
+    expect(reads).toEqual(['conversations','messages'])
   })
 
   it('fails on archived, disconnected and cross-tenant connection rows', async () => {

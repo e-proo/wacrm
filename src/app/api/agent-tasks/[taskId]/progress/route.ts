@@ -1,3 +1,5 @@
+import { scopedInboxEnabled } from '@/lib/inbox/scoped-ui-gate'
+import { projectTaskInboxRoute } from '@/lib/ai/tasks/task-inbox-route'
 import { NextResponse } from 'next/server'
 import { requireAgentCapability, toErrorResponse } from '@/lib/auth/account'
 import { supabaseAdmin } from '@/lib/ai/admin-client'
@@ -86,7 +88,7 @@ export async function GET(
       db.from('contacts').select('id,name,phone')
         .eq('account_id', ctx.accountId).in('id', [...selected]).limit(selected.length),
       db.from('ai_agent_task_targets')
-        .select('id,contact_id,status,attempt_count,skip_reason,failure_code,last_outbound_message_id')
+        .select('id,contact_id,conversation_id,status,attempt_count,skip_reason,failure_code,last_outbound_message_id')
         .eq('account_id', ctx.accountId).eq('task_id', taskId)
         .in('contact_id', [...selected]).limit(selected.length),
     ])
@@ -101,18 +103,39 @@ export async function GET(
     const targetIds = (targetResult.data ?? []).map(t => t.id)
     const outboundResult = targetIds.length
       ? await db.from('ai_agent_task_outbound_messages')
-        .select('task_target_id,status,provider,error_code,error_detail,updated_at')
+        .select('id,task_target_id,status,provider,connection_id,local_message_id,error_code,error_detail,updated_at')
         .eq('account_id', ctx.accountId).eq('task_id', taskId)
         .in('task_target_id', targetIds)
-        .order('updated_at', { ascending: false })
+        .order('updated_at', { ascending: false }).order('id',{ascending:false})
         .limit(selected.length * 20)
       : { data: [], error: null }
     if (outboundResult.error) throw outboundResult.error
-    const outbounds = new Map<string, { status: string; provider: string | null; error_code: string | null; error_detail: string | null }>()
+    const outbounds = new Map<string, { status: string; provider: string | null; error_code: string | null; error_detail: string | null; connection_id?:string|null; local_message_id?:string|null }>()
     for (const outbound of outboundResult.data ?? []) {
       if (!outbounds.has(outbound.task_target_id)) {
         outbounds.set(outbound.task_target_id, outbound)
       }
+    }
+
+    // Use only the local message on the recorded reservation, not the newest
+    // incoming message or a default session. No provider/identity lookup.
+    const scoped=scopedInboxEnabled()
+    const parents=new Map<string,{id:string;contact_id:string}>()
+    let memberships:Array<{message_id:string;conversation_id:string;connection_id:string;provider:string;channel_id:string;thread_id:string}>=[]
+    const messageIds=[...new Set([...outbounds.values()].map(o=>o.local_message_id).filter((id):id is string=>typeof id==='string'&&UUID_RE.test(id)))]
+    const conversationIds=[...new Set([...targets.values()].map(t=>t.conversation_id).filter((id):id is string=>typeof id==='string'&&UUID_RE.test(id)))]
+    if(scoped&&messageIds.length&&conversationIds.length){
+      try {
+        const [parentRows,membershipRows]=await Promise.all([
+          db.from('conversations').select('id,contact_id').eq('account_id',ctx.accountId).in('id',conversationIds).limit(conversationIds.length),
+          db.from('inbox_message_memberships').select('message_id,conversation_id,connection_id,provider,channel_id,thread_id').eq('account_id',ctx.accountId).in('message_id',messageIds).limit(messageIds.length+1),
+        ])
+        // A truncated or unavailable projection must not hide existing outcomes.
+        if(!parentRows.error&&!membershipRows.error&&Array.isArray(parentRows.data)&&Array.isArray(membershipRows.data)&&membershipRows.data.length<=messageIds.length){
+          for(const row of parentRows.data)parents.set(row.id,row)
+          memberships=membershipRows.data
+        }
+      }catch{/* No thread link if observation unavailable. */}
     }
 
     // The supplier negotiation is separate from initial WhatsApp delivery.
@@ -156,6 +179,7 @@ export async function GET(
           failureCode: target?.failure_code ?? null,
           outboundStatus: outbound?.status ?? null,
           provider: outbound?.provider ?? null,
+          recordedRoute: projectTaskInboxRoute(outbound,target,target?.conversation_id?parents.get(target.conversation_id):null,memberships,scoped),
           errorCode: outbound?.error_code ?? null,
           // Only recognized policy codes cross the browser boundary.
           denialReason: outbound?.error_code === 'OPENWA_PRE_DISPATCH_DENIED' &&
@@ -169,7 +193,7 @@ export async function GET(
           changeRequestStatus: approval?.status ?? null,
         }
       }),
-    })
+    },{headers:{'Cache-Control':'private, no-store, max-age=0',Vary:'Cookie'}})
   } catch (error) {
     return toErrorResponse(error)
   }

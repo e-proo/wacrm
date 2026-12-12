@@ -1,5 +1,7 @@
 'use client'
 
+import Link from 'next/link'
+import type { TaskInboxRoute } from '@/lib/ai/tasks/task-inbox-route'
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { coverageScheduleSeed, type ScheduleSeed, type TaskDraftWorkspace } from '@/lib/ai/tasks/task-draft-workspace'
 import { RefreshCw, ShieldAlert, Send, Settings2, Square, Play, CheckCircle2, XCircle, ScanSearch, Activity, AlertTriangle } from 'lucide-react'
@@ -92,6 +94,7 @@ interface TaskRecipientProgress {
   failureCode: string | null
   outboundStatus: string | null
   provider: string | null
+  recordedRoute?: TaskInboxRoute | null
   errorCode: string | null
   denialReason?: string | null
   supplierStage?: string | null
@@ -1070,6 +1073,11 @@ export function AgentTasksPanel({ onOpenSchedules,workspace }: { onOpenSchedules
                           ? outboundStatusLabel[recipient.outboundStatus] || recipient.outboundStatus
                           : 'لم تُحجز رسالة'} · المحاولات: {recipient.attemptCount}
                           {recipient.provider ? ' · ' + (recipient.provider === 'openwa' ? 'OpenWA' : 'Meta Cloud') : ''}</p>
+                        {recipient.recordedRoute ? <div className="space-y-1 border-t pt-1">
+                          <p>الاتصال المسجل لهذه المحاولة: <bdi>{recipient.recordedRoute.connectionId.slice(0,8)}</bdi> · {recipient.recordedRoute.provider==='openwa'?'OpenWA':'Meta Cloud'}</p>
+                          {recipient.recordedRoute.href?<Link className="underline underline-offset-4" href={recipient.recordedRoute.href}>عرض سجل المحادثة المرتبط في Inbox</Link>:<p className="text-muted-foreground">لا يوجد رابط سجل مؤكد لهذه المحاولة أو أن Inbox المحدد غير مفعّل.</p>}
+                          <p className="text-muted-foreground">سجل تاريخي للمحاولة، لا يثبت التسليم ولا يحدد جلسة الرد البشري.</p>
+                        </div>:null}
                         {recipient.supplierStage && (
                           <div className="mt-2 space-y-1 rounded-md border p-2">
                             <p className="font-semibold">سير تفاوض التغطية: {supplierStageLabel[recipient.supplierStage] ?? recipient.supplierStage}</p>

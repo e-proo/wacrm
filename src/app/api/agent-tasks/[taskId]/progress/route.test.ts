@@ -4,6 +4,7 @@ const stubs = vi.hoisted(() => ({
   requireAgentCapability: vi.fn(),
   from: vi.fn(),
   preflight: vi.fn(),
+  scoped:vi.fn(),
 }))
 vi.mock('@/lib/auth/account', () => ({
   requireAgentCapability: stubs.requireAgentCapability,
@@ -15,6 +16,7 @@ vi.mock('@/lib/ai/admin-client', () => ({
 vi.mock('@/lib/ai/tasks/test-openwa-task-admission', () => ({
   deferredTestOpenWATaskReason: stubs.preflight,
 }))
+vi.mock('@/lib/inbox/scoped-ui-gate',()=>({scopedInboxEnabled:stubs.scoped}))
 import { GET } from './route'
 
 const acct = '11111111-1111-4111-8111-111111111111'
@@ -55,6 +57,7 @@ beforeEach(() => {
   stubs.requireAgentCapability.mockResolvedValue({ accountId: acct })
   stubs.from.mockImplementation(query)
   stubs.preflight.mockResolvedValue(null)
+  stubs.scoped.mockReturnValue(false)
 })
 
 describe('SOF-66 per-recipient progress, read-only and tenant-scoped', () => {
@@ -75,6 +78,25 @@ describe('SOF-66 per-recipient progress, read-only and tenant-scoped', () => {
     expect(queries[4].eq).toHaveBeenCalledWith('task_id', taskId)
     for (const q of queries) expect(q.eq).toHaveBeenCalledWith('account_id', acct)
     expect(stubs.requireAgentCapability).toHaveBeenCalledWith('agents.manage_tasks')
+  })
+
+  it('uses recorded message membership, not task policy or a sibling connection, for scoped Inbox history',async()=>{
+    stubs.scoped.mockReturnValue(true)
+    const parent='88888888-8888-4888-8888-888888888888',channel='99999999-9999-4999-8999-999999999999',thread='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    stubs.from.mockImplementation((table:string)=>{
+      const q=query(table)
+      if(table==='ai_agent_task_targets')q.limit.mockResolvedValue({data:[{id:targetId,contact_id:first,conversation_id:parent,status:'awaiting_reply',attempt_count:1}],error:null})
+      if(table==='ai_agent_task_outbound_messages')q.limit.mockResolvedValue({data:[{task_target_id:targetId,status:'sent',provider:'openwa',connection_id:connectionId,local_message_id:messageId}],error:null})
+      if(table==='conversations')q.limit.mockResolvedValue({data:[{id:parent,contact_id:first}],error:null})
+      if(table==='inbox_message_memberships')q.limit.mockResolvedValue({data:[{message_id:messageId,conversation_id:parent,connection_id:connectionId,provider:'openwa',channel_id:channel,thread_id:thread}],error:null})
+      return q
+    })
+    const response=await GET(new Request('http://localhost'),ctx)
+    const result=await response.json()
+    expect(result.recipients[0].recordedRoute).toBeNull()
+    expect(result.recipients[1].recordedRoute).toEqual({connectionId,provider:'openwa',href:'/inbox?'+new URLSearchParams({c:parent,connection:connectionId,channel,thread})})
+    expect(response.headers.get('cache-control')).toContain('no-store')
+    for(const {value:q} of stubs.from.mock.results)expect(q.eq).toHaveBeenCalledWith('account_id',acct)
   })
 
   it('returns only validated guardrail denial code without raw provider details', async () => {
