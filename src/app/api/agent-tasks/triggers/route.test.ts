@@ -125,6 +125,22 @@ describe('SCH-2 reviewed scheduling API', () => {
     expect(mocks.from).toHaveBeenCalledWith('coverage_requests')
   })
 
+  it('rejects changed reviewed revision before RPC and marks the exact submission',async()=>{
+    const response=await post({...form,expectedRevisionId:sourceId})
+    expect(response.status).toBe(409)
+    expect(await response.json()).toMatchObject({code:'SCHEDULE_REVIEW_REVISION_CHANGED',submissionId,submissionOutcome:'rejected_before_write'})
+    expect(mocks.rpc).not.toHaveBeenCalled()
+  })
+  it('does not classify RPC conflict or failure as pre-write rejection',async()=>{
+    mocks.rpc.mockResolvedValueOnce({data:null,error:{message:'IDEMPOTENCY_POLICY_CONFLICT'}})
+    const response=await post({...form,expectedRevisionId:revisionId})
+    expect(response.status).toBe(409)
+    expect(await response.json()).not.toHaveProperty('submissionOutcome')
+    mocks.rpc.mockResolvedValueOnce({data:null,error:{message:'network failure'}})
+    const failed=await post(form)
+    expect(failed.status).toBe(500)
+    expect(await failed.json()).not.toHaveProperty('submissionOutcome')
+  })
   it('rejects implicit V2 recipients before creating a scheduled Task', async () => {
     const response = await post({ ...form, selectedContactIds: [] })
     expect(response.status).toBe(409)

@@ -28,6 +28,15 @@ describe('scoped task preparation and unknown outcome journal',()=>{
     expect(a.beginScheduleReconciliation('s1')).toBe(true);expect(a.confirmSchedule('s1','rule')).toBe(true)
     expect(a.getSnapshot().scheduleReceipt).toBe('rule');expect(a.getSnapshot().schedulePending).toBeNull()
   })
+  it('releases only a matching in-flight original rejection and preserves the draft',()=>{
+    const a=createTaskDraftWorkspace();a.begin({submissionId:'m',revisionId:'r',draft})
+    expect(a.reject('other')).toBe(false);expect(a.reject('m')).toBe(true)
+    expect(a.getSnapshot().draft).toEqual(draft);expect(a.getSnapshot().pending).toBeNull()
+    expect(a.beginSchedule('s')).toBe(true);expect(a.rejectSchedule('other')).toBe(false)
+    expect(a.rejectSchedule('s')).toBe(true)
+    expect(a.begin({submissionId:'m2',revisionId:'r',draft})).toBe(true)
+    a.uncertain('m2');expect(a.reject('m2')).toBe(false)
+  })
   it('copies only explicit V2 scope into the existing schedule editor',()=>{
     expect(coverageScheduleSeed(draft,true)).toEqual({agentId:'agent',sourceId:'request',connectionId:'connection',contactIds:['b','a']})
     expect(coverageScheduleSeed({...draft,connectionId:'latest'},true)).toBeNull()

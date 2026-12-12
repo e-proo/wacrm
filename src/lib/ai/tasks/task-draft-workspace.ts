@@ -39,6 +39,10 @@ export function createTaskDraftWorkspace(){
       if(snapshot.pending?.submission.submissionId!==id)return
       set({...snapshot,pending:{...snapshot.pending,inFlight:false}})
     },
+    reject(id:string){
+      if(snapshot.pending?.submission.submissionId!==id||!snapshot.pending.inFlight)return false
+      set({...snapshot,pending:null});return true
+    },
     beginReconciliation(id:string){
       if(!snapshot.pending||snapshot.pending.inFlight||snapshot.pending.submission.submissionId!==id)return false
       set({...snapshot,pending:{...snapshot.pending,inFlight:true}});return true
@@ -54,6 +58,10 @@ export function createTaskDraftWorkspace(){
     uncertainSchedule(id:string){
       if(snapshot.schedulePending?.submissionId!==id)return
       set({...snapshot,schedulePending:{submissionId:id,inFlight:false}})
+    },
+    rejectSchedule(id:string){
+      if(snapshot.schedulePending?.submissionId!==id||!snapshot.schedulePending.inFlight)return false
+      set({...snapshot,schedulePending:null});return true
     },
     beginScheduleReconciliation(id:string){
       if(!snapshot.schedulePending||snapshot.schedulePending.inFlight||snapshot.schedulePending.submissionId!==id)return false

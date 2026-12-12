@@ -1,3 +1,4 @@
+import {submissionRejection} from '@/lib/ai/tasks/submission-outcome'
 import { NextResponse } from 'next/server'
 import { requireAgentCapability, toErrorResponse } from '@/lib/auth/account'
 import { supabaseAdmin } from '@/lib/ai/admin-client'
@@ -132,12 +133,16 @@ export async function POST(request: Request) {
     if (!rate.success) return rateLimitResponse(rate)
     let draft: ReturnType<typeof parseScheduleDraft>
     const submitted: unknown = await request.json().catch(() => null)
+    const rawInput=submitted&&typeof submitted==='object'&&!Array.isArray(submitted)?submitted as Record<string,unknown>:{}
+    const reject=(body:Record<string,unknown>,status:number)=>NextResponse.json({...body,...submissionRejection(rawInput.submissionId)},{status,headers})
+    const expectedRevision=rawInput.expectedRevisionId
+    if(expectedRevision!==undefined&&(typeof expectedRevision!=='string'||! /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(expectedRevision)))
+      return reject({code:'INVALID_EXPECTED_REVISION',error:'نسخة الوكيل غير صالحة.'},400)
     try {
       draft = parseScheduleDraft(submitted)
     } catch (error) {
       if (error instanceof ScheduleValidationError) {
-        return NextResponse.json({ error: error.message, code: error.code },
-          { status: 400, headers })
+        return reject({ error: error.message, code: error.code },400)
       }
       throw error
     }
@@ -158,10 +163,10 @@ export async function POST(request: Request) {
           approved.consentAcknowledged !== true ||
           approved.approvalAcknowledged !== true ||
           (definition.scheduleKind === 'recurring' && approved.recurringAcknowledged !== true)) {
-        return NextResponse.json({
+        return reject({
           code: 'PROMOTION_SCHEDULE_REVIEW_REQUIRED',
           error: 'راجع الجمهور والاتصال ووافق صراحة على الحملة والتكرار قبل حفظ الجدولة.',
-        }, { status: 400, headers })
+        },400)
       }
       try {
         const campaign = await inspectServicePromotionCampaign(db, {
@@ -173,10 +178,10 @@ export async function POST(request: Request) {
           actualFingerprint: campaign.fingerprint,
         })
         if (campaign.blockers.length > 0 || campaign.audience.count < 1) {
-          return NextResponse.json({
+          return reject({
             code: 'PROMOTION_SCHEDULE_REVIEW_BLOCKED',
             error: 'الجمهور أو الاتصال أو بوابات الحملة غير جاهزة؛ أصلح الأسباب ثم راجع الحملة من جديد.',
-          }, { status: 409, headers })
+          },409)
         }
         const frozen = {
           schemaVersion: 1, serviceId: definition.config.serviceId,
@@ -196,10 +201,10 @@ export async function POST(request: Request) {
       } catch (error) {
         if (error instanceof ServicePromotionReviewError ||
             error instanceof Error && error.message.startsWith('SERVICE_PROMOTION_')) {
-          return NextResponse.json({
+          return reject({
             code: 'PROMOTION_SCHEDULE_REVIEW_STALE',
             error: 'تغيّرت بيانات الحملة أو انتهت صلاحية المعاينة. أعد مراجعتها.',
-          }, { status: 409, headers })
+          },409)
         }
         throw error
       }
@@ -215,23 +220,23 @@ export async function POST(request: Request) {
         connection.provider === 'meta_cloud' && connection.status === 'connected' ||
         connection.provider === 'openwa' && ['ready','connected'].includes(connection.status) &&
           !!connection.session_id)
-      if (!ready) return NextResponse.json({
+      if (!ready) return reject({
         code: 'SCHEDULE_CONNECTION_UNAVAILABLE', error: 'الاتصال غير جاهز ضمن الحساب.',
-      }, { status: 409, headers })
+      },409)
       const ids = definition.config.selectedContactIds as string[]
       if (ids.length === 0) {
-        return NextResponse.json({
+        return reject({
           code: 'SCHEDULE_EXPLICIT_CONTACTS_REQUIRED',
           error: 'اختر جهات اتصال محددة ومراجَعة قبل جدولة التغطية لأي مزود.',
-        }, { status: 409, headers })
+        },409)
       }
       if (ids.length) {
         const { data: selected, error: selectedError } = await db.from('contacts')
           .select('id').eq('account_id', ctx.accountId).in('id', ids).limit(ids.length)
         if (selectedError) throw selectedError
         if (selected?.length !== ids.length) {
-          return NextResponse.json({ code: 'SCHEDULE_CONTACT_SCOPE_DENIED',
-            error: 'جهة اتصال غير موجودة ضمن حسابك.' }, { status: 404, headers })
+          return reject({ code: 'SCHEDULE_CONTACT_SCOPE_DENIED',
+            error: 'جهة اتصال غير موجودة ضمن حسابك.' },404)
         }
       }
     }
@@ -241,44 +246,40 @@ export async function POST(request: Request) {
     const handler = CURRENT_AGENT_TASK_TRIGGER_REGISTRY.get(
       definition.taskType, definition.taskTypeVersion)
     if (!handler) {
-      return NextResponse.json({ error: 'نوع المهمة غير مدعوم حاليًا.', code: 'HANDLER_NOT_REGISTERED' },
-        { status: 400, headers })
+      return reject({ error: 'نوع المهمة غير مدعوم حاليًا.', code: 'HANDLER_NOT_REGISTERED' },400)
     }
     try {
       handler.validate(definition)
     } catch {
-      return NextResponse.json({ error: 'بيانات مهمة الجدولة لا تطابق العقد المعتمد.', code: 'TRIGGER_POLICY_INVALID' },
-        { status: 400, headers })
+      return reject({ error: 'بيانات مهمة الجدولة لا تطابق العقد المعتمد.', code: 'TRIGGER_POLICY_INVALID' },400)
     }
     const { data: agent, error: agentError } = await db
       .from('ai_agents').select('id,published_revision_id,status')
       .eq('account_id', ctx.accountId).eq('id', definition.agentId).maybeSingle()
     if (agentError) throw agentError
     if (!agent || agent.status !== 'active' || !agent.published_revision_id) {
-      return NextResponse.json({ error: 'الوكيل غير نشط أو لا يملك نسخة منشورة.', code: 'PUBLISHED_AGENT_REQUIRED' },
-        { status: 409, headers })
+      return reject({ error: 'الوكيل غير نشط أو لا يملك نسخة منشورة.', code: 'PUBLISHED_AGENT_REQUIRED' },409)
     }
+    if(expectedRevision!==undefined&&expectedRevision!==agent.published_revision_id)
+      return reject({code:'SCHEDULE_REVIEW_REVISION_CHANGED',error:'تغيّرت نسخة الوكيل المنشورة. أعد المعاينة.'},409)
     if (definition.taskType === 'services.promotion' &&
         (definition.config.promotionReview as { approvedRevisionId?: string } | undefined)
           ?.approvedRevisionId !== agent.published_revision_id) {
-      return NextResponse.json({ code: 'SCHEDULE_REVIEW_REVISION_CHANGED',
-        error: 'تغيّرت نسخة الوكيل المنشورة بعد مراجعة الحملة.' },
-        { status: 409, headers })
+      return reject({ code: 'SCHEDULE_REVIEW_REVISION_CHANGED',
+        error: 'تغيّرت نسخة الوكيل المنشورة بعد مراجعة الحملة.' },409)
     }
     const sourceTable = definition.taskType === 'coverage.sourcing' ? 'coverage_requests' : 'services'
     const subjectId = definition.triggerKind === 'business_event'
       ? draft.subjectId : definition.taskType === 'coverage.sourcing'
         ? definition.config.coverageRequestId : definition.config.serviceId
     if (typeof subjectId !== 'string') {
-      return NextResponse.json({ error: 'مصدر الجدولة غير صالح.', code: 'SOURCE_REQUIRED' },
-        { status: 400, headers })
+      return reject({ error: 'مصدر الجدولة غير صالح.', code: 'SOURCE_REQUIRED' },400)
     }
     const { data: subject, error: subjectError } = await db.from(sourceTable)
       .select('id').eq('account_id', ctx.accountId).eq('id', subjectId).maybeSingle()
     if (subjectError) throw subjectError
     if (!subject) {
-      return NextResponse.json({ error: 'المصدر غير موجود ضمن هذا الحساب.', code: 'SOURCE_NOT_FOUND' },
-        { status: 404, headers })
+      return reject({ error: 'المصدر غير موجود ضمن هذا الحساب.', code: 'SOURCE_NOT_FOUND' },404)
     }
     const { data: id, error } = await db.rpc('create_reviewed_agent_task_trigger', {
       p_account_id: ctx.accountId,

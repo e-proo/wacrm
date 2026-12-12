@@ -11,6 +11,8 @@ on:
       - 'src/app/api/agent-tasks/preflight/**'
       - 'src/app/api/agent-tasks/submission/**'
       - 'src/lib/ai/tasks/task-draft-workspace*.ts'
+      - 'src/lib/ai/tasks/submission-outcome*.ts'
+      - 'src/app/api/agent-tasks/triggers/**'
       - 'src/lib/ai/tasks/coverage-preflight*.ts'
       - 'src/lib/ai/runtime/runtime-policy-patch.ts'
       - 'scripts/sof114-inventory.sh'

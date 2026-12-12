@@ -17,6 +17,7 @@ import { TaskOperationsSummary } from './task-operations-summary'
 import { reviewCoverageForm, canAdvanceCoverageStep, coverageSubmissionFingerprint, type CoverageFormStep } from '@/lib/ai/tasks/coverage-form-review'
 import { isCoveragePreflight, permitsQueueReview, type CoveragePreflight } from '@/lib/ai/tasks/coverage-preflight-contract'
 import { CoveragePreflightSummary } from './coverage-preflight-summary'
+import { readSubmissionRejection } from '@/lib/ai/tasks/submission-outcome'
 
 interface Connection {
   id: string
@@ -484,10 +485,15 @@ export function AgentTasksPanel({ onOpenSchedules,workspace }: { onOpenSchedules
     const abort=new AbortController()
     const timeout=window.setTimeout(()=>abort.abort(),30_000)
     try {
-      const result = await loadResponse<{taskId:string;created:boolean}>(await fetch('/api/agent-tasks',{
+      const response=await fetch('/api/agent-tasks',{
         method:'POST',headers:{'content-type':'application/json'},signal:abort.signal,
         body:JSON.stringify({...payload,submissionId,expectedRevisionId:revisionId}),
-      }))
+      })
+      if(await readSubmissionRejection(response,submissionId)){
+        workspace.reject(submissionId);invalidatePreview();setFormStep(3)
+        setError('رفض الخادم الطلب قبل إنشاء مهمة. راجع الإعدادات وأعد الفحص.');return
+      }
+      const result=await loadResponse<{taskId:string;created:boolean}>(response)
       if(typeof result.taskId!=='string'||!uuidReceipt(result.taskId)||typeof result.created!=='boolean')throw Error('نتيجة الطلب غير مؤكدة')
       // The server receipt is sufficient, even when the bounded list refresh fails.
       workspace.confirm(submissionId,result)

@@ -355,3 +355,5 @@ This file is the canonical place for important findings that are **outside the s
 - SOF-107B: A CI green on a2d5a0a. Scoped read-only preflight added (selection, suppression, runtime, explicit connection, Pilot cohort, W07, independent consent) using existing helpers; current snapshot required for queue, known suppression blocks without silent omission. No new active migration or worker/provider call. Persistent draft/scheduling and full dispatch preflight/visual QA remain open.
 
 - SOF-107C: 16e139b all three CI green. Scoped page-memory preparation, revision-bound manual submission + exact read-only Task/schedule receipt lookups, existing paused schedule handoff and scope-matching preview. No durable draft or browser-reload recovery, no activation or hosted change. See integration README.
+
+- SOF-107D: f22137a all CI green. Explicit pre-RPC rejection contract unlocks matching original journal only, schedule review revision-bound; unknown/replay conflicts remain fenced. Durable preparation ADR proposed, no schema change. New CI pending.

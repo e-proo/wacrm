@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createTaskDraftWorkspace, type ScheduleSeed, type TaskDraftWorkspace } from '@/lib/ai/tasks/task-draft-workspace'
+import {readSubmissionRejection} from '@/lib/ai/tasks/submission-outcome'
 import { CalendarClock, Clock3, PauseCircle, PlayCircle, RefreshCw, ShieldCheck, Eye, Plus, AlertTriangle, Pencil, Ban, ListChecks } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 
@@ -180,7 +181,9 @@ export function AgentTaskSchedulesPanel({ onOpenTasks,seed,workspace }: { onOpen
       : (catalog?.services ?? []).map(s => ({ id: s.id, label: s.name })),
     [catalog, taskType])
 
+  const expectedRevisionId=catalog?.agents.find(a=>a.id===agentId)?.publishedRevisionId??null
   const draft = useCallback((id: string) => ({
+    expectedRevisionId:expectedRevisionId??undefined,
     agentId, submissionId: id, taskType, taskTypeVersion: version, triggerKind,
     scheduleKind: triggerKind === 'schedule' ? scheduleKind : null,
     nextFireAt: triggerKind === 'schedule' && nextLocal
@@ -202,12 +205,12 @@ export function AgentTaskSchedulesPanel({ onOpenTasks,seed,workspace }: { onOpen
         recurringAcknowledged: scheduleKind === 'recurring' && recurringAcknowledged,
       } : null,
     overlapPolicy,
-  }), [agentId, taskType, version, triggerKind, scheduleKind, nextLocal,
+  }), [agentId, expectedRevisionId, taskType, version, triggerKind, scheduleKind, nextLocal,
     intervalMinutes, eventType, sourceId, connectionId, selectedContactIds,
     promotionReview, consentAcknowledged, approvalAcknowledged,
     recurringAcknowledged, overlapPolicy])
 
-  const scope=JSON.stringify([agentId,taskType,version,sourceId,connectionId,selectedContactIds,triggerKind,scheduleKind,nextLocal,intervalMinutes,eventType,overlapPolicy])
+  const scope=JSON.stringify([agentId,expectedRevisionId,taskType,version,sourceId,connectionId,selectedContactIds,triggerKind,scheduleKind,nextLocal,intervalMinutes,eventType,overlapPolicy])
   const inspect = async () => {
     if(pendingSchedule||busy!==null)return
     setBusy('preview')
@@ -239,7 +242,7 @@ export function AgentTaskSchedulesPanel({ onOpenTasks,seed,workspace }: { onOpen
   }
 
   const save = async () => {
-    if(writeInFlight.current||busy!==null||pendingSchedule||journalState.pending||previewScope!==scope||!coverageReady||!promoReady)return
+    if(!expectedRevisionId||writeInFlight.current||busy!==null||pendingSchedule||journalState.pending||previewScope!==scope||!coverageReady||!promoReady)return
     if(!window.confirm('حفظ القاعدة بحالة إيقاف فقط؟ لا يتم تمكين الجدولة أو إرسال رسالة.'))return
     const id=nextSubmission()
     // Serialize payload before journal begin; invalid local time never creates an unknown request.
@@ -249,10 +252,15 @@ export function AgentTaskSchedulesPanel({ onOpenTasks,seed,workspace }: { onOpen
     writeInFlight.current=true;setBusy('create');setError(null);setSuccess(null)
     const abort=new AbortController();const timer=window.setTimeout(()=>abort.abort(),30_000)
     try {
-      const result = await json<{ id: string; status: string }>(
-        await fetch('/api/agent-tasks/triggers', {
+      const response=await fetch('/api/agent-tasks/triggers', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },signal:abort.signal,body,
-        }))
+        })
+      if(await readSubmissionRejection(response,id)){
+        journal.rejectSchedule(id);setPreview(null);setPreviewScope(null);setPromotionReview(null)
+        setConsentAcknowledged(false);setApprovalAcknowledged(false);setRecurringAcknowledged(false)
+        setError('رفض الخادم حفظ القاعدة قبل الكتابة. راجع الإعدادات وأعد المعاينة.');return
+      }
+      const result=await json<{id:string;status:string}>(response)
       if(typeof result.id!=='string'||!/^[0-9a-f-]{36}$/i.test(result.id)||result.status!=='paused')throw Error('unconfirmed')
       journal.confirmSchedule(id,result.id)
       setSuccess('أعاد الخادم إيصال حفظ قاعدة الجدولة '+result.id+' بحالة إيقاف. لم تُرسل رسائل.')
@@ -618,7 +626,7 @@ export function AgentTaskSchedulesPanel({ onOpenTasks,seed,workspace }: { onOpen
               (version === 2 && !connectionId)} onClick={() => void inspect()}>
             <Eye className="me-2 h-4 w-4" /> {busy === 'preview' ? 'جارٍ التحقق…' : 'معاينة'}
           </Button>
-          <Button disabled={busy !== null || !agentId || !sourceId || !promoReady || !coverageReady || previewScope!==scope || Boolean(pendingSchedule) || Boolean(journalState.pending)}
+          <Button disabled={busy !== null || !expectedRevisionId || !agentId || !sourceId || !promoReady || !coverageReady || previewScope!==scope || Boolean(pendingSchedule) || Boolean(journalState.pending)}
             onClick={() => void save()}>
             <Plus className="me-2 h-4 w-4" /> {busy === 'create' ? 'جارٍ الحفظ…' : 'حفظ كقاعدة موقوفة'}
           </Button>
