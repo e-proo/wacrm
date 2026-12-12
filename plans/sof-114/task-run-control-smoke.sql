@@ -5,7 +5,7 @@ begin;
 DO $acl$
 DECLARE t text; r text; p text; c record;
 BEGIN
-  FOREACH t IN ARRAY ARRAY['ai_agent_tasks','ai_agent_runs'] LOOP
+  FOREACH t IN ARRAY ARRAY['ai_agent_tasks','ai_agent_runs','ai_agent_task_targets'] LOOP
     IF NOT has_table_privilege('authenticated','public.'||t,'SELECT') OR
        NOT (SELECT relrowsecurity FROM pg_class WHERE oid=('public.'||t)::regclass) THEN
       RAISE EXCEPTION 'RLS/read contract missing: %',t;
@@ -20,9 +20,11 @@ BEGIN
         END IF;
       END LOOP;
     END LOOP;
-    IF NOT has_table_privilege('service_role','public.'||t,'SELECT,INSERT,UPDATE,DELETE') THEN
-      RAISE EXCEPTION 'Service-role table privilege missing: %',t;
-    END IF;
+    FOREACH p IN ARRAY ARRAY['SELECT','INSERT','UPDATE','DELETE'] LOOP
+      IF NOT has_table_privilege('service_role','public.'||t,p) THEN
+        RAISE EXCEPTION 'Service-role table privilege missing: % %',t,p;
+      END IF;
+    END LOOP;
   END LOOP;
 END
 $acl$;
@@ -258,6 +260,18 @@ begin
     raise exception 'Owner direct Run delete accepted';
   exception when insufficient_privilege then null; end;
   begin
+    update public.ai_agent_task_targets set status='completed',attempt_count=0 where id=v_target;
+    raise exception 'Owner direct Target transition accepted';
+  exception when insufficient_privilege then null; end;
+  begin
+    insert into public.ai_agent_task_targets(account_id,task_id) values(v_account_a,v_task);
+    raise exception 'Owner direct Target insert accepted';
+  exception when insufficient_privilege then null; end;
+  begin
+    delete from public.ai_agent_task_targets where id=v_target;
+    raise exception 'Owner direct Target delete accepted';
+  exception when insufficient_privilege then null; end;
+  begin
     perform public.pause_agent_task(v_account_a,v_task,'browser');
     raise exception 'Owner direct service RPC accepted';
   exception when insufficient_privilege then null; end;
@@ -367,6 +381,8 @@ begin
   -- Only an isolated fixture is updated; no task worker or transport invoked.
   update public.ai_agent_runs set error_code='SOF114_FIXTURE' where account_id=a and id=r;
   if not found then raise exception 'Scoped service Run update failed'; end if;
+  update public.ai_agent_task_targets set skip_reason='SOF114_FIXTURE' where account_id=a and task_id=t;
+  if not found then raise exception 'Scoped service Target update failed'; end if;
 end
 $service$;
 reset role;

@@ -34,7 +34,7 @@ jobs:
           bash scripts/sof114-inventory.sh > sof114-inventory.txt
           wc -l sof114-inventory.txt
           # File names only: expose a compact exact-checkout application census in job logs.
-          git grep -l -I -E 'ai_runtime_policies|ai_agent_tasks|ai_agent_runs|ai_outreach_contact_controls' -- src scripts || test "$?" -eq 1
+          git grep -l -I -E 'ai_runtime_policies|ai_agent_tasks|ai_agent_runs|ai_agent_task_targets|ai_outreach_contact_controls' -- src scripts || test "$?" -eq 1
       - uses: actions/upload-artifact@v4
         with:
           name: sof114-reference-inventory
@@ -69,10 +69,12 @@ jobs:
           # Legacy contract still passes before candidate; then prove intended replacement.
           psql -X -v ON_ERROR_STOP=1 "$db" -f supabase/ci/agent-task-rls-smoke.sql
           psql -X -v ON_ERROR_STOP=1 "$db" -1 -f plans/sof-114/task-run-control-candidate.sql
+          psql -X -v ON_ERROR_STOP=1 "$db" -1 -f plans/sof-114/task-target-control-candidate.sql
           psql -X -v ON_ERROR_STOP=1 "$db" -f plans/sof-114/task-run-control-smoke.sql
           # Existing SQL-only creation and lifecycle regression, rollback fixtures.
           psql -X -v ON_ERROR_STOP=1 "$db" -c BEGIN -f supabase/ci/agent-task-creation-smoke.sql -c ROLLBACK
           psql -X -v ON_ERROR_STOP=1 "$db" -c BEGIN -f supabase/ci/agent-task-orchestrator-smoke.sql -c ROLLBACK
+          psql -X -v ON_ERROR_STOP=1 "$db" -c BEGIN -f supabase/ci/agent-target-resolution-smoke.sql -c ROLLBACK
       - name: Verify monotonic outreach suppression candidate (loopback only)
         shell: bash
         run: |
@@ -80,3 +82,6 @@ jobs:
           db='postgresql://postgres:postgres@127.0.0.1:54322/postgres'
           psql -X -v ON_ERROR_STOP=1 "$db" -1 -f plans/sof-114/outreach-suppression-candidate.sql
           psql -X -v ON_ERROR_STOP=1 "$db" -f plans/sof-114/outreach-suppression-smoke.sql
+      - name: Pinned SOF-103 and SOF-104 SQL integration (loopback only)
+        shell: bash
+        run: bash plans/sof-114/integrated-sql-verification.sh
