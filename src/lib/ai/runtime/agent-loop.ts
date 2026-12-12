@@ -67,6 +67,8 @@ export interface AgentLoopInput {
     data: Readonly<Record<string, unknown>>
   } | null
   simulation?: boolean
+  /** Optional inbound generation checkpoint, not an atomic effect fence. */
+  isExecutionCurrent?: () => Promise<boolean>
 }
 
 export interface AgentLoopResult {
@@ -104,8 +106,12 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<AgentLoopResu
   const auditCalls: AgentLoopResult['toolCalls'] = []
   let inputTokens = 0
   let outputTokens = 0
+  const assertExecutionCurrent = async () => {
+    if (input.isExecutionCurrent && !await input.isExecutionCurrent()) throw new Error('AGENT_RUN_CLAIM_LOST')
+  }
 
   try {
+    await assertExecutionCurrent()
     const policy = await loadAccountRuntimePolicy(db, accountId)
     if (policy.killSwitch || !policy.multiAgentEnabled) return failed('runtime_disabled')
     if (input.plane === 'admin' && !policy.adminPlaneEnabled) return failed('admin_plane_disabled')
@@ -130,6 +136,7 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<AgentLoopResu
     const generateProviderTurn = async (
       ...args: Parameters<typeof generateNativeAgentTurn>
     ) => {
+      await assertExecutionCurrent()
       try {
         const result = await generateNativeAgentTurn(...args)
         await recordRuntimeCircuitEvent({
@@ -158,6 +165,7 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<AgentLoopResu
     // legacy account-global chat config is absent or disabled.
     const embeddings = await loadEmbeddingsKey(db, accountId)
     const latestCustomerText = latestUserMessage(input.messages)
+    await assertExecutionCurrent()
     const knowledgeExcerpts = await retrieveKnowledgeV2(
       db,
       {
@@ -359,6 +367,7 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<AgentLoopResu
     // Reserve a conservative envelope before the first provider call. The
     // reservation is account-locked in SQL so concurrent webhook workers
     // cannot all pass the same budget check.
+    await assertExecutionCurrent()
     try {
       await reserveRuntimeBudget({
         db,
@@ -644,6 +653,7 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<AgentLoopResu
           continue
         }
 
+        await assertExecutionCurrent()
         const outcome = await executeTool(
           {
             accountId,

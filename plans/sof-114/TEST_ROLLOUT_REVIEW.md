@@ -34,3 +34,5 @@ Status: REVIEW ONLY / BLOCKED. Not a deployment authorization.
 See [legacy inbound recovery review](../sof-109/INBOUND_RECOVERY_REVIEW.md). Evidence is insufficient for blind retry or terminalization. Review-only first-attempt fence and paired unnumbered SQL candidate require acceptance and coordinated promotion; no hosted changes or gate clearance.
 
 SOF-109D2: [review](../sof-109/INBOUND_RECOVERY_REVIEW.md) now includes a paired atomic recovery RPC; require approved database migration before app rollout, no old direct-update fallback. No effect on existing TEST blockers.
+
+SOF-109D3 adds paired review-only inbound generation/settlement candidate and advisory checkpoints. Full external-effect fencing and operator reconciliation remain open; no hosted change.

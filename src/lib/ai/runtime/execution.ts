@@ -197,6 +197,7 @@ export async function runClaimedAgentExecution(input: {
   trustedAdminIdentityId?: string | null
   trustedAdminCapabilities?: ReadonlyArray<string>
   contextMessages?: ReadonlyArray<ChatMessage>
+  isExecutionCurrent?: () => Promise<boolean>
 }): Promise<AgentExecutionResult> {
   const db = supabaseAdmin()
   const { context, revision } = input
@@ -342,6 +343,7 @@ export async function runClaimedAgentExecution(input: {
         }
       : null,
     simulation: context.mode === 'simulation',
+    isExecutionCurrent: input.isExecutionCurrent,
   })
 
   console.info(

@@ -6,9 +6,9 @@ import { engineSendText } from '@/lib/automations/meta-send'
 import { OpenWAPreDispatchDenied } from '@/lib/whatsapp/transport/guardrails'
 import { deliverActiveBusinessEventNotifications } from '@/lib/services/platform/business-event-delivery'
 import { loadAccountRuntimePolicy } from './runtime-policy'
+import { claimInboundRun, isInboundRunClaimCurrent, finishInboundRun } from './inbound-run-claim'
 import { canonicalizeE164 } from './phone-e164'
 import {
-  claimAgentExecution,
   loadAgentExecutionRevision,
   runClaimedAgentExecution,
   type AgentExecutionContext,
@@ -376,12 +376,19 @@ async function executeAgentRun(
 ): Promise<'succeeded' | 'handoff' | 'failed' | 'lost'> {
   const db = supabaseAdmin()
 
-  const claim = await claimAgentExecution({ runId, workerId, leaseSeconds: 300 })
-  if (claim !== 'claimed') {
+  const claim = await claimInboundRun(db, { accountId: args.accountId, runId, workerId })
+  if (!claim) {
     console.info('[ai dispatch] claim lost (another worker?) run=' + runId.slice(0, 8))
     return 'lost'
   }
   console.info('[ai dispatch] claimed run=' + runId.slice(0, 8))
+  const isCurrent = () => isInboundRunClaimCurrent(db, claim)
+  const failRun = async (outcome: 'failed' | 'handoff_requested', errorCode?: string): Promise<'failed' | 'handoff' | 'lost'> => {
+    const finished = await finishInboundRun(db, claim, { outcome, errorCode })
+    return finished ? (outcome === 'handoff_requested' ? 'handoff' : 'failed') : 'lost'
+  }
+  const succeedRun = async (messageId: string, usage: AgentExecutionResult['usage']): Promise<boolean> =>
+    finishInboundRun(db, claim, { outcome: 'succeeded', messageId, ...usage })
 
   const revisionResult = await loadAgentExecutionRevision({
     accountId: args.accountId,
@@ -390,8 +397,7 @@ async function executeAgentRun(
     providerConnectionId: decision.providerConnectionId,
   })
   if (!revisionResult.ok) {
-    await markRun(db, args.accountId, runId, 'failed', revisionResult.error)
-    return 'failed'
+    return failRun('failed', revisionResult.error)
   }
   const revision = revisionResult.revision
 
@@ -399,27 +405,25 @@ async function executeAgentRun(
   // runtime. Fail before generation if this channel cannot audit a send.
   if (!args.configOwnerUserId) {
     console.error('[ai dispatch] no configOwnerUserId — cannot send')
-    await markRun(db, args.accountId, runId, 'failed', 'NO_CONFIG_OWNER')
-    return 'failed'
+    return failRun('failed', 'NO_CONFIG_OWNER')
   }
 
   // Preserve the existing customer reply-cap semantics for ordinary inbound
   // support. A correlated Task reply belongs to the Task Platform and is
   // bounded by target/task attempt + follow-up policies instead.
   if (decision.plane === 'customer' && !decision.taskReply) {
+    if (!await isCurrent()) return 'lost'
     const { data: slot, error: slotErr } = await db.rpc('claim_ai_reply_slot', {
       conversation_id: args.conversationId,
       max_replies: revision.maxAiRepliesPerConversation ?? 3,
     })
     if (slotErr) {
       console.error('[ai dispatch] claim_ai_reply_slot failed:', slotErr)
-      await markRun(db, args.accountId, runId, 'failed', 'SLOT_CLAIM_FAILED')
-      return 'failed'
+      return failRun('failed', 'SLOT_CLAIM_FAILED')
     }
     if (slot !== true) {
       console.info('[ai dispatch] reply slot lost/cap reached run=' + runId.slice(0, 8))
-      await markRun(db, args.accountId, runId, 'failed', 'REPLY_SLOT_LOST')
-      return 'failed'
+      return failRun('failed', 'REPLY_SLOT_LOST')
     }
   } else if (decision.taskReply) {
     console.info(
@@ -465,6 +469,7 @@ async function executeAgentRun(
   // that a quote was submitted or approved. Historic non-Coverage Tasks still
   // use the regular native-tool agent loop.
   let supplierTurn: Awaited<ReturnType<typeof handleCoverageSupplierTaskReply>> = null
+  if (!await isCurrent()) return 'lost'
   if (decision.taskReply) {
     try {
       supplierTurn = await handleCoverageSupplierTaskReply({
@@ -477,8 +482,7 @@ async function executeAgentRun(
       })
     } catch (error) {
       console.error('[ai dispatch] supplier Task workflow failed:', error)
-      await markRun(db, args.accountId, runId, 'failed', 'SUPPLIER_WORKFLOW_FAILED')
-      return 'failed'
+      return failRun('failed', 'SUPPLIER_WORKFLOW_FAILED')
     }
   }
   const execution: AgentExecutionResult = supplierTurn
@@ -495,8 +499,10 @@ async function executeAgentRun(
         revision,
         trustedAdminIdentityId: trustedAdmin?.id ?? null,
         trustedAdminCapabilities: trustedAdmin?.allowedCapabilities ?? [],
+        isExecutionCurrent: isCurrent,
       })
 
+  if (!await isCurrent()) return 'lost'
   if (decision.taskReply && execution.taskOutcome) {
     const outcomeState = await db.rpc('record_agent_task_target_outcome', {
       p_run_id: runId,
@@ -510,6 +516,7 @@ async function executeAgentRun(
         outcomeState.error,
       )
 
+      if (!await isCurrent()) return 'lost'
       const paused = await db.rpc('pause_agent_task_targets_for_human', {
         p_account_id: args.accountId,
         p_conversation_id: args.conversationId,
@@ -523,16 +530,10 @@ async function executeAgentRun(
         )
       }
 
-      await markRun(
-        db,
-        args.accountId,
-        runId,
-        'failed',
-        'TASK_TARGET_OUTCOME_PERSIST_FAILED',
-      )
-      return 'failed'
+      return failRun('failed', 'TASK_TARGET_OUTCOME_PERSIST_FAILED')
     }
 
+    if (!await isCurrent()) return 'lost'
     try {
       await evaluateCurrentTaskCompletion(decision.taskReply.taskId)
     } catch (completionError) {
@@ -551,6 +552,7 @@ async function executeAgentRun(
     decision.plane === 'customer' &&
     execution.toolCalls.some((call) => call.ok)
   ) {
+    if (!await isCurrent()) return 'lost'
     try {
       const delivery = await deliverActiveBusinessEventNotifications({
         accountId: args.accountId,
@@ -574,6 +576,7 @@ async function executeAgentRun(
   const latestInbound = execution.latestUserMessage
 
   if (execution.status === 'needs_human' && decision.plane === 'customer') {
+    if (!await isCurrent()) return 'lost'
     const summary = `AI handoff after customer message: ${latestInbound}`
     try {
       const handoff = await applyAgentHumanHandoff({
@@ -590,11 +593,11 @@ async function executeAgentRun(
       )
     } catch (handoffErr) {
       console.error('[ai dispatch] handoff assignment failed:', handoffErr)
-      await markRun(db, args.accountId, runId, 'failed', 'HANDOFF_ASSIGNMENT_FAILED')
-      return 'failed'
+      return failRun('failed', 'HANDOFF_ASSIGNMENT_FAILED')
     }
 
     if (args.contactId) {
+      if (!await isCurrent()) return 'lost'
       try {
         await engineSendText({
           accountId: args.accountId,
@@ -608,8 +611,7 @@ async function executeAgentRun(
         console.error('[ai dispatch] handoff acknowledgement send failed:', sendErr)
       }
     }
-    await markRun(db, args.accountId, runId, 'handoff_requested')
-    return 'handoff'
+    return failRun('handoff_requested')
   }
 
   // A trusted administrator is already the human authority. Model-level
@@ -620,33 +622,12 @@ async function executeAgentRun(
       : execution.customerMessage
 
   if (execution.status === 'failed' || !effectiveText) {
-    await markRun(
-      db,
-      args.accountId,
-      runId,
-      'failed',
-      execution.error ?? 'EMPTY_REPLY',
-    )
-    return 'failed'
+    return failRun('failed', execution.error ?? 'EMPTY_REPLY')
   }
 
   if (correlatedBusinessEventMessageId) {
-    const { data: completed, error: completeErr } = await db
-      .from('ai_agent_runs')
-      .update({
-        status: 'succeeded',
-        completed_at: new Date().toISOString(),
-        outbound_message_id: correlatedBusinessEventMessageId,
-        input_tokens: execution.usage.inputTokens,
-        output_tokens: execution.usage.outputTokens,
-        error_code: null,
-      })
-      .eq('id', runId)
-      .eq('status', 'claimed')
-      .select('id')
-      .maybeSingle()
-    if (completeErr || !completed) {
-      console.error('[ai dispatch] business-event run completion CAS failed:', completeErr)
+    if (!await succeedRun(correlatedBusinessEventMessageId, execution.usage)) {
+      console.error('[ai dispatch] business-event run completion unconfirmed')
       return 'lost'
     }
     console.info(
@@ -655,6 +636,7 @@ async function executeAgentRun(
     return 'succeeded'
   }
 
+  if (!await isCurrent()) return 'lost'
   console.info('[ai dispatch] sending reply via WhatsApp...')
   let sent: Awaited<ReturnType<typeof engineSendText>>
   try {
@@ -678,14 +660,14 @@ async function executeAgentRun(
       const code = sendErr.denialReason === 'pilot_recipient_not_allowlisted'
         ? 'PILOT_RECIPIENT_NOT_APPROVED'
         : 'OPENWA_PRE_DISPATCH_DENIED'
-      await markRun(db, args.accountId, runId, 'failed', code)
+      return failRun('failed', code)
     } else {
       console.error('[ai dispatch] WhatsApp send failed:', sendErr)
-      await markRun(db, args.accountId, runId, 'failed', 'SEND_FAILED')
+      return failRun('failed', 'SEND_FAILED')
     }
-    return 'failed'
   }
 
+  if (!await isCurrent()) return 'lost'
   if (decision.taskReply) {
     const taskReplyState = await db.rpc('complete_agent_task_reply_turn', {
       p_run_id: runId,
@@ -700,6 +682,7 @@ async function executeAgentRun(
       // A reply already left the transport boundary. Fail closed by pausing
       // this conversation's Task Targets so the orchestrator cannot emit a
       // second automated follow-up from stale state.
+      if (!await isCurrent()) return 'lost'
       const paused = await db.rpc('pause_agent_task_targets_for_human', {
         p_account_id: args.accountId,
         p_conversation_id: args.conversationId,
@@ -713,33 +696,12 @@ async function executeAgentRun(
         )
       }
 
-      await markRun(
-        db,
-        args.accountId,
-        runId,
-        'failed',
-        'TASK_REPLY_STATE_PERSIST_FAILED',
-      )
-      return 'failed'
+      return failRun('failed', 'TASK_REPLY_STATE_PERSIST_FAILED')
     }
   }
 
-  const { data: completed, error: completeErr } = await db
-    .from('ai_agent_runs')
-    .update({
-      status: 'succeeded',
-      completed_at: new Date().toISOString(),
-      outbound_message_id: sent.local_message_id,
-      input_tokens: execution.usage.inputTokens,
-      output_tokens: execution.usage.outputTokens,
-      error_code: null,
-    })
-    .eq('id', runId)
-    .eq('status', 'claimed')
-    .select('id')
-    .maybeSingle()
-  if (completeErr || !completed) {
-    console.error('[ai dispatch] run completion CAS failed:', completeErr)
+  if (!await succeedRun(sent.local_message_id, execution.usage)) {
+    console.error('[ai dispatch] run completion unconfirmed')
     return 'lost'
   }
   console.info(`[ai dispatch] SENT run=${runId.slice(0, 8)} wa_id=${sent.whatsapp_message_id}`)
@@ -747,32 +709,6 @@ async function executeAgentRun(
   return 'succeeded'
 }
 
-
-async function markRun(
-  db: ReturnType<typeof supabaseAdmin>,
-  accountId: AccountId,
-  runId: Uuid,
-  outcome: 'handoff_requested' | 'failed',
-  errorCode?: string,
-): Promise<void> {
-  await db
-    .from('ai_agent_runs')
-    .update({
-      status: 'failed',
-      completed_at: new Date().toISOString(),
-      error_code: errorCode ?? outcome,
-    })
-    .eq('id', runId)
-    .eq('status', 'claimed')
-  await db.rpc('append_agent_run_event', {
-    p_account_id: accountId,
-    p_run_id: runId,
-    p_event_type: 'failed',
-    p_actor_type: 'service',
-    p_actor_id: 'agent-loop',
-    p_payload: { outcome, error_code: errorCode ?? null },
-  })
-}
 
 // ------------------------------------------------------------
 // Phase 3 — runtime tool dispatcher

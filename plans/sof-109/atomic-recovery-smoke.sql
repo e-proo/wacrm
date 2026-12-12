@@ -3,7 +3,7 @@ begin;
 -- Rollback-only audit fault injection on disposable database.
 CREATE FUNCTION pg_temp.sof109_fail_recovery_audit() RETURNS trigger LANGUAGE plpgsql AS $fault$
 BEGIN
-  IF NEW.actor_id='recovery-sweep' AND current_setting('wacrm.sof109_fail_audit',true)='on' THEN
+  IF NEW.actor_id IN ('recovery-sweep','agent-loop') AND current_setting('wacrm.sof109_fail_audit',true)='on' THEN
     RAISE EXCEPTION 'sof109_injected_audit_failure';
   END IF;
   RETURN NEW;
@@ -46,6 +46,10 @@ declare
   v_events bigint;
   v_other_account uuid;
   v_legacy uuid;
+  v_fenced uuid;
+  v_generation integer;
+  v_finished boolean;
+  v_message uuid;
   v_inbound uuid;
 begin
   select profile.user_id,profile.account_id
@@ -284,6 +288,79 @@ begin
     RAISE EXCEPTION 'Recovery RPC ACL mismatch';
   END IF;
   RAISE NOTICE 'SOF-109 atomic recovery CAS, service ACL, audit rollback and replay denial passed';
+  -- Separate fresh inbound fixture: existing legacy held row stays untouched.
+  SELECT id INTO STRICT v_inbound FROM public.messages WHERE conversation_id=v_conv_ambiguous;
+  v_fenced:=public.create_agent_run(v_account,v_conv_ambiguous,v_inbound,v_agent,v_revision,v_connection,NULL,'sof109-fencing','customer');
+  SET LOCAL ROLE service_role;
+  IF public.claim_inbound_agent_run_v1(v_other_account,v_fenced,'fenced-owner',300) IS NOT NULL
+     OR public.claim_inbound_agent_run_v1(v_account,v_run_safe,'fenced-owner',300) IS NOT NULL THEN
+    RAISE EXCEPTION 'Inbound claim crossed account or mode';
+  END IF;
+  v_generation:=public.claim_inbound_agent_run_v1(v_account,v_fenced,'fenced-owner',300);
+  IF v_generation IS DISTINCT FROM 1 THEN RAISE EXCEPTION 'Unexpected inbound claim generation: %',v_generation; END IF;
+  IF public.is_inbound_agent_run_claim_current_v1(v_account,v_fenced,'fenced-owner',v_generation) IS DISTINCT FROM true
+     OR public.is_inbound_agent_run_claim_current_v1(v_other_account,v_fenced,'fenced-owner',v_generation)
+     OR public.is_inbound_agent_run_claim_current_v1(v_account,v_fenced,'fenced-owner',v_generation+1) THEN
+    RAISE EXCEPTION 'Inbound current-claim check failed';
+  END IF;
+  RESET ROLE;
+  SELECT count(*) INTO v_events FROM public.ai_agent_run_events WHERE account_id=v_account AND run_id=v_fenced;
+  -- Wrong account, owner, generation, cross-conversation message and expiry must not mutate or audit.
+  IF public.finish_inbound_agent_run_v1(v_other_account,v_fenced,'fenced-owner',v_generation,'failed','fixture',NULL,NULL,NULL)
+     OR public.finish_inbound_agent_run_v1(v_account,v_fenced,'other-owner',v_generation,'failed','fixture',NULL,NULL,NULL)
+     OR public.finish_inbound_agent_run_v1(v_account,v_fenced,'fenced-owner',v_generation+1,'failed','fixture',NULL,NULL,NULL) THEN
+    RAISE EXCEPTION 'Stale or cross-account inbound settlement accepted';
+  END IF;
+  SELECT id INTO STRICT v_message FROM public.messages WHERE conversation_id=v_conv_safe;
+  IF public.finish_inbound_agent_run_v1(v_account,v_fenced,'fenced-owner',v_generation,'succeeded',NULL,v_message,1,2) THEN
+    RAISE EXCEPTION 'Cross-conversation settlement accepted';
+  END IF;
+  UPDATE public.ai_agent_runs SET lease_expires_at=now()-interval '1 minute' WHERE account_id=v_account AND id=v_fenced;
+  IF public.is_inbound_agent_run_claim_current_v1(v_account,v_fenced,'fenced-owner',v_generation)
+     OR public.finish_inbound_agent_run_v1(v_account,v_fenced,'fenced-owner',v_generation,'failed','fixture',NULL,NULL,NULL) THEN
+    RAISE EXCEPTION 'Expired inbound generation accepted';
+  END IF;
+  IF (SELECT count(*) FROM public.ai_agent_run_events WHERE account_id=v_account AND run_id=v_fenced)<>v_events
+     OR NOT EXISTS (SELECT 1 FROM public.ai_agent_runs WHERE account_id=v_account AND id=v_fenced AND status='claimed' AND attempt_count=v_generation) THEN
+    RAISE EXCEPTION 'Denied inbound settlement changed state or audit';
+  END IF;
+  -- Restore fixture lease only, not a production retry mechanism.
+  UPDATE public.ai_agent_runs SET lease_expires_at=clock_timestamp()+interval '5 minutes' WHERE account_id=v_account AND id=v_fenced;
+  INSERT INTO public.messages(id,conversation_id,sender_type,content_type,content_text,status,ai_agent_run_id)
+    VALUES(v_local_message,v_conv_ambiguous,'bot','text','Synthetic fenced message','sent',v_fenced);
+  PERFORM set_config('wacrm.sof109_fail_audit','on',true);
+  BEGIN
+    PERFORM public.finish_inbound_agent_run_v1(v_account,v_fenced,'fenced-owner',v_generation,'succeeded',NULL,v_local_message,1,2);
+    RAISE EXCEPTION 'Expected settlement audit failure did not happen';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM<>'sof109_injected_audit_failure' THEN RAISE; END IF;
+  END;
+  PERFORM set_config('wacrm.sof109_fail_audit','off',true);
+  IF NOT EXISTS (SELECT 1 FROM public.ai_agent_runs WHERE id=v_fenced AND account_id=v_account AND status='claimed' AND outbound_message_id IS NULL)
+     OR (SELECT count(*) FROM public.ai_agent_run_events WHERE account_id=v_account AND run_id=v_fenced)<>v_events THEN
+    RAISE EXCEPTION 'Inbound settlement audit failure did not roll back';
+  END IF;
+  SET LOCAL ROLE service_role;
+  v_finished:=public.finish_inbound_agent_run_v1(v_account,v_fenced,'fenced-owner',v_generation,'succeeded',NULL,v_local_message,1,2);
+  RESET ROLE;
+  IF v_finished IS DISTINCT FROM true THEN RAISE EXCEPTION 'Inbound settlement failed'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.ai_agent_runs WHERE id=v_fenced AND account_id=v_account AND status='succeeded' AND outbound_message_id=v_local_message AND input_tokens=1 AND output_tokens=2 AND claimed_by IS NULL AND lease_expires_at IS NULL)
+     OR (SELECT count(*) FROM public.ai_agent_run_events WHERE account_id=v_account AND run_id=v_fenced)<>v_events+1
+     OR NOT EXISTS (SELECT 1 FROM public.ai_agent_run_events WHERE account_id=v_account AND run_id=v_fenced AND event_type='succeeded' AND payload->>'attempt'=v_generation::text) THEN
+    RAISE EXCEPTION 'Inbound settlement state/audit mismatch';
+  END IF;
+  v_finished:=public.finish_inbound_agent_run_v1(v_account,v_fenced,'fenced-owner',v_generation,'failed','fixture',NULL,NULL,NULL);
+  IF v_finished IS DISTINCT FROM false THEN RAISE EXCEPTION 'Terminal inbound run was changed'; END IF;
+  IF has_function_privilege('authenticated','public.claim_inbound_agent_run_v1(uuid,uuid,text,integer)','EXECUTE')
+     OR has_function_privilege('anon','public.claim_inbound_agent_run_v1(uuid,uuid,text,integer)','EXECUTE')
+     OR has_function_privilege('authenticated','public.is_inbound_agent_run_claim_current_v1(uuid,uuid,text,integer)','EXECUTE')
+     OR has_function_privilege('anon','public.is_inbound_agent_run_claim_current_v1(uuid,uuid,text,integer)','EXECUTE')
+     OR has_function_privilege('authenticated','public.finish_inbound_agent_run_v1(uuid,uuid,text,integer,text,text,uuid,integer,integer)','EXECUTE')
+     OR has_function_privilege('anon','public.finish_inbound_agent_run_v1(uuid,uuid,text,integer,text,text,uuid,integer,integer)','EXECUTE') THEN
+    RAISE EXCEPTION 'Inbound generation RPC ACL regression';
+  END IF;
+  RAISE NOTICE 'SOF-109 inbound generation claim, settlement CAS, ACL and audit rollback passed';
+
 END
 $$;
 ROLLBACK;
