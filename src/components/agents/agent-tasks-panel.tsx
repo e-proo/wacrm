@@ -11,6 +11,8 @@ import { AgentTaskOwnerScopeReview } from './agent-task-owner-scope-review'
 import { AgentTaskRecipientConsentEditor } from './agent-task-recipient-consent-editor'
 import { AgentTaskCutoverControls } from './agent-task-cutover-controls'
 import type { SchedulerPulse } from '@/lib/ai/tasks/scheduler-health'
+import { isFreshObservation, type ScheduleObservation } from '@/lib/ai/tasks/operations-summary'
+import { TaskOperationsSummary } from './task-operations-summary'
 
 interface Connection {
   id: string
@@ -66,6 +68,7 @@ interface WorkerStatus {
   enabled: boolean
   scheduler: SchedulerPulse
   schedulerUnavailable: boolean
+  schedules?: ScheduleObservation | null
   accountReadiness?: { workerEnabled: boolean | null; outboundEnabled: boolean | null; killSwitch: boolean | null }
   tasks: { queued: number; running: number; paused: number; scheduled: number; validating: number }
   outbound: { queued: number; inFlight: number; reconciliation?: number }
@@ -191,7 +194,7 @@ function connectionLabel(value: Connection) {
  * One Task can use OpenWA and a different Task of the same Agent can use Meta.
  * No credentials or raw OpenWA engine settings ever enter this client.
  */
-export function AgentTasksPanel() {
+export function AgentTasksPanel({ onOpenSchedules }: { onOpenSchedules: () => void }) {
   const [data, setData] = useState<ResponseData | null>(null)
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
@@ -217,68 +220,102 @@ export function AgentTasksPanel() {
   const progressRequest = useRef<AbortController | null>(null)
   const submissionRef = useRef<{ fingerprint: string; submissionId: string } | null>(null)
   const [tasksRefreshedAt, setTasksRefreshedAt] = useState<string | null>(null)
-  const [workerStatus, setWorkerStatus] = useState<WorkerStatus | null>(null)
+  const [workerSnapshot, setWorkerStatus] = useState<WorkerStatus | null>(null)
+  const [workerReceivedAt, setWorkerReceivedAt] = useState<number | null>(null)
+  const [dataReceivedAt, setDataReceivedAt] = useState<number | null>(null)
+  const [clock, setClock] = useState(0)
+  const workerStatus = isFreshObservation(workerReceivedAt, clock) ? workerSnapshot : null
+  const catalogFresh = isFreshObservation(dataReceivedAt, clock)
   const [workerBusy, setWorkerBusy] = useState(false)
   const [workerError, setWorkerError] = useState<string | null>(null)
-  const workerScanInFlight = useRef(false)
+  const workerRequest = useRef<AbortController | null>(null)
+  const catalogRequest = useRef<AbortController | null>(null)
+  const workerMutation = useRef(false)
 
-  const reload = useCallback(async (): Promise<ResponseData | null> => {
-    setLoading(true)
-    setError(null)
+  const reload = useCallback(async (quiet = false): Promise<ResponseData | null> => {
+    if (quiet && catalogRequest.current) return null
+    catalogRequest.current?.abort()
+    const controller = new AbortController()
+    catalogRequest.current = controller
+    const timeout = window.setTimeout(() => controller.abort(), 15_000)
+    if (!quiet) { setLoading(true); setError(null) }
     try {
-      const json = await loadResponse<ResponseData>(
-        await fetch('/api/agent-tasks', { cache: 'no-store' }),
-      )
+      const json = await loadResponse<ResponseData>(await fetch('/api/agent-tasks', {
+        cache: 'no-store', signal: controller.signal,
+      }))
+      if (catalogRequest.current !== controller || controller.signal.aborted) return null
       setData(json)
+      const received = Date.now()
+      setDataReceivedAt(received); setClock(received)
       return json
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'تعذّر تحميل المهام والاتصالات.')
+      if (catalogRequest.current === controller) {
+        setDataReceivedAt(null)
+        if (!quiet) setError(cause instanceof Error ? cause.message : 'تعذّر تحميل المهام والاتصالات.')
+      }
       return null
     } finally {
-      setLoading(false)
+      window.clearTimeout(timeout)
+      if (catalogRequest.current === controller) { catalogRequest.current = null; setLoading(false) }
     }
   }, [])
 
-  useEffect(() => { void reload() }, [reload])
+  useEffect(() => {
+    void reload()
+    return () => { catalogRequest.current?.abort(); catalogRequest.current = null; progressRequest.current?.abort() }
+  }, [reload])
 
   const scanWorker = useCallback(async (silent = false) => {
-    if (workerScanInFlight.current) return
-    workerScanInFlight.current = true
+    if (workerMutation.current || workerRequest.current) return
+    const controller = new AbortController()
+    workerRequest.current = controller
+    const timeout = window.setTimeout(() => controller.abort(), 15_000)
     if (!silent) setWorkerBusy(true)
     try {
       const snapshot = await loadResponse<WorkerStatus>(
-        await fetch('/api/agent-tasks/worker', { cache: 'no-store' }),
+        await fetch('/api/agent-tasks/worker', { cache: 'no-store', signal: controller.signal }),
       )
+      if (workerRequest.current !== controller || controller.signal.aborted) return
       setWorkerStatus(snapshot)
+      const received = Date.now()
+      setWorkerReceivedAt(received); setClock(received)
       setWorkerError(null)
     } catch (cause) {
-      // Never retain a previous green status as if a failed poll is live.
-      setWorkerStatus(null)
+      if (workerRequest.current !== controller) return
+      setWorkerStatus(null); setWorkerReceivedAt(null)
       setWorkerError(cause instanceof Error ? cause.message : 'تعذّر فحص العامل.')
     } finally {
-      workerScanInFlight.current = false
-      if (!silent) setWorkerBusy(false)
+      window.clearTimeout(timeout)
+      if (workerRequest.current === controller) {
+        workerRequest.current = null
+        if (!silent) setWorkerBusy(false)
+      }
     }
   }, [])
   useEffect(() => {
     void scanWorker()
-    // Monitor independently of the Task list; silence routine polls.
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') void scanWorker(true)
     }, 30_000)
+    const clockTimer = window.setInterval(() => setClock(Date.now()), 5_000)
     const onVisible = () => {
-      if (document.visibilityState === 'visible') void scanWorker(true)
+      setClock(Date.now())
+      if (document.visibilityState === 'visible') { void scanWorker(true); void reload(true) }
     }
     document.addEventListener('visibilitychange', onVisible)
     return () => {
-      window.clearInterval(timer)
+      window.clearInterval(timer); window.clearInterval(clockTimer)
       document.removeEventListener('visibilitychange', onVisible)
+      workerRequest.current?.abort(); workerRequest.current = null
     }
-  }, [scanWorker])
+  }, [scanWorker, reload])
 
   async function pauseWorker() {
-    if (!workerStatus?.enabled || workerBusy) return
+    if (!workerStatus?.enabled || workerBusy || workerMutation.current) return
     if (!window.confirm('إيقاف التقاط أعمال جديدة لهذا الحساب؟ الأعمال التي بدأت بالفعل تستمر أو تدخل مسار المصالحة؛ لن تُحذف نتائجها.')) return
+    // Invalidate any older GET before STOP. No poll may overwrite its receipt.
+    workerMutation.current = true
+    workerRequest.current?.abort(); workerRequest.current = null
     setWorkerBusy(true)
     setWorkerError(null)
     try {
@@ -287,11 +324,14 @@ export function AgentTasksPanel() {
         body: JSON.stringify({ action: 'stop' }),
       }))
       setWorkerStatus(snapshot)
+      const received = Date.now()
+      setWorkerReceivedAt(received); setClock(received)
       setSuccess('تم إيقاف التقاط مهام جديدة لهذا الحساب.')
       await reload()
     } catch (cause) {
-      setWorkerError(cause instanceof Error ? cause.message : 'تعذّر إيقاف العامل.')
-    } finally { setWorkerBusy(false) }
+      setWorkerStatus(null); setWorkerReceivedAt(null)
+      setWorkerError(cause instanceof Error ? cause.message : 'تعذّر تأكيد إيقاف العامل؛ افحص الحالة.')
+    } finally { workerMutation.current = false; setWorkerBusy(false) }
   }
 
   async function controlTask(task: Task,
@@ -336,26 +376,11 @@ export function AgentTasksPanel() {
   const hasPendingTasks = Boolean(data?.tasks.some((task) =>
     ['queued', 'scheduled', 'running', 'validating'].includes(task.status)))
   useEffect(() => {
-    if (!hasPendingTasks) return
-    let refreshing = false
-    const interval = setInterval(async () => {
-      if (refreshing || busy || document.visibilityState !== 'visible') return
-      refreshing = true
-      try {
-        const next = await loadResponse<ResponseData>(
-          await fetch('/api/agent-tasks', { cache: 'no-store' }),
-        )
-        setData(next)
-      } catch (error) {
-        // Manual refresh continues to display detailed errors. Avoid
-        // clearing form input or spamming toasts during background polling.
-        console.warn('[Agent Tasks] background status refresh failed', error)
-      } finally {
-        refreshing = false
-      }
-    }, 15_000)
-    return () => clearInterval(interval)
-  }, [hasPendingTasks, busy])
+    const interval = window.setInterval(() => {
+      if (!busy && document.visibilityState === 'visible') void reload(true)
+    }, hasPendingTasks ? 15_000 : 30_000)
+    return () => window.clearInterval(interval)
+  }, [hasPendingTasks, busy, reload])
 
   const connections = data?.connections ?? []
   const available = connections.filter((c) => c.ready && !c.archived)
@@ -367,7 +392,7 @@ export function AgentTasksPanel() {
   const agentCanUseOpenWA = selectedAgent?.coverageVersions.includes(2) === true
   const maxManualContacts = Math.max(1, Math.min(20, selectedAgent?.maxManualTargets ?? 1))
 
-  const canCreate = !busy && data?.outboundDeliveryEnabled === true &&
+  const canCreate = !busy && catalogFresh && data?.outboundDeliveryEnabled === true &&
     Boolean(agentId) && Boolean(requestId) && Boolean(selectedConnection) &&
     currentReady && agentCanUseCoverage &&
     selectedContactIds.length > 0 &&
@@ -527,6 +552,10 @@ export function AgentTasksPanel() {
       {error ? <p role="alert" className="rounded-md border border-destructive/50 p-3 text-sm text-destructive">{error}</p> : null}
       {success ? <p role="status" className="rounded-md border p-3 text-sm">{success}</p> : null}
 
+      <TaskOperationsSummary catalog={catalogFresh ? data : null} worker={workerStatus}
+        refreshing={loading || workerBusy} onRefresh={() => { void reload(); void scanWorker() }}
+        onSchedules={onOpenSchedules} />
+      {!catalogFresh && data ? <p role="status" className="text-sm text-muted-foreground">بيانات قائمة المهام قديمة أو غير مؤكدة؛ حدّثها قبل إنشاء مهمة.</p> : null}
       <Card>
         <CardHeader><CardTitle className="text-base">سياسات المهام والموافقات</CardTitle></CardHeader>
         <CardContent className="grid gap-3 text-sm sm:grid-cols-2">
@@ -748,7 +777,7 @@ export function AgentTasksPanel() {
                 زر الإيقاف يخص صلاحية التقاط مهام هذا الحساب؛ لا يوقف حاوية Docker ولا يلغي العمل الجاري.
               </p>
             </div>
-          ) : !workerError ? <p className="text-xs text-muted-foreground">جارٍ التحقق من حالة العامل...</p> : null}
+          ) : !workerError ? <p className="text-xs text-muted-foreground">{workerSnapshot ? 'انتهت صلاحية آخر فحص؛ حدّث الحالة.' : 'جارٍ التحقق من حالة العامل...'}</p> : null}
           <div className="flex flex-wrap items-center gap-2">
             {workerStatus?.enabled ? (
               <Button type="button" size="sm" variant="destructive"
@@ -758,7 +787,7 @@ export function AgentTasksPanel() {
               </Button>
             ) : (
               <p className="text-xs text-muted-foreground">
-                العامل موقوف لهذا الحساب؛ الاستئناف يتطلب بوابة تشغيل منضبطة وموافقة مستقلة.
+                {workerStatus?.enabled === false ? 'العامل موقوف لهذا الحساب؛ الاستئناف يتطلب بوابة تشغيل منضبطة وموافقة مستقلة.' : 'حالة العامل غير مؤكدة؛ افحص الحالة أولًا.'}
               </p>
             )}
             <Button type="button" size="sm" variant="outline" disabled={workerBusy}
@@ -781,11 +810,10 @@ export function AgentTasksPanel() {
               <p className="text-xs text-muted-foreground">
                 المعروضة: {data?.tasks.length ?? 0} مهمة
                 {tasksRefreshedAt ? ` · آخر تحديث: ${tasksRefreshedAt}` : ''}
-                {hasPendingTasks ? ' · تحديث تلقائي كل 15 ثانية' : ''}
+                {hasPendingTasks ? ' · تحديث تلقائي كل 15 ثانية' : ' · تحديث تلقائي كل 30 ثانية'}
               </p>
               <p className="text-xs text-muted-foreground">
-                حالة جدولة TEST: {workerStatus?.enabled === false ? 'موقوفة لهذا الحساب'
-                  : workerStatus?.scheduler.state === 'healthy' ? 'نبضات ناجحة حديثًا'
+                نبضات جدولة TEST: {workerStatus?.scheduler.state === 'healthy' ? 'نبضات ناجحة حديثًا'
                   : workerStatus?.scheduler.state === 'stopped' ? 'تنبيه: تأخر النبضات'
                   : workerStatus?.scheduler.state === 'delayed' ? 'تنبيه: تأخر أو تعثر'
                   : 'حالة النبضات غير مؤكدة'}

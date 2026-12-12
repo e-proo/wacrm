@@ -4,6 +4,7 @@ import { supabaseAdmin } from '@/lib/ai/admin-client'
 import { isOpenWATestProject } from '@/lib/whatsapp/transport/guardrails'
 import { evaluateSchedulerPulse } from '@/lib/ai/tasks/scheduler-health'
 import { evaluateAccountTaskReadiness } from '@/lib/ai/tasks/task-readiness'
+import { projectScheduleObservation } from '@/lib/ai/tasks/operations-summary'
 
 export const runtime = 'nodejs'
 const noStore = { 'Cache-Control': 'private, no-store, max-age=0' }
@@ -56,6 +57,7 @@ async function status(accountId: string) {
       killSwitch: observed(policy?.kill_switch),
     }),
     schedulerUnavailable,
+    schedules: schedulerUnavailable ? null : projectScheduleObservation(health),
     tasks: counts,
     outbound: {
       queued: (outbound ?? []).filter(row => row.status === 'reserved').length,

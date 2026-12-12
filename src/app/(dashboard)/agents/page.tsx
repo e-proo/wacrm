@@ -54,7 +54,7 @@ type Tab =
   | 'intents';
 
 export default function AgentsPage() {
-  const { accountId, accountRole } = useAuth();
+  const { accountId, accountRole, user } = useAuth();
   const t = useTranslations('Agents');
   const canViewUsage = accountRole ? canEditSettings(accountRole) : false;
   const [tab, setTab] = useState<Tab>('playground');
@@ -214,7 +214,7 @@ export default function AgentsPage() {
 
           {canSeeMultiAgent && (
             <TabsContent value="tasks" className="mt-4">
-              <AgentTasksPanel />
+              {accountId && user ? <AgentTasksPanel key={accountId + ':' + user.id} onOpenSchedules={() => setTab('schedules')} /> : null}
             </TabsContent>
           )}
 

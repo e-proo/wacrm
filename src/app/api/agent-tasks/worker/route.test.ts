@@ -29,6 +29,7 @@ beforeEach(() => {
         runnerLastSucceededAt: new Date(Date.now()-4000).toISOString(),
         runnerLastStartedAt: new Date(Date.now()-4000).toISOString(),
         runnerTickCount:123,runnerConsecutiveFailures:0,runnerLastResult:'success',
+        enabledSchedules:2,backlog:3,backlogCap:100,dead:0,staleClaims:0,dueLagSeconds:12,
       }, error:null})
     }
     if (name === 'set_agent_task_worker_enabled') {
@@ -66,6 +67,7 @@ describe('OW14-W04 tenant-safe worker status', () => {
       accountReadiness:{state:'attention_required',workerEnabled:false,outboundEnabled:false,killSwitch:false,
         reasons:['account_worker_disabled','account_outbound_disabled']},
       scheduler:{state:'healthy',tickCount:123,source:'shared_test_database_heartbeat'},
+      schedules:{enabledSchedules:2,backlog:3,backlogCap:100,dead:0,staleClaims:0,dueLagSeconds:12},
       tasks:{queued:1},
       outbound:{queued:1,inFlight:1,reconciliation:1},
     })
@@ -105,6 +107,7 @@ describe('OW14-W04 tenant-safe worker status', () => {
     expect(result.status).toBe(200)
     const body = await result.json()
     expect(body.schedulerUnavailable).toBe(true)
+    expect(body.schedules).toBeNull()
     expect(body.scheduler.state).toBe('missing')
     expect(stubs.rpc).toHaveBeenCalledWith('set_agent_task_worker_enabled',{
       p_account_id:accountId,p_actor_user_id:userId,p_enabled:false,
