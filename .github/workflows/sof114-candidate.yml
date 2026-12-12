@@ -53,10 +53,31 @@ jobs:
       - uses: supabase/setup-cli@v1
         with:
           version: 2.113.0
+      - name: Isolate checked-in Supabase link metadata (runner only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${GITHUB_ACTIONS:-}" = true
+          test -n "${RUNNER_TEMP:-}" && test -d "$RUNNER_TEMP"
+          # The repository tracks .temp link metadata. Move it out of the
+          # disposable checkout without reading its values or changing Git.
+          if [[ -e supabase/.temp || -L supabase/.temp ]]; then
+            quarantine=$(mktemp -d "$RUNNER_TEMP/sof114-link.XXXXXXXX")
+            mv -- supabase/.temp "$quarantine/"
+            echo 'Checked-in Supabase metadata isolated from CLI workdir'
+          fi
+          test ! -e supabase/.temp/project-ref
+          test ! -e supabase/.temp/linked-project.json
+          test -z "$(git status --porcelain -- supabase/migrations)"
       - name: Replay existing migrations on disposable runner database
         run: |
+          set -euo pipefail
+          test ! -e supabase/.temp/project-ref
+          test ! -e supabase/.temp/linked-project.json
           supabase db start
           supabase db reset --local --no-seed
+          test ! -e supabase/.temp/project-ref
+          test ! -e supabase/.temp/linked-project.json
       - name: Rehearse SOF-114A migration promotion (disposable loopback only)
         shell: bash
         run: bash plans/sof-114/runtime-settings-migration-rehearsal.sh
