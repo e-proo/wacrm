@@ -443,7 +443,8 @@ export function AgentTasksPanel({ onOpenSchedules,workspace }: { onOpenSchedules
     whatsappConnectionId:selectedConnection === 'latest' ? null : selectedConnection,
     selectedContactIds,maxTargets:selectedContactIds.length,maxAttemptsPerTarget:maxAttempts,
   }
-  const scopeFingerprint = coverageSubmissionFingerprint(payload)
+  // Published revision changes invalidate the preflight and final acknowledgement.
+  const scopeFingerprint = JSON.stringify([coverageSubmissionFingerprint(payload),selectedAgent?.publishedRevisionId??null])
   const currentPreview=preview?.scope===scopeFingerprint && isFreshObservation(preview.receivedAt,clock) ? preview.value : null
   const previewAllowsQueue=permitsQueueReview(currentPreview,selectedContactIds)
   const canCreate = !pending && !workspaceState.schedulePending && Boolean(selectedAgent?.publishedRevisionId) && !busy && !evidenceBusy && !previewBusy && formStep === 4 && formReview.canSubmit && previewAllowsQueue && reviewedScope === scopeFingerprint
