@@ -361,3 +361,5 @@ This file is the canonical place for important findings that are **outside the s
 - SOF-108A (2026-12-12): SOF-107D 1e77416 all CI green. Task V2 parent/contact scoped resolver, recorded reservation-to-Inbox membership link under existing TEST scoped gate. No new send route; SOF-95/100 remain open. See integration README.
 
 - SOF-108B: recorded reply timestamp and target human pause projected independently of outbound status. Existing parent-wide takeover and canonical/legacy routing limits remain NOTE-021; no new routing activation.
+
+- SOF-109A (2026-12-12): TEST-only read profiling found a repeated expensive evidence lookup for a canonical review receipt already ineligible due to non-null processing_error (393.281 ms / 2,255 shared hits); materialized cheap-prefilter plan skips the evidence function (0.240 ms / 8 hits). Added additive migration 249 and SQL contract smoke; no hosted apply. One review receipt continues to block 28 pending receipts on that route pending operator disposition; no worker/provider action.
