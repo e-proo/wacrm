@@ -57,13 +57,16 @@ jobs:
         run: |
           supabase db start
           supabase db reset --local --no-seed
+      - name: Rehearse SOF-114A migration promotion (disposable loopback only)
+        shell: bash
+        run: bash plans/sof-114/runtime-settings-migration-rehearsal.sh
       - name: Verify candidate only on loopback PostgreSQL (no hosted database)
         shell: bash
         run: |
           set -euo pipefail
           db='postgresql://postgres:postgres@127.0.0.1:54322/postgres'
           bash -n plans/sof-114/runtime-settings-races.sh
-          psql -X -v ON_ERROR_STOP=1 "$db" -1 -f plans/sof-114/runtime-settings-candidate.sql
+          # A is already applied once by the CLI rehearsal above.
           psql -X -v ON_ERROR_STOP=1 "$db" -1 -f plans/sof-114/runtime-settings-fixture.sql
           a=$(psql -X -qAt -v ON_ERROR_STOP=1 "$db" -c "select account_id from public.profiles where user_id='00000000-0000-4000-8000-000000001141'")
           b=$(psql -X -qAt -v ON_ERROR_STOP=1 "$db" -c "select account_id from public.profiles where user_id='00000000-0000-4000-8000-000000001142'")
@@ -95,3 +98,9 @@ jobs:
       - name: Pinned SOF-103 and SOF-104 SQL integration (loopback only)
         shell: bash
         run: bash plans/sof-114/integrated-sql-verification.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sof114-runtime-migration-REVIEW-ONLY
+          path: sof114-migration-review/
+          if-no-files-found: error
+          retention-days: 7
