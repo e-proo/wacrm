@@ -91,3 +91,6 @@ Exact 297be4e application and migrations passed; candidate run 49031671863 job 1
 
 ### Rehearsal preflight root cause (run 49032243719)
 Job 150818727792 verified CLI 2.113.0 and failed explicitly at the linked-project guard before any migration generation: `Linked project reference present; refusing to run`. Exact Git tree confirms tracked `supabase/.temp/project-ref` and `linked-project.json` plus other CLI cache metadata; values not read. Correct the disposable candidate workflow by quarantining the entire .temp directory under RUNNER_TEMP before any database CLI command; assert both link files absent before and after local replay, and preserve the existing rehearsal guard and migration tree. No source metadata deleted, no hosted connection, no change to candidate SQL or tests. The checked-in CLI metadata remains separate repository hygiene debt: audit and remove from tracking with owner review, never print values. New CI must confirm local replay and all security tests.
+
+### Verified rehearsal and rollout review
+Exact 05b3e6e all three CI green. See [controlled TEST rollout review](TEST_ROLLOUT_REVIEW.md) for pinned evidence, ledger mapping, compatibility gates and read-only preflight result. TEST observation is blocked by an outbound-enabled policy and stale inbound claimed Run. No hosted migration authorized or applied.
