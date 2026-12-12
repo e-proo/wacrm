@@ -18,6 +18,7 @@ import {
   RuntimeCircuitOpenError,
 } from './circuit-breaker'
 import { reserveRuntimeBudget, releaseRuntimeBudget, RuntimeBudgetError } from './runtime-budget'
+import type { InboundRunClaim } from './inbound-run-claim'
 import { CURRENT_PLATFORM_REGISTRY, getCurrentPlatformTool } from '../tools/platform/current-domain-registry'
 import {
   coverageRegionIdsFromArgs,
@@ -69,6 +70,7 @@ export interface AgentLoopInput {
   simulation?: boolean
   /** Optional inbound generation checkpoint, not an atomic effect fence. */
   isExecutionCurrent?: () => Promise<boolean>
+  inboundClaim?: InboundRunClaim
 }
 
 export interface AgentLoopResult {
@@ -106,6 +108,7 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<AgentLoopResu
   const auditCalls: AgentLoopResult['toolCalls'] = []
   let inputTokens = 0
   let outputTokens = 0
+  let budgetReserved = false
   const assertExecutionCurrent = async () => {
     if (input.isExecutionCurrent && !await input.isExecutionCurrent()) throw new Error('AGENT_RUN_CLAIM_LOST')
   }
@@ -373,12 +376,14 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<AgentLoopResu
         db,
         accountId,
         runId,
+        inboundClaim: input.inboundClaim,
         estimatedInputTokens: Math.ceil(
           (systemPrompt.length + input.messages.reduce((n, m) => n + m.content.length, 0)) / 4,
         ),
         estimatedOutputTokens:
           (revision.maxOutputTokens ?? MAX_OUTPUT_TOKENS) * Math.max(1, maxRounds + 1),
       })
+      budgetReserved = true
     } catch (err) {
       if (err instanceof RuntimeBudgetError && err.code.endsWith(':handoff')) {
         return {
@@ -763,7 +768,11 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<AgentLoopResu
     console.error('[agent loop] failed:', err)
     return failed(err instanceof Error ? err.message : 'unknown')
   } finally {
-    await releaseRuntimeBudget(db, runId)
+    // Never release an unconfirmed or denied generation-aware reservation.
+    // An uncertain result is retained until its existing expiry.
+    if (!input.inboundClaim || budgetReserved) {
+      await releaseRuntimeBudget(db, runId, input.inboundClaim)
+    }
   }
 
   function failed(error: string): AgentLoopResult {

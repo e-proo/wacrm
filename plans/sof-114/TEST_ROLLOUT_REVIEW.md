@@ -36,3 +36,5 @@ See [legacy inbound recovery review](../sof-109/INBOUND_RECOVERY_REVIEW.md). Evi
 SOF-109D2: [review](../sof-109/INBOUND_RECOVERY_REVIEW.md) now includes a paired atomic recovery RPC; require approved database migration before app rollout, no old direct-update fallback. No effect on existing TEST blockers.
 
 SOF-109D3 adds paired review-only inbound generation/settlement candidate and advisory checkpoints. Full external-effect fencing and operator reconciliation remain open; no hosted change.
+
+SOF-109D4 adds review-only inbound Task reply/outcome and budget generation wrappers. Pair after D3; no old application fallback and no hosted changes. Outbound and reconciliation remain gates.

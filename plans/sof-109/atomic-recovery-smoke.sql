@@ -51,6 +51,14 @@ declare
   v_finished boolean;
   v_message uuid;
   v_inbound uuid;
+  v_reply_run uuid;
+  v_reply_inbound uuid:=gen_random_uuid();
+  v_reply_message uuid:=gen_random_uuid();
+  v_old_generation integer;
+  v_new_generation integer;
+  v_budget_error text;
+  v_task_events bigint;
+  v_rpc text;
 begin
   select profile.user_id,profile.account_id
     into strict v_user,v_account
@@ -360,6 +368,97 @@ begin
     RAISE EXCEPTION 'Inbound generation RPC ACL regression';
   END IF;
   RAISE NOTICE 'SOF-109 inbound generation claim, settlement CAS, ACL and audit rollback passed';
+  -- Actual Task reply correlation and same-worker generation change. No sends.
+  UPDATE public.ai_agent_task_targets SET status='awaiting_reply',last_outbound_message_id=v_local_message
+    WHERE account_id=v_account AND task_id=v_task AND id=v_target_ambiguous;
+  INSERT INTO public.messages(id,conversation_id,sender_type,content_type,content_text,status,reply_to_message_id)
+    VALUES(v_reply_inbound,v_conv_ambiguous,'customer','text','Synthetic Task reply','delivered',v_local_message);
+  v_result:=public.correlate_agent_task_inbound_reply(v_account,v_conv_ambiguous,v_reply_inbound,v_local_message,false);
+  IF v_result->>'status' IS DISTINCT FROM 'matched' THEN RAISE EXCEPTION 'Task reply fixture correlation failed: %',v_result->>'status'; END IF;
+  v_reply_run:=(v_result->>'run_id')::uuid;
+  SET LOCAL ROLE service_role;
+  v_old_generation:=public.claim_inbound_agent_run_v1(v_account,v_reply_run,'reused-worker-name',300);
+  IF v_old_generation IS DISTINCT FROM 1 THEN RAISE EXCEPTION 'Task reply initial claim failed'; END IF;
+  v_budget_error:=public.reserve_inbound_run_budget_v1(v_account,v_reply_run,'reused-worker-name',v_old_generation,10,20);
+  RESET ROLE;
+  IF v_budget_error IS NOT NULL THEN RAISE EXCEPTION 'Task reply initial budget denied: %',v_budget_error; END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.ai_runtime_budget_reservations WHERE account_id=v_account AND run_id=v_reply_run AND estimated_input_tokens=10 AND estimated_output_tokens=20) THEN
+    RAISE EXCEPTION 'Initial generation reservation missing';
+  END IF;
+  UPDATE public.ai_agent_runs SET lease_expires_at=now()-interval '1 minute' WHERE account_id=v_account AND id=v_reply_run;
+  IF public.release_inbound_run_budget_v1(v_account,v_reply_run,'reused-worker-name',v_old_generation) THEN
+    RAISE EXCEPTION 'Expired generation released budget';
+  END IF;
+  SET LOCAL ROLE service_role;
+  v_new_generation:=public.claim_inbound_agent_run_v1(v_account,v_reply_run,'reused-worker-name',300);
+  IF v_new_generation IS DISTINCT FROM v_old_generation+1 THEN RAISE EXCEPTION 'Task reply reclaim contract changed'; END IF;
+  v_budget_error:=public.reserve_inbound_run_budget_v1(v_account,v_reply_run,'reused-worker-name',v_new_generation,30,40);
+  RESET ROLE;
+  IF v_budget_error IS NOT NULL THEN RAISE EXCEPTION 'New generation budget denied: %',v_budget_error; END IF;
+  v_budget_error:=public.reserve_inbound_run_budget_v1(v_account,v_reply_run,'reused-worker-name',v_old_generation,99,99);
+  IF v_budget_error IS DISTINCT FROM 'AGENT_RUN_CLAIM_LOST' THEN RAISE EXCEPTION 'Stale generation reserved budget'; END IF;
+  IF public.release_inbound_run_budget_v1(v_account,v_reply_run,'reused-worker-name',v_old_generation)
+     OR public.release_inbound_run_budget_v1(v_other_account,v_reply_run,'reused-worker-name',v_new_generation) THEN
+    RAISE EXCEPTION 'Stale or cross-account budget release accepted';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.ai_runtime_budget_reservations WHERE account_id=v_account AND run_id=v_reply_run AND estimated_input_tokens=30 AND estimated_output_tokens=40) THEN
+    RAISE EXCEPTION 'New generation budget changed by stale worker';
+  END IF;
+  INSERT INTO public.messages(id,conversation_id,sender_type,content_type,content_text,status,ai_agent_run_id)
+    VALUES(v_reply_message,v_conv_ambiguous,'bot','text','Synthetic Task response','sent',v_reply_run);
+  SELECT count(*) INTO v_task_events FROM public.ai_agent_task_events WHERE account_id=v_account AND run_id=v_reply_run;
+  IF public.record_agent_task_target_outcome_fenced_v1(v_account,v_reply_run,'reused-worker-name',v_old_generation,'declined','stale')
+     OR public.complete_agent_task_reply_turn_fenced_v1(v_account,v_reply_run,'reused-worker-name',v_old_generation,v_reply_message)
+     OR public.record_agent_task_target_outcome_fenced_v1(v_other_account,v_reply_run,'reused-worker-name',v_new_generation,'declined','wrong account')
+     OR public.complete_agent_task_reply_turn_fenced_v1(v_account,v_reply_run,'wrong-owner',v_new_generation,v_reply_message) THEN
+    RAISE EXCEPTION 'Stale or cross-account Task reply mutation accepted';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.ai_agent_task_targets WHERE account_id=v_account AND id=v_target_ambiguous AND status='replied')
+     OR (SELECT count(*) FROM public.ai_agent_task_events WHERE account_id=v_account AND run_id=v_reply_run)<>v_task_events THEN
+    RAISE EXCEPTION 'Denied Task reply changed target or audit';
+  END IF;
+  SET LOCAL ROLE service_role;
+  v_finished:=public.complete_agent_task_reply_turn_fenced_v1(v_account,v_reply_run,'reused-worker-name',v_new_generation,v_reply_message);
+  RESET ROLE;
+  IF v_finished IS DISTINCT FROM true THEN RAISE EXCEPTION 'Current Task reply completion denied'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.ai_agent_task_targets WHERE account_id=v_account AND id=v_target_ambiguous AND status='awaiting_reply' AND last_outbound_message_id=v_reply_message)
+     OR (SELECT count(*) FROM public.ai_agent_task_events WHERE account_id=v_account AND run_id=v_reply_run)<>v_task_events+1 THEN
+    RAISE EXCEPTION 'Current reply state/audit regression';
+  END IF;
+  SET LOCAL ROLE service_role;
+  v_finished:=public.record_agent_task_target_outcome_fenced_v1(v_account,v_reply_run,'reused-worker-name',v_new_generation,'declined','synthetic outcome');
+  RESET ROLE;
+  IF v_finished IS DISTINCT FROM true THEN RAISE EXCEPTION 'Current Task outcome denied'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.ai_agent_task_targets WHERE account_id=v_account AND id=v_target_ambiguous AND status='completed')
+     OR (SELECT count(*) FROM public.ai_agent_task_events WHERE account_id=v_account AND run_id=v_reply_run)<>v_task_events+2 THEN
+    RAISE EXCEPTION 'Current outcome state/audit regression';
+  END IF;
+  -- Existing terminal target semantics: completing an already terminal target
+  -- is a no-op and cannot resurrect it.
+  v_finished:=public.complete_agent_task_reply_turn_fenced_v1(v_account,v_reply_run,'reused-worker-name',v_new_generation,v_reply_message);
+  IF v_finished IS DISTINCT FROM true THEN RAISE EXCEPTION 'Terminal target idempotent contract changed'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.ai_agent_task_targets WHERE account_id=v_account AND id=v_target_ambiguous AND status='completed')
+     OR (SELECT count(*) FROM public.ai_agent_task_events WHERE account_id=v_account AND run_id=v_reply_run)<>v_task_events+2 THEN
+    RAISE EXCEPTION 'Terminal target resurrected or duplicated audit';
+  END IF;
+  SET LOCAL ROLE service_role;
+  v_finished:=public.release_inbound_run_budget_v1(v_account,v_reply_run,'reused-worker-name',v_new_generation);
+  RESET ROLE;
+  IF v_finished IS DISTINCT FROM true THEN RAISE EXCEPTION 'Current budget release denied'; END IF;
+  IF EXISTS (SELECT 1 FROM public.ai_runtime_budget_reservations WHERE account_id=v_account AND run_id=v_reply_run) THEN
+    RAISE EXCEPTION 'Current reservation not released';
+  END IF;
+  FOREACH v_rpc IN ARRAY ARRAY[
+    'public.reserve_inbound_run_budget_v1(uuid,uuid,text,integer,integer,integer)',
+    'public.release_inbound_run_budget_v1(uuid,uuid,text,integer)',
+    'public.record_agent_task_target_outcome_fenced_v1(uuid,uuid,text,integer,text,text)',
+    'public.complete_agent_task_reply_turn_fenced_v1(uuid,uuid,text,integer,uuid)'
+  ] LOOP
+    IF has_function_privilege('anon',v_rpc,'EXECUTE') OR has_function_privilege('authenticated',v_rpc,'EXECUTE')
+       OR NOT has_function_privilege('service_role',v_rpc,'EXECUTE') THEN RAISE EXCEPTION 'Fenced effect ACL mismatch: %',v_rpc; END IF;
+  END LOOP;
+  RAISE NOTICE 'SOF-109 Task reply and budget generation fencing passed';
+
 
 END
 $$;

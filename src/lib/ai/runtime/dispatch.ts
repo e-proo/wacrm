@@ -6,7 +6,7 @@ import { engineSendText } from '@/lib/automations/meta-send'
 import { OpenWAPreDispatchDenied } from '@/lib/whatsapp/transport/guardrails'
 import { deliverActiveBusinessEventNotifications } from '@/lib/services/platform/business-event-delivery'
 import { loadAccountRuntimePolicy } from './runtime-policy'
-import { claimInboundRun, isInboundRunClaimCurrent, finishInboundRun } from './inbound-run-claim'
+import { claimInboundRun, isInboundRunClaimCurrent, finishInboundRun, inboundRunClaimArgs } from './inbound-run-claim'
 import { canonicalizeE164 } from './phone-e164'
 import {
   loadAgentExecutionRevision,
@@ -500,12 +500,13 @@ async function executeAgentRun(
         trustedAdminIdentityId: trustedAdmin?.id ?? null,
         trustedAdminCapabilities: trustedAdmin?.allowedCapabilities ?? [],
         isExecutionCurrent: isCurrent,
+        inboundClaim: claim,
       })
 
   if (!await isCurrent()) return 'lost'
   if (decision.taskReply && execution.taskOutcome) {
-    const outcomeState = await db.rpc('record_agent_task_target_outcome', {
-      p_run_id: runId,
+    const outcomeState = await db.rpc('record_agent_task_target_outcome_fenced_v1', {
+      ...inboundRunClaimArgs(claim),
       p_outcome: execution.taskOutcome.outcome,
       p_detail: execution.taskOutcome.detail,
     })
@@ -669,8 +670,8 @@ async function executeAgentRun(
 
   if (!await isCurrent()) return 'lost'
   if (decision.taskReply) {
-    const taskReplyState = await db.rpc('complete_agent_task_reply_turn', {
-      p_run_id: runId,
+    const taskReplyState = await db.rpc('complete_agent_task_reply_turn_fenced_v1', {
+      ...inboundRunClaimArgs(claim),
       p_local_message_id: sent.local_message_id,
     })
     if (taskReplyState.error || taskReplyState.data !== true) {

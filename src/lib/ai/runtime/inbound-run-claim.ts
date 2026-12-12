@@ -7,7 +7,7 @@ export type InboundRunClaim = Readonly<{
   attempt: number
 }>
 
-function claimArgs(claim: InboundRunClaim) {
+export function inboundRunClaimArgs(claim: InboundRunClaim) {
   return { p_account_id: claim.accountId, p_run_id: claim.runId,
     p_worker_id: claim.workerId, p_attempt: claim.attempt }
 }
@@ -25,7 +25,7 @@ export async function claimInboundRun(
 
 /** Advisory checkpoint only; the effect owner must enforce its own atomic fence. */
 export async function isInboundRunClaimCurrent(db: SupabaseClient, claim: InboundRunClaim): Promise<boolean> {
-  const { data, error } = await db.rpc('is_inbound_agent_run_claim_current_v1', claimArgs(claim))
+  const { data, error } = await db.rpc('is_inbound_agent_run_claim_current_v1', inboundRunClaimArgs(claim))
   return !error && data === true
 }
 
@@ -37,7 +37,7 @@ export async function finishInboundRun(
   db: SupabaseClient, claim: InboundRunClaim, result: InboundRunOutcome,
 ): Promise<boolean> {
   const { data, error } = await db.rpc('finish_inbound_agent_run_v1', {
-    ...claimArgs(claim), p_outcome: result.outcome,
+    ...inboundRunClaimArgs(claim), p_outcome: result.outcome,
     p_error_code: result.outcome === 'succeeded' ? null : result.errorCode ?? null,
     p_message_id: result.outcome === 'succeeded' ? result.messageId : null,
     p_input_tokens: result.outcome === 'succeeded' ? result.inputTokens : null,

@@ -4,6 +4,7 @@ import { CURRENT_AGENT_TASK_PLATFORM } from '../tasks/current-platform'
 import { authorizeStoredAgentTask } from '../tasks/capability-policy'
 import type { AgentTaskTargetOutcomeObservation } from '../tasks/target-outcome-observation'
 import { runAgentLoop, type AgentLoopResult } from './agent-loop'
+import type { InboundRunClaim } from './inbound-run-claim'
 import {
   assertRuntimeCircuitClosed,
   RuntimeCircuitOpenError,
@@ -198,6 +199,7 @@ export async function runClaimedAgentExecution(input: {
   trustedAdminCapabilities?: ReadonlyArray<string>
   contextMessages?: ReadonlyArray<ChatMessage>
   isExecutionCurrent?: () => Promise<boolean>
+  inboundClaim?: InboundRunClaim
 }): Promise<AgentExecutionResult> {
   const db = supabaseAdmin()
   const { context, revision } = input
@@ -344,6 +346,7 @@ export async function runClaimedAgentExecution(input: {
       : null,
     simulation: context.mode === 'simulation',
     isExecutionCurrent: input.isExecutionCurrent,
+    inboundClaim: input.inboundClaim,
   })
 
   console.info(
