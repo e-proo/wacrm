@@ -1,3 +1,9 @@
+-- REFERENCE SNAPSHOT ONLY — NOT A SUPABASE CLI MIGRATION.
+-- Supabase CLI migration history uses 14-digit timestamp prefixes. This
+-- numeric file is retained for review/reference only; it is not applied by
+-- `supabase db reset` or `supabase db push`. Do not infer TEST/Production
+-- application from this file; use the timestamped ledger migrations instead.
+
 -- SOF-103 evidence-only migration. CLI-created file 20261209002232 was renamed
 -- to 245 to follow the mixed-version repository order (after 244).
 -- No hosted deployment before clean replay and security review.
