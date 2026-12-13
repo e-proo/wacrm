@@ -286,9 +286,9 @@ BEGIN
     pg_get_functiondef('public.begin_normal_test_agent_task_dispatch_v1(uuid,uuid,uuid,text,uuid,uuid,uuid,uuid,uuid,bytea)'::regprocedure))=0 THEN
     RAISE EXCEPTION 'SOF104 Normal TEST final dispatch does not use the cutover fence';
   END IF;
-  IF NOT (SELECT prosecdef FROM pg_proc
+  IF (SELECT prosecdef FROM pg_proc
       WHERE oid='wacrm_internal.agent_task_outbound_cutover_enabled_v1(uuid)'::regprocedure) THEN
-    RAISE EXCEPTION 'SOF104 policy helper must be SECURITY DEFINER';
+    RAISE EXCEPTION 'SOF104 policy helper must remain SECURITY INVOKER';
   END IF;
   IF NOT has_function_privilege('service_role',
       'wacrm_internal.agent_task_outbound_cutover_enabled_v1(uuid)','EXECUTE')
@@ -297,6 +297,16 @@ BEGIN
      OR has_function_privilege('anon',
       'wacrm_internal.agent_task_outbound_cutover_enabled_v1(uuid)','EXECUTE') THEN
     RAISE EXCEPTION 'SOF104 helper grants are not service-role-only';
+  END IF;
+  IF NOT has_column_privilege('service_role','public.ai_runtime_policies','account_id','SELECT')
+     OR NOT has_column_privilege('service_role','public.ai_runtime_policies','outbound_task_delivery_enabled','SELECT')
+     OR NOT has_column_privilege('service_role','public.ai_agent_scope_controls','account_id','SELECT')
+     OR NOT has_column_privilege('service_role','public.ai_agent_scope_controls','scope_type','SELECT')
+     OR NOT has_column_privilege('service_role','public.ai_agent_scope_controls','scope_key','SELECT')
+     OR NOT has_column_privilege('service_role','public.ai_agent_scope_controls','is_enabled','SELECT')
+     OR has_table_privilege('service_role','public.ai_runtime_policies','SELECT')
+     OR has_table_privilege('service_role','public.ai_agent_scope_controls','SELECT') THEN
+    RAISE EXCEPTION 'SOF104 helper read grants must be minimal and column-scoped';
   END IF;
 END
 $verify$;
