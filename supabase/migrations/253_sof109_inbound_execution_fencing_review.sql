@@ -1,3 +1,9 @@
+-- REFERENCE SNAPSHOT ONLY — NOT A SUPABASE CLI MIGRATION.
+-- Supabase CLI migration history uses 14-digit timestamp prefixes. This
+-- numeric file is retained for review/reference only; it is not applied by
+-- `supabase db reset` or `supabase db push`. Do not infer TEST/Production
+-- application from this file; use the timestamped ledger migrations instead.
+
 -- REVIEW ONLY, paired with inbound dispatch. Depends on the approved claim fence.
 -- No new table privileges; all three operations are service-role only.
 CREATE FUNCTION public.claim_inbound_agent_run_v1(
