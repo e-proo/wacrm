@@ -111,9 +111,7 @@ case "${1:-}" in
     verify_files
     verify_ledger
     check 'Missing incremental evidence' test -s "$artifact/incremental-catalog.sha"
-    stage=clean-replay
-    supabase db reset --local --no-seed
-    stage=verify-race-fixture-reset
+    stage=verify-race-fixture-before-reset
     receipt="$RUNNER_TEMP/sof114-race-fixture.txt"
     check 'Missing disposable race fixture receipt' test -s "$receipt"
     mapfile -t race < "$receipt"
@@ -122,16 +120,26 @@ case "${1:-}" in
       [[ "${race[i]}" =~ ^[0-9a-f-]{36}$ ]] || fail 'Invalid disposable fixture UUID'
     done
     [[ "${race[5]}" =~ ^sof103-race-w07-[0-9a-f]{8}$ ]] || fail 'Invalid disposable fixture policy'
-    check 'Disposable race data survived clean reset' test "$(psql -X -qAt -v ON_ERROR_STOP=1 "$db" \
+    race_fixture_absent() {
+      psql -X -qAt -v ON_ERROR_STOP=1 "$db" \
       -v a="${race[0]}" -v b="${race[1]}" -v u="${race[2]}" -v u2="${race[3]}" -v viewer="${race[4]}" -v policy="${race[5]}" <<'SQL'
 SELECT NOT EXISTS (SELECT 1 FROM public.accounts WHERE id IN (:'a'::uuid,:'b'::uuid))
    AND NOT EXISTS (SELECT 1 FROM auth.users WHERE id IN (:'u'::uuid,:'u2'::uuid,:'viewer'::uuid))
    AND NOT EXISTS (SELECT 1 FROM public.whatsapp_openwa_policy_versions WHERE version=:'policy')
-   AND NOT EXISTS (SELECT 1 FROM public.agent_task_recipient_consent_events WHERE account_id IN (:'a'::uuid,:'b'::uuid))
+   AND NOT EXISTS (SELECT 1 FROM wacrm_internal.agent_task_recipient_consent_events WHERE account_id IN (:'a'::uuid,:'b'::uuid))
    AND NOT EXISTS (SELECT 1 FROM wacrm_internal.outreach_suppression_receipts WHERE account_id IN (:'a'::uuid,:'b'::uuid));
 SQL
-    )" = t
-    echo 'Disposable race fixture absent after clean reset: PASS'
+    }
+    # Resolve and execute the exact same schema-qualified query before reset.
+    # Distinguish SQL execution errors from a genuine presence/absence failure.
+    before_reset=$(race_fixture_absent)
+    check 'Expected disposable race fixture missing before reset' test "$before_reset" = f
+    stage=clean-replay
+    supabase db reset --local --no-seed
+    stage=verify-race-fixture-reset
+    after_reset=$(race_fixture_absent)
+    check 'Disposable race data survived clean reset' test "$after_reset" = t
+    echo 'Disposable race fixture present before and absent after clean reset: PASS'
     verify_ledger
     verify_catalog > "$artifact/clean-catalog.sha"
     cmp "$artifact/incremental-catalog.sha" "$artifact/clean-catalog.sha"
