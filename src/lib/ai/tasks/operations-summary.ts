@@ -30,7 +30,7 @@ export function projectScheduleObservation(value: unknown): ScheduleObservation 
 type WorkerObservation = {
   scheduler: {state: string}
   accountReadiness?: {workerEnabled: boolean | null; outboundEnabled: boolean | null; killSwitch: boolean | null}
-  outbound: {inFlight: number; reconciliation?: number}
+  outbound: {queued?: number; inFlight: number; reconciliation?: number}
   truncated: boolean
 }
 export type OperationsState = 'unknown' | 'blocked' | 'paused' | 'degraded' | 'observed'
