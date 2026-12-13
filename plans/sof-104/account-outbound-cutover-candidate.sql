@@ -738,4 +738,3 @@ BEGIN
 END
 $function$;
 
-COMMIT;
