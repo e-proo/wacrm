@@ -177,6 +177,21 @@ describe('SOF-112 preclaim delivery behavior', () => {
     expect(transport.sendText).not.toHaveBeenCalled()
   })
 
+  it('denies a legacy reservation when account cutover is disabled', async () => {
+    mocked.isMarked.mockResolvedValue(false)
+    mocked.rpc.mockImplementation(async (name: string) => {
+      if (name === 'claim_bound_agent_task_outbound_message') {
+        return { data: { claimed: false, reason: 'account_outbound_disabled' }, error: null }
+      }
+      return { data: true, error: null }
+    })
+
+    const result = await deliver()
+
+    expect(result).toMatchObject({ status: 'denied', reason: 'account_outbound_disabled' })
+    expect(transport.sendText).not.toHaveBeenCalled()
+  })
+
   it('finalizes an account cutover denial without provider I/O', async () => {
     mocked.rpc.mockImplementation(async (name: string) => {
       if (name === 'claim_normal_test_agent_task_outbound_message_v1') {
