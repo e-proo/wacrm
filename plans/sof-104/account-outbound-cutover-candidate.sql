@@ -1,9 +1,6 @@
--- SOF-104 candidate only. This is not a numbered Supabase migration.
--- CI replays the numbered migration ledger first, then applies this isolated
--- candidate to a disposable local Postgres database for focused race tests.
--- Generate the eventual numbered migration with the pinned Supabase CLI after
--- review; do not apply this candidate directly to hosted TEST or Production.
-BEGIN;
+-- SOF-104 SQL body. The Migrations workflow copies this content into a
+-- timestamped migration created by the pinned `supabase migration new` CLI.
+-- This source template is not applied directly to hosted TEST or Production.
 
 CREATE OR REPLACE FUNCTION wacrm_internal.agent_task_outbound_cutover_enabled_v1(p_account_id uuid)
 RETURNS boolean
