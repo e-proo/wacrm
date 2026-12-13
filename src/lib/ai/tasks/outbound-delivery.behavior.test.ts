@@ -177,6 +177,27 @@ describe('SOF-112 preclaim delivery behavior', () => {
     expect(transport.sendText).not.toHaveBeenCalled()
   })
 
+  it('finalizes an account cutover denial without provider I/O', async () => {
+    mocked.rpc.mockImplementation(async (name: string) => {
+      if (name === 'claim_normal_test_agent_task_outbound_message_v1') {
+        return { data: { claimed: false, reason: 'account_outbound_disabled' }, error: null }
+      }
+      if (name === 'finalize_normal_test_agent_task_preclaim_denial_v1') {
+        return { data: 'finalized', error: null }
+      }
+      return { data: 'marked', error: null }
+    })
+
+    const result = await deliver()
+
+    expect(result).toMatchObject({ status: 'denied', reason: 'normal_test_preclaim_denied' })
+    expect(mocked.rpc).toHaveBeenCalledWith(
+      'finalize_normal_test_agent_task_preclaim_denial_v1',
+      expect.objectContaining({ p_reason_code: 'account_outbound_disabled' }),
+    )
+    expect(transport.sendText).not.toHaveBeenCalled()
+  })
+
   it('persists reconciliation when the finalizer RPC outcome is unknown', async () => {
     mocked.resolveEvidence.mockResolvedValue('recipient_consent_expired')
     mocked.rpc.mockImplementation(async (name: string) => {
