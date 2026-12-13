@@ -5,6 +5,7 @@ import { OperationStatus, type OperationStatusTone } from '@/components/ui/opera
 import { summarizeTaskOperations, type ScheduleObservation } from '@/lib/ai/tasks/operations-summary'
 
 type Worker = Parameters<typeof summarizeTaskOperations>[0] & {
+  enabled?: boolean
   schedules?: ScheduleObservation | null
   scannedAt: string
   tasks: {queued:number;running:number;paused:number;scheduled:number;validating:number}
