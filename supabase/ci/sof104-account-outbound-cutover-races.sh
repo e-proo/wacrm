@@ -365,8 +365,8 @@ set_cutover_flags true
 race sof104-helper-row-lock-first \
   "BEGIN; SET ROLE service_role; SELECT wacrm_internal.agent_task_outbound_cutover_enabled_v1('$account'::uuid); SELECT pg_sleep(2); COMMIT;" \
   sof104-direct-policy-writer \
-  "BEGIN; UPDATE public.ai_runtime_policies SET outbound_task_delivery_enabled=false,updated_at=clock_timestamp() WHERE account_id='$account'::uuid; UPDATE public.ai_agent_scope_controls SET is_enabled=false,updated_at=clock_timestamp() WHERE account_id='$account'::uuid AND scope_type='channel' AND scope_key='whatsapp'; COMMIT;" \
-  'UPDATE 1'
+  "BEGIN; UPDATE public.ai_runtime_policies SET outbound_task_delivery_enabled=false,updated_at=clock_timestamp() WHERE account_id='$account'::uuid; UPDATE public.ai_agent_scope_controls SET is_enabled=false,updated_at=clock_timestamp() WHERE account_id='$account'::uuid AND scope_type='channel' AND scope_key='whatsapp'; SELECT 'direct_policy_updated'; COMMIT;" \
+  'direct_policy_updated'
 grep -q '^t$' "$tmp/sof104-helper-row-lock-first"
 [[ "$(psql_local -c "SELECT wacrm_internal.agent_task_outbound_cutover_enabled_v1('$account'::uuid)")" == "f" ]]
 
