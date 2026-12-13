@@ -21,6 +21,7 @@ cleanup() {
         WHERE account_id IN ('$account'::uuid,'$account_b'::uuid));" >/dev/null || true
     psql_local -c "DELETE FROM public.whatsapp_connections
       WHERE account_id IN ('$account'::uuid,'$account_b'::uuid);" >/dev/null || true
+    psql_local -c "DELETE FROM public.accounts WHERE id IN ('$account'::uuid,'$account_b'::uuid);" >/dev/null || true
     psql_local -c "DELETE FROM public.whatsapp_openwa_policy_versions WHERE version='$policy_version';" >/dev/null || true
     psql_local -c "UPDATE public.whatsapp_openwa_policy_versions
       SET is_current=true WHERE version='$previous_policy_version';" >/dev/null || true
