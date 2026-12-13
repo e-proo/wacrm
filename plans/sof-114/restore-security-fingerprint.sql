@@ -28,7 +28,9 @@ WITH ns AS (
       CASE WHEN g.grantee=0 THEN 'PUBLIC' ELSE pg_get_userbyid(g.grantee) END,
       g.privilege_type,g.is_grantable)
       ORDER BY pg_get_userbyid(g.grantor),g.grantee,g.privilege_type,g.is_grantable),'[]'::jsonb)
-    FROM aclexplode(o.acl) g) AS grants
+    -- PostgreSQL rejects zero-dimensional empty arrays in aclexplode;
+    -- NULL yields zero rows, preserving the explicit empty grant set.
+    FROM aclexplode(CASE WHEN cardinality(o.acl)>0 THEN o.acl ELSE NULL::aclitem[] END) g) AS grants
  FROM objects o
 )
 SELECT md5(jsonb_agg(to_jsonb(n) ORDER BY kind,identity)::text) FROM normalized n;

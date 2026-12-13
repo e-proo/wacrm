@@ -61,13 +61,21 @@ for(const c of o.cutover_catalog)delete c.acl_md5
 process.stdout.write(JSON.stringify(o)+'\n')
 JS
 }
+stage=acl-normalization-preflight
+check 'ACL normalization regression failed' test "$(sql "$source" < plans/sof-114/restore-acl-smoke.sql)" = t
+echo 'ACL normalization (NULL, empty, default, explicit grant and order): PASS'
 stage=seed-synthetic
 sql "$source" -1 < plans/sof-114/runtime-settings-fixture.sql
 sql "$source" < plans/sof-114/restore-held-fixture.sql
 sql "$source" < plans/sof-114/restore-held-check.sql
+echo 'Synthetic held Run and STOP fixture: PASS'
+stage=source-data-fingerprint
 snapshot "$source" > "$tmp/source.json"
 fixture_hash "$source" > "$tmp/source-fixture.sha"
+stage=source-security-fingerprint
 security_hash "$source" > "$tmp/source-security.sha"
+check 'Invalid source security fingerprint' test "$(wc -c < "$tmp/source-security.sha")" = 33
+echo 'Source data and security fingerprints: PASS'
 stage=dump
 started=$(date +%s)
 adminexec pg_dump --format=custom --dbname="$source" > "$tmp/database.dump"
@@ -75,6 +83,7 @@ dump_seconds=$(($(date +%s)-started))
 check 'Empty dump' test -s "$tmp/database.dump"
 dump_sha=$(sha256sum "$tmp/database.dump" | cut -d' ' -f1)
 dump_bytes=$(wc -c < "$tmp/database.dump")
+echo 'Logical backup archive created: PASS'
 stage=restore
 # Fresh empty DB in the same isolated PG17 cluster. Existing cluster roles
 # are deliberately reused; no role/password changes and no app/worker connects.
@@ -84,16 +93,29 @@ started=$(date +%s)
 adminexec pg_restore --exit-on-error --single-transaction --dbname="$target" < "$tmp/database.dump"
 restore_seconds=$(($(date +%s)-started))
 check 'Dump changed during restore' test "$(sha256sum "$tmp/database.dump" | cut -d' ' -f1)" = "$dump_sha"
-stage=restore-parity
+echo 'Logical archive restoration: PASS'
+stage=restored-data-fingerprint
 snapshot "$target" > "$tmp/restored.json"
 fixture_hash "$target" > "$tmp/restored-fixture.sha"
+stage=restored-security-fingerprint
 security_hash "$target" > "$tmp/restored-security.sha"
-cmp "$tmp/source-security.sha" "$tmp/restored-security.sha"
+check 'Invalid restored security fingerprint' test "$(wc -c < "$tmp/restored-security.sha")" = 33
+check 'Restored ownership/ACL fingerprint differs' cmp "$tmp/source-security.sha" "$tmp/restored-security.sha"
+echo 'Normalized ownership and grant parity: PASS'
+stage=restored-snapshot-parity
 restore_snapshot "$tmp/source.json" > "$tmp/source-normalized.json"
 restore_snapshot "$tmp/restored.json" > "$tmp/restored-normalized.json"
-cmp "$tmp/source-normalized.json" "$tmp/restored-normalized.json"
+# Report only differing top-level field names, never raw snapshots.
+node --input-type=module - "$tmp/source-normalized.json" "$tmp/restored-normalized.json" <<'JS'
+import {readFileSync} from 'node:fs'
+import {isDeepStrictEqual} from 'node:util'
+const [a,b]=process.argv.slice(2).map(p=>JSON.parse(readFileSync(p,'utf8')))
+const differences=[...new Set([...Object.keys(a),...Object.keys(b)])].filter(k=>!isDeepStrictEqual(a[k],b[k]))
+if(differences.length){console.error('Restore snapshot mismatch: '+differences.join(', '));process.exit(1)}
+JS
 cmp "$tmp/source-fixture.sha" "$tmp/restored-fixture.sha"
 sql "$target" < plans/sof-114/restore-held-check.sql
+echo 'Restored data, catalog and held replay check: PASS'
 stage=restored-abd
 # Apply exact candidate SQL only to the disposable restore DB, never the source.
 # This is behavior rehearsal, not migration ledger promotion.
@@ -121,6 +143,7 @@ assert.equal(after.paired_release_rpcs.find(x=>x.name==='outreach_suppression').
 JS
 # Existing policy/held Run must survive a legitimate settings patch.
 # All modifications here roll back; no activation or real transport.
+stage=restored-runtime-patch
 sql "$target" <<'SQL'
 BEGIN;
 SET LOCAL ROLE service_role;
@@ -138,6 +161,7 @@ END
 $check$;
 ROLLBACK;
 SQL
+stage=restored-task-run-smoke
 sql "$target" < plans/sof-114/task-run-control-smoke.sql
 sql "$target" < plans/sof-114/restore-held-check.sql
 snapshot "$target" > "$tmp/after-smokes.json"
