@@ -20,3 +20,6 @@ The actual current TEST baseline passed the comparator; synthetic stage series A
 
 ## Operator evidence still required
 Record authorized scope and approver, exact local/deployed app and worker revision, stopped ingress and process evidence, no in-flight external effects, backup/restore reference and restore test result, explicit policy and held-Run decisions. Use existing [maintenance checkpoint](../ops-simple-integration/TEST_MAINTENANCE_CHECKPOINT.md) and [reconciliation protocol](../sof-109/RECOVERY_RECONCILIATION_REVIEW.md). No missing evidence can be inferred from this comparator.
+
+## 2026-12-13 — isolated recovery drill preparation
+Exact 0d2a2a0 CI all green. Added [synthetic logical restore drill](RESTORE_DRILL.md) before A/B/D, independent hosted restore/backup evidence still required; no durable allocation or authorization.

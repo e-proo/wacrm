@@ -49,6 +49,7 @@ jobs:
         run: |
           set -euo pipefail
           bash -n plans/sof-114/integrated-migration-rehearsal.sh
+          bash -n plans/sof-114/restore-drill.sh
           bash -n plans/sof-114/integrated-sql-verification.sh
           bash -n plans/sof-114/disposable-race-cleanup.sh
           bash -n plans/sof-109/inbox-rpc-benchmark.sh
@@ -119,6 +120,15 @@ jobs:
           diff -r sof109-recovery-only-review "$RUNNER_TEMP/sof109-recovery-verified-download"
           cmp sof109-recovery-only-review/incremental-catalog.sha sof109-recovery-only-review/clean-catalog.sha
           for f in "$RUNNER_TEMP/sof109-recovery-verified-download/migrations/"*.sql; do cmp "$f" "supabase/migrations/$(basename "$f")"; done
+      - name: Rehearse synthetic backup restore and A/B/D on separate local database
+        shell: bash
+        run: bash plans/sof-114/restore-drill.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sof114-restore-evidence-SYNTHETIC-ONLY
+          path: sof114-restore-review/
+          if-no-files-found: error
+          retention-days: 7
       - name: Capture unchanged suppression catalog before A/B/D (loopback only)
         shell: bash
         run: bash plans/sof-114/integrated-migration-rehearsal.sh capture-abd-baseline
