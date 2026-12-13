@@ -34,6 +34,13 @@ BEGIN
     (account_id,provider,channel_id,connection_id,session_snapshot,evidence_kind,evidence_ref,verified_at,valid_from)
     VALUES(b,'openwa',channel_b,conn_b,'sof103-ci-b','authenticated_openwa_status','synthetic-ci',t,t)
     RETURNING id INTO member_b;
+  INSERT INTO public.ai_agent_scope_controls(
+    account_id,scope_type,scope_key,is_enabled,
+    daily_run_limit,daily_target_limit,daily_message_limit,created_by
+  ) VALUES(a,'channel','whatsapp',true,1000,1000,1000,owner_a)
+  ON CONFLICT(account_id,scope_type,scope_key) DO UPDATE SET
+    is_enabled=true,daily_run_limit=1000,daily_target_limit=1000,
+    daily_message_limit=1000,updated_at=clock_timestamp();
   PERFORM set_config('sof103.a',a::text,true);
   PERFORM set_config('sof103.b',b::text,true);
   PERFORM set_config('sof103.owner_a',owner_a::text,true);
