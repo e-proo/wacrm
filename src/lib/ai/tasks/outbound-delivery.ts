@@ -173,7 +173,7 @@ export async function deliverAgentTaskOutboundReservation(input: {
       'recipient_consent_required','recipient_consent_expired','recipient_consent_revoked',
       'recipient_identity_unverified','recipient_consent_unavailable',
       'normal_test_consent_revision_changed','suppressed','connection_unbound',
-      'connection_preflight_failed','runtime_circuit_open',
+      'connection_preflight_failed','runtime_circuit_open','account_outbound_disabled',
     ])
     if (!knownReasons.has(reason)) {
       await persistUnknownPreclaimState('normal_test_preclaim_state_unconfirmed', reason)
