@@ -9,6 +9,8 @@ psql_local() { psql "$db" -X -qAt -v ON_ERROR_STOP=1 "$@"; }
 cleanup() {
   if [[ -n "${account:-}" ]]; then
     psql_local -c "DELETE FROM wacrm_internal.agent_task_normal_test_reservations WHERE account_id='$account'::uuid;
+      DELETE FROM wacrm_internal.agent_task_normal_test_scope WHERE account_id='$account'::uuid;
+      DELETE FROM wacrm_internal.agent_task_recipient_consent_events WHERE account_id='$account'::uuid;
       DELETE FROM public.ai_agent_task_outbound_messages WHERE account_id='$account'::uuid;" >/dev/null || true
     psql_local -c "DELETE FROM public.whatsapp_openwa_activation_state WHERE account_id='$account'::uuid;
       DELETE FROM public.whatsapp_openwa_activation_audit WHERE account_id='$account'::uuid;
