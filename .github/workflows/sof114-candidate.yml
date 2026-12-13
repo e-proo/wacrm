@@ -6,6 +6,7 @@ on:
     paths:
       - 'plans/sof-114/**'
       - 'plans/sof-109/**'
+      - 'supabase/migrations/25[1-5]_sof109_*.sql'
       - 'src/lib/ai/runtime/recovery*.ts'
       - 'src/lib/ai/runtime/inbound-run-claim*.ts'
       - 'src/lib/ai/runtime/runtime-budget*.ts'
@@ -96,7 +97,7 @@ jobs:
           supabase db reset --local --no-seed
           test ! -e supabase/.temp/project-ref
           test ! -e supabase/.temp/linked-project.json
-      - name: Rehearse independent recovery bundle from 250 (without SOF-114 candidates)
+      - name: Verify tracked recovery 251-255 incremental upgrade from 250 and clean replay
         shell: bash
         run: bash plans/sof-109/recovery-only-rehearsal.sh
       - uses: actions/upload-artifact@v4
@@ -105,6 +106,17 @@ jobs:
           path: sof109-recovery-only-review/
           if-no-files-found: error
           retention-days: 7
+      - uses: actions/download-artifact@v4
+        with:
+          name: sof109-recovery-only-REVIEW-ONLY
+          path: ${{ runner.temp }}/sof109-recovery-verified-download
+      - name: Verify downloaded tracked recovery evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          diff -r sof109-recovery-only-review "$RUNNER_TEMP/sof109-recovery-verified-download"
+          cmp sof109-recovery-only-review/incremental-catalog.sha sof109-recovery-only-review/clean-catalog.sha
+          for f in "$RUNNER_TEMP/sof109-recovery-verified-download/migrations/"*.sql; do cmp "$f" "supabase/migrations/$(basename "$f")"; done
       - name: Rehearse SOF-114A migration promotion (disposable loopback only)
         shell: bash
         run: bash plans/sof-114/runtime-settings-migration-rehearsal.sh

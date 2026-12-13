@@ -17,18 +17,18 @@ name=sof114_runtime_settings_review
 # The repo mixes three-digit migration versions and a timestamped file.
 # Preserve the generated name as provenance, but rehearse the next free
 # sequential slot ONLY in this disposable checkout. Not a release allocation.
-proposed="supabase/migrations/251_${name}.sql"
+proposed="supabase/migrations/256_${name}.sql"
 check "Proposed migration path already exists" test ! -e "$proposed"
-if compgen -G 'supabase/migrations/251_*' >/dev/null; then
-  echo 'Proposed version 251 already occupied; re-review sequence.' >&2
+if compgen -G 'supabase/migrations/256_*' >/dev/null; then
+  echo 'Proposed version 256 already occupied; re-review sequence.' >&2
   exit 1
 fi
 stage=ledger-preflight
 last_file=$(find supabase/migrations -maxdepth 1 -name '*.sql' -printf '%f\n' | LC_ALL=C sort | tail -1)
 printf 'SOF-114A last migration file: %s\n' "$last_file"
-check 'Expected migration 250 at end of checkout' test "$last_file" = 250_sof109_inbox_filtered_directory_reuse.sql
+check 'Expected migration 255 at end of checkout' test "$last_file" = 255_sof109_outbound_run_fencing_review.sql
 sql() { psql -X -qAt -v ON_ERROR_STOP=1 "$db" -c "$1"; }
-check 'Migration 250 absent or duplicated in local ledger' test "$(sql "select count(*) from supabase_migrations.schema_migrations where version='250'")" = 1
+check 'Migration 255 absent or duplicated in local ledger' test "$(sql "select count(*) from supabase_migrations.schema_migrations where version='255'")" = 1
 check 'Candidate RPC already exists before migration' test "$(sql "select to_regprocedure('public.update_account_runtime_settings_v1(uuid,uuid,jsonb,boolean)') is null")" = t
 # Compare the complete local ledger against filenames, not MAX(version):
 # the historical timestamp migration is mixed with short numeric versions.
@@ -55,14 +55,14 @@ cmp "$candidate" "$proposed"
 # Check only the proposed file was added; never modify a historical migration.
 check 'Expected exactly one added migration file' test "$(git status --porcelain --untracked-files=all -- supabase/migrations)" = "?? $proposed"
 verify() {
-  check 'Migration 251 absent or duplicated in ledger' test "$(sql "select count(*) from supabase_migrations.schema_migrations where version='251'")" = 1
+  check 'Migration 256 absent or duplicated in ledger' test "$(sql "select count(*) from supabase_migrations.schema_migrations where version='256'")" = 1
   local after_versions
   after_versions=$(sql "select version from supabase_migrations.schema_migrations order by version collate \"C\"")
-  check 'Post-migration ledger differs from expected baseline plus 251' test "$after_versions" = "$(printf '%s\n251\n' "$expected_versions" | LC_ALL=C sort)"
+  check 'Post-migration ledger differs from expected baseline plus 256' test "$after_versions" = "$(printf '%s\n256\n' "$expected_versions" | LC_ALL=C sort)"
   check "Candidate RPC ACL mismatch" test "$(sql "select has_function_privilege('service_role','public.update_account_runtime_settings_v1(uuid,uuid,jsonb,boolean)','EXECUTE') and not has_function_privilege('authenticated','public.update_account_runtime_settings_v1(uuid,uuid,jsonb,boolean)','EXECUTE') and not has_function_privilege('anon','public.update_account_runtime_settings_v1(uuid,uuid,jsonb,boolean)','EXECUTE')")" = t
   check "Runtime table ACL or RLS mismatch" test "$(sql "select has_table_privilege('authenticated','public.ai_runtime_policies','SELECT') and not has_table_privilege('authenticated','public.ai_runtime_policies','INSERT') and not has_table_privilege('authenticated','public.ai_runtime_policies','UPDATE') and not has_table_privilege('authenticated','public.ai_runtime_policies','DELETE') and not has_any_column_privilege('authenticated','public.ai_runtime_policies','INSERT') and not has_any_column_privilege('authenticated','public.ai_runtime_policies','UPDATE') and (select relrowsecurity from pg_class where oid='public.ai_runtime_policies'::regclass)")" = t
 }
-# Upgrade path from a clean 250 ledger, then a fresh replay of the same file.
+# Upgrade path from a clean 255 ledger, then a fresh replay of the same file.
 # These commands target the CI runner only; no link, push or hosted credentials.
 stage=incremental-upgrade
 # Local ledger was proven identical to checkout before adding exactly one file.
