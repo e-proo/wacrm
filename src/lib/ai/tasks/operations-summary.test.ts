@@ -16,6 +16,7 @@ describe('operations summary',()=>{
   it('separates unknown, degraded and observed signals without claiming send authorization',()=>{
     expect(summarizeTaskOperations(null).state).toBe('unknown')
     expect(summarizeTaskOperations({...healthy,accountReadiness:undefined}).state).toBe('unknown')
+    expect(summarizeTaskOperations({...healthy,accountReadiness:{...healthy.accountReadiness,workerEnabled:null}}).state).toBe('unknown')
     expect(summarizeTaskOperations({...healthy,truncated:true}).state).toBe('unknown')
     expect(summarizeTaskOperations({...healthy,outbound:{inFlight:0}}).state).toBe('unknown')
     expect(summarizeTaskOperations({...healthy,scheduler:{state:'stopped'}}).state).toBe('degraded')
