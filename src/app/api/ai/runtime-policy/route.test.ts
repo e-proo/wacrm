@@ -35,6 +35,15 @@ describe('controlled runtime settings route',()=>{
     expect(result.status).toBe(403)
     expect(await result.json()).toEqual({error:'Forbidden'})
   })
+  it.each(['PGRST202','42883'])('fails closed when paired runtime migration is missing (%s)',async(code)=>{
+    mocks.rpc.mockResolvedValue({data:null,error:{code,message:'private schema details'}})
+    const result=await PUT(req({multiAgentEnabled:false}))
+    expect(result.status).toBe(500)
+    expect(await result.json()).toEqual({error:'Runtime settings update failed'})
+    expect(mocks.rpc).toHaveBeenCalledTimes(1)
+    expect(mocks.from).not.toHaveBeenCalled()
+    expect(mocks.load).not.toHaveBeenCalled()
+  })
   it('does not claim success for unknown RPC outcome',async()=>{
     mocks.rpc.mockResolvedValue({data:null,error:null})
     expect((await PUT(req({multiAgentEnabled:false}))).status).toBe(500)

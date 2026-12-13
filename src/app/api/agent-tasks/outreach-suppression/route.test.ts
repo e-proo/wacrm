@@ -29,6 +29,13 @@ describe('suppression recording only',()=>{
     expect((await POST(req(body))).status).toBe(403)
     expect(m.rpc).not.toHaveBeenCalled()
   })
+  it.each(['PGRST202','42883'])('fails closed when suppression migration is missing (%s)',async(code)=>{
+    m.rpc.mockResolvedValue({data:null,error:{code,message:'private schema details'}})
+    const result=await POST(req(body))
+    expect(result.status).toBe(500)
+    expect(await result.json()).toEqual({error:'Suppression recording unconfirmed'})
+    expect(m.rpc).toHaveBeenCalledTimes(1)
+  })
   it('never returns success for unknown RPC result',async()=>{
     m.rpc.mockResolvedValue({data:null,error:null})
     expect((await POST(req(body))).status).toBe(500)

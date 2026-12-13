@@ -117,6 +117,9 @@ jobs:
           diff -r sof109-recovery-only-review "$RUNNER_TEMP/sof109-recovery-verified-download"
           cmp sof109-recovery-only-review/incremental-catalog.sha sof109-recovery-only-review/clean-catalog.sha
           for f in "$RUNNER_TEMP/sof109-recovery-verified-download/migrations/"*.sql; do cmp "$f" "supabase/migrations/$(basename "$f")"; done
+      - name: Capture unchanged suppression catalog before A/B/D (loopback only)
+        shell: bash
+        run: bash plans/sof-114/integrated-migration-rehearsal.sh capture-abd-baseline
       - name: Rehearse SOF-114A migration promotion (disposable loopback only)
         shell: bash
         run: bash plans/sof-114/runtime-settings-migration-rehearsal.sh
@@ -136,6 +139,22 @@ jobs:
           bash plans/sof-114/runtime-settings-races.sh
       - name: Preserve baseline legacy Task/Run RLS contract before candidate upgrade
         run: psql -X -v ON_ERROR_STOP=1 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -f supabase/ci/agent-task-rls-smoke.sql
+      - name: Rehearse independent A/B/D upgrade and clean replay without C (loopback only)
+        shell: bash
+        run: bash plans/sof-114/integrated-migration-rehearsal.sh upgrade-abd
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sof114-abd-only-REVIEW-ONLY
+          path: sof114-abd-only-review/
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/download-artifact@v4
+        with:
+          name: sof114-abd-only-REVIEW-ONLY
+          path: ${{ runner.temp }}/sof114-abd-verified-download
+      - name: Verify downloaded independent A/B/D evidence before C
+        shell: bash
+        run: bash plans/sof-114/integrated-migration-rehearsal.sh verify-abd-artifact "$RUNNER_TEMP/sof114-abd-verified-download"
       - name: Rehearse full integrated candidate migration upgrade (loopback only)
         shell: bash
         run: bash plans/sof-114/integrated-migration-rehearsal.sh upgrade
