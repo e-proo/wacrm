@@ -143,8 +143,8 @@ export function AgentTaskCutoverControls({ onChanged }: { onChanged: () => Promi
             <p className="text-muted-foreground">
               ميزانية الحساب: {s.runtime.dailyMessageBudget ?? 'غير محددة'} رسالة/يوم؛
               حد واتساب: {s.whatsappScope.dailyTargetLimit ?? '—'} مستهدفين و{s.whatsappScope.dailyMessageLimit ?? '—'} رسالة/يوم؛
-              مهام مفتوحة: {s.counts.nonterminalTasks}؛ قيد الإرسال: {s.counts.sendingMessages}؛
-              تحتاج مصالحة: {s.counts.reconciliationMessages}.
+              مهام مفتوحة: {s.counts.nonterminalTasks}؛ محجوزة: {s.counts.reservedMessages}؛
+              قيد الإرسال: {s.counts.sendingMessages}؛ تحتاج مصالحة: {s.counts.reconciliationMessages}.
             </p>
             {s.blockers.length ? (
               <div className="rounded-md border p-3">
