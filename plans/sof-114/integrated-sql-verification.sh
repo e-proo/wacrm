@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 # Runs only on the CI runner's disposable loopback DB. No app worker/provider.
 set -euo pipefail
+test "${GITHUB_ACTIONS:-}" = true
+test -n "${RUNNER_TEMP:-}" && test -d "$RUNNER_TEMP"
+test ! -e supabase/.temp/project-ref
+test ! -e supabase/.temp/linked-project.json
+export SOF114_RACE_RECEIPT="$RUNNER_TEMP/sof114-race-fixture.txt"
+test ! -e "$SOF114_RACE_RECEIPT"
 db='postgresql://postgres:postgres@127.0.0.1:54322/postgres'
 pr9='8a761a8c1a05538094a83ac6b220eadc4f34660a'
 pr10='d3525cdead1863fb892e6253efc3ee524360eafd'
@@ -29,8 +35,16 @@ original = (root / 'original.sh').read_text()
 anchor = '# W07 owner revoke wins: dispatch waits, then denies without setting the marker.'
 assert original.count(anchor) == 1
 extension = pathlib.Path('plans/sof-113/lifecycle-race-extension.sh').read_text() + '\n' + pathlib.Path('plans/sof-114/suppression-dispatch-race-extension.sh').read_text()
+# Keep exact pinned upstream race test; replace only its disposable cleanup
+# to avoid violating immutable consent-evidence foreign keys.
+cleanup_start = original.index('cleanup() {\n')
+cleanup_end = original.index('trap cleanup EXIT\n', cleanup_start)
+assert original.count('cleanup() {\n') == 1 and original.count('trap cleanup EXIT\n') == 1
+cleanup = pathlib.Path('plans/sof-114/disposable-race-cleanup.sh').read_text()
+original = original[:cleanup_start] + cleanup + original[cleanup_end:]
 (root / 'integrated.sh').write_text(original.replace(anchor, extension + '\n' + anchor))
 PY
 bash -n "$tmp/integrated.sh"
 export SOF113_LIFECYCLE_SMOKE="$(pwd)/plans/sof-113/lifecycle-smoke.sql"
 bash "$tmp/integrated.sh"
+test "$(wc -l < "$SOF114_RACE_RECEIPT")" -eq 6

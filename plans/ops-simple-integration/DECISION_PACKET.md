@@ -18,3 +18,6 @@ The full current app references all candidate RPCs, including suppression. **Do 
 
 ## Owner response needed before any hosted write
 Record exact approval scope and named reviewers for each row, approved migration sequence, deployed runtime identities, and proof of maintenance. The owner can approve engineering review work separately from policy/legal decisions. Approval for TEST no-send does not authorize actual outbound sends, worker activation, retention deletion, Production, or merging the Draft. Unknown evidence remains a blocker; do not bypass via direct SQL reset.
+
+## Engineering evidence update — 2026-12-13
+[Verified 05947f3 performance and artifact evidence](../sof-109/INBOX_PERFORMANCE_ACCEPTANCE.md). Keep migration 250; no new performance SQL candidate justified by current diagnostic. Owner decisions above remain outstanding, including explicit TEST-only no-send maintenance/migration authorization and separate policy/legal review. Latest read-only TEST gate false. Do not approve retention by inference from CI fixture reset.
