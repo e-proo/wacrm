@@ -43,6 +43,7 @@ const blockerLabels: Record<string, string> = {
   ENABLED_AUTOMATIC_TRIGGERS_PRESENT: 'توجد مهام مجدولة تلقائية مفعّلة',
   NONTERMINAL_TRIGGER_FIRINGS_PRESENT: 'توجد أحداث تشغيل غير منتهية',
   NONTERMINAL_AGENT_TASKS_PRESENT: 'توجد مهام وكلاء لم تنتهِ بعد',
+  OUTBOUND_RESERVATIONS_PENDING: 'توجد رسائل محجوزة لم تبدأ الإرسال بعد',
   OUTBOUND_TRANSPORT_IN_FLIGHT: 'هناك رسالة قيد الإرسال',
   OUTBOUND_RECONCILIATION_REQUIRED: 'هناك رسالة تحتاج التحقق من نتيجة الإرسال',
   WHATSAPP_CHANNEL_CIRCUIT_OPEN: 'دائرة حماية قناة واتساب مفتوحة',
