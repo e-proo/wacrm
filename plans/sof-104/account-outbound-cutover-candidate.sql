@@ -8,7 +8,7 @@ BEGIN;
 CREATE OR REPLACE FUNCTION wacrm_internal.agent_task_outbound_cutover_enabled_v1(p_account_id uuid)
 RETURNS boolean
 LANGUAGE plpgsql
-SECURITY INVOKER
+SECURITY DEFINER
 SET search_path = ''
 AS $fn$
 DECLARE
