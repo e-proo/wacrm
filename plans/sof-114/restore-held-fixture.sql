@@ -12,6 +12,8 @@ DECLARE
   v_message uuid := gen_random_uuid();
   v_run uuid;
   v_event_count bigint;
+  v_stop_result jsonb;
+  v_control_events bigint;
 BEGIN
   SELECT account_id INTO STRICT v_account FROM public.profiles WHERE user_id=v_user;
   INSERT INTO public.ai_provider_connections(id,account_id,name,preset_id,protocol,api_root,encrypted_api_key,connection_fingerprint,status)
@@ -42,11 +44,33 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM public.ai_agent_runs WHERE id=v_run AND account_id=v_account AND status='claimed' AND attempt_count=1 AND claimed_by='sof109-first') THEN
     RAISE EXCEPTION 'Denied reclaim changed ownership or attempt';
   END IF;
-  -- Existing STOP RPC writes the disabled flag and its audit event.
-  PERFORM public.set_agent_task_worker_enabled(v_account,v_user,false);
-  UPDATE public.ai_runtime_policies SET outbound_task_delivery_enabled=false WHERE account_id=v_account;
-  IF NOT EXISTS (SELECT 1 FROM public.ai_runtime_policies WHERE account_id=v_account AND NOT task_worker_enabled AND NOT outbound_task_delivery_enabled) THEN
+  -- The tracked STOP RPC is update-only, not a policy initializer.
+  -- Explicitly exercise missing-row denial, then seed an already disabled
+  -- policy for this synthetic tenant. Never depend on the enabled default.
+  IF EXISTS (SELECT 1 FROM public.ai_runtime_policies WHERE account_id=v_account) THEN
+    RAISE EXCEPTION 'Unexpected existing restore fixture runtime policy';
+  END IF;
+  SELECT count(*) INTO v_control_events FROM public.ai_agent_task_worker_control_events
+    WHERE account_id=v_account;
+  v_stop_result := public.set_agent_task_worker_enabled(v_account,v_user,false);
+  IF v_stop_result IS DISTINCT FROM '{"updated":false,"reason":"runtime_policy_missing"}'::jsonb THEN
+    RAISE EXCEPTION 'Missing-policy STOP contract changed';
+  END IF;
+  IF (SELECT count(*) FROM public.ai_agent_task_worker_control_events WHERE account_id=v_account) <> v_control_events THEN
+    RAISE EXCEPTION 'Missing-policy STOP created an audit event';
+  END IF;
+  INSERT INTO public.ai_runtime_policies(account_id,task_worker_enabled,outbound_task_delivery_enabled)
+    VALUES(v_account,false,false);
+  v_stop_result := public.set_agent_task_worker_enabled(v_account,v_user,false);
+  IF v_stop_result IS DISTINCT FROM '{"updated":true,"enabled":false}'::jsonb THEN
+    RAISE EXCEPTION 'Restore fixture STOP was not confirmed';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.ai_runtime_policies WHERE account_id=v_account AND NOT task_worker_enabled AND NOT outbound_task_delivery_enabled AND updated_by=v_user) THEN
     RAISE EXCEPTION 'Restore fixture must have disabled execution flags';
+  END IF;
+  IF (SELECT count(*) FROM public.ai_agent_task_worker_control_events WHERE account_id=v_account) <> v_control_events+1
+     OR NOT EXISTS (SELECT 1 FROM public.ai_agent_task_worker_control_events WHERE account_id=v_account AND NOT enabled AND changed_by=v_user) THEN
+    RAISE EXCEPTION 'Restore fixture STOP audit mismatch';
   END IF;
 END
 $test$;
