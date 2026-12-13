@@ -286,6 +286,18 @@ BEGIN
     pg_get_functiondef('public.begin_normal_test_agent_task_dispatch_v1(uuid,uuid,uuid,text,uuid,uuid,uuid,uuid,uuid,bytea)'::regprocedure))=0 THEN
     RAISE EXCEPTION 'SOF104 Normal TEST final dispatch does not use the cutover fence';
   END IF;
+  IF NOT (SELECT prosecdef FROM pg_proc
+      WHERE oid='wacrm_internal.agent_task_outbound_cutover_enabled_v1(uuid)'::regprocedure) THEN
+    RAISE EXCEPTION 'SOF104 policy helper must be SECURITY DEFINER';
+  END IF;
+  IF NOT has_function_privilege('service_role',
+      'wacrm_internal.agent_task_outbound_cutover_enabled_v1(uuid)','EXECUTE')
+     OR has_function_privilege('authenticated',
+      'wacrm_internal.agent_task_outbound_cutover_enabled_v1(uuid)','EXECUTE')
+     OR has_function_privilege('anon',
+      'wacrm_internal.agent_task_outbound_cutover_enabled_v1(uuid)','EXECUTE') THEN
+    RAISE EXCEPTION 'SOF104 helper grants are not service-role-only';
+  END IF;
 END
 $verify$;
 SQL
