@@ -42,3 +42,7 @@ Preserve order, validate source/ledger and actual catalog before promotion. No m
 5. Representative browser/API/worker performance, visual/accessibility acceptance, release review. No Production/live acceptance inferred.
 
 This checkpoint changes only the existing audited Agent Task cutover state in TEST and documentation; no app code, migration, ACL, evidence, queue, session or Production change.
+
+
+## 2026-12-13 — TEST maintenance prefix applied
+Owner confirmed WACRM stopped. Existing contiguous 247–250 function-only migrations applied on pinned TEST pqirsnfupofhulmewakq and individually verified; exact hosted ledger 20261213010732, 20261213010821, 20261213010831, 20261213010841 (count 180). Six source bodies and service-only ACLs match Git. Eight read-only Inbox smoke cases plus service-role valid actor and denied unknown actor/account checks passed. Full conservative gate remains false, held Run unchanged, no worker/transport invocation or data/retention/activation changes. A/B/D/C and D1–D5 candidates not applied; no application deploy/merge. Scoped pre-change function snapshot is not a full DB backup. See `plans/ops-simple-integration/TEST_247_250_APPLIED.md` for evidence and limits.

@@ -24,3 +24,7 @@ Record exact approval scope and named reviewers for each row, approved migration
 
 ## Owner authorization update — 2026-12-13
 TEST-only no-send maintenance and coordinated preparation explicitly authorized; legal/W07, retention and held Run disposition are separately reserved. The existing audited task cutover has been disabled and verified. See [maintenance checkpoint](TEST_MAINTENANCE_CHECKPOINT.md). All other evidence and promotion gates remain. No hosted migration or app deployment yet.
+
+
+## 2026-12-13 — TEST maintenance prefix applied
+Owner confirmed WACRM stopped. Existing contiguous 247–250 function-only migrations applied on pinned TEST pqirsnfupofhulmewakq and individually verified; exact hosted ledger 20261213010732, 20261213010821, 20261213010831, 20261213010841 (count 180). Six source bodies and service-only ACLs match Git. Eight read-only Inbox smoke cases plus service-role valid actor and denied unknown actor/account checks passed. Full conservative gate remains false, held Run unchanged, no worker/transport invocation or data/retention/activation changes. A/B/D/C and D1–D5 candidates not applied; no application deploy/merge. Scoped pre-change function snapshot is not a full DB backup. See `plans/ops-simple-integration/TEST_247_250_APPLIED.md` for evidence and limits.

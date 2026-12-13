@@ -95,3 +95,7 @@ Exact 45e62b2 Application CI 49046655447 and Migrations 49046655514 passed. Inte
 
 ## Authorized maintenance checkpoint
 See [TEST maintenance checkpoint](../ops-simple-integration/TEST_MAINTENANCE_CHECKPOINT.md): outbound task permission and WhatsApp agent scope disabled via existing audited RPC; task worker remains paused. Hosted ledger unchanged, held Run untouched, conservative gate false. No migration application, no activation and no production work. Exact app/process drain and independent decisions remain.
+
+
+## 2026-12-13 — TEST maintenance prefix applied
+Owner confirmed WACRM stopped. Existing contiguous 247–250 function-only migrations applied on pinned TEST pqirsnfupofhulmewakq and individually verified; exact hosted ledger 20261213010732, 20261213010821, 20261213010831, 20261213010841 (count 180). Six source bodies and service-only ACLs match Git. Eight read-only Inbox smoke cases plus service-role valid actor and denied unknown actor/account checks passed. Full conservative gate remains false, held Run unchanged, no worker/transport invocation or data/retention/activation changes. A/B/D/C and D1–D5 candidates not applied; no application deploy/merge. Scoped pre-change function snapshot is not a full DB backup. See `plans/ops-simple-integration/TEST_247_250_APPLIED.md` for evidence and limits.
