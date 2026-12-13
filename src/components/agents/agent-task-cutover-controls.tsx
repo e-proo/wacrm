@@ -19,6 +19,7 @@ interface Readiness {
   }
   counts: {
     nonterminalTasks: number
+    reservedMessages: number
     sendingMessages: number
     reconciliationMessages: number
   }
