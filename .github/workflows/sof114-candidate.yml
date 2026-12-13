@@ -51,6 +51,7 @@ jobs:
           bash -n plans/sof-114/integrated-sql-verification.sh
           bash -n plans/sof-114/disposable-race-cleanup.sh
           bash -n plans/sof-109/inbox-rpc-benchmark.sh
+          bash -n plans/sof-109/recovery-only-rehearsal.sh
       - uses: actions/setup-node@v7
         with:
           node-version: 22
@@ -95,6 +96,15 @@ jobs:
           supabase db reset --local --no-seed
           test ! -e supabase/.temp/project-ref
           test ! -e supabase/.temp/linked-project.json
+      - name: Rehearse independent recovery bundle from 250 (without SOF-114 candidates)
+        shell: bash
+        run: bash plans/sof-109/recovery-only-rehearsal.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sof109-recovery-only-REVIEW-ONLY
+          path: sof109-recovery-only-review/
+          if-no-files-found: error
+          retention-days: 7
       - name: Rehearse SOF-114A migration promotion (disposable loopback only)
         shell: bash
         run: bash plans/sof-114/runtime-settings-migration-rehearsal.sh
