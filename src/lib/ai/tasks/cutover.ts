@@ -27,6 +27,7 @@ export interface AgentTaskTestCutoverReadiness {
     enabledTriggers: number
     nonterminalTriggerFirings: number
     nonterminalTasks: number
+    reservedMessages: number
     sendingMessages: number
     reconciliationMessages: number
     openWhatsappCircuits: number
