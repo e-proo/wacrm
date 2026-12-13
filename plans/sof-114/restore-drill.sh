@@ -22,9 +22,14 @@ target=sof114_restore_drill
 local_docker(){ docker --host unix:///var/run/docker.sock "$@"; }
 local_docker inspect --format '{{.State.Running}}' "$container" | grep -Fx true >/dev/null
 dbexec(){ local_docker exec -i -e PGHOST=127.0.0.1 -e PGPORT=5432 -e PGUSER=postgres -e PGPASSWORD=postgres -e PGDATABASE=postgres -e PGOPTIONS='-c timezone=UTC' "$container" "$@"; }
+# Backup/restore needs the pre-existing local administrator to preserve owners
+# (including auth). Never grant postgres membership or change role attributes.
+# The fixed password is the disposable CLI database's default, not a hosted secret.
+adminexec(){ local_docker exec -i -e PGHOST=127.0.0.1 -e PGPORT=5432 -e PGUSER=supabase_admin -e PGPASSWORD=postgres -e PGDATABASE=postgres -e PGOPTIONS='-c timezone=UTC' "$container" "$@"; }
 sql(){ local d=$1; shift; dbexec psql -X -qAt -v ON_ERROR_STOP=1 --dbname="$d" "$@"; }
 check 'Unexpected source DB' test "$(sql "$source" -c 'select current_database()')" = postgres
 check 'Unexpected PostgreSQL major' test "$(sql "$source" -c "select current_setting('server_version_num')::int/10000")" = 17
+check 'Local backup/restore administrator unavailable' test "$(adminexec psql -X -qAt -v ON_ERROR_STOP=1 --dbname="$source" -c "select current_user='supabase_admin' and session_user='supabase_admin' and (select rolsuper from pg_roles where rolname=current_user)")" = t
 check 'Target database already exists' test "$(sql "$source" -c "select count(*) from pg_database where datname='$target'")" = 0
 check 'Tracked 255 prefix required' test "$(sql "$source" -c "select count(*) from supabase_migrations.schema_migrations where version='255'")" = 1
 check 'Clean source must have no auth users' test "$(sql "$source" -c 'select count(*) from auth.users')" = 0
@@ -45,15 +50,27 @@ artifact=sof114-restore-review
 mkdir -p "$artifact"
 snapshot(){ sql "$1" < plans/sof-114/runtime-rollout-preflight.sql | node -e 'let s="";process.stdin.on("data",x=>s+=x);process.stdin.on("end",()=>{const o=JSON.parse(s);delete o.observed_at;process.stdout.write(JSON.stringify(o)+"\n")})'; }
 fixture_hash(){ sql "$1" < plans/sof-114/restore-fixture-fingerprint.sql; }
+security_hash(){ sql "$1" < plans/sof-114/restore-security-fingerprint.sql; }
+# The raw ACL array ordering is useful for hosted drift detection but can differ
+# on a logical restore. Compare normalized grantor/grantee/privilege/option
+# tuples separately, retaining all RLS, effective ACL and data assertions.
+restore_snapshot(){ node --input-type=module - "$1" <<'JS'
+import {readFileSync} from 'node:fs'
+const o=JSON.parse(readFileSync(process.argv[2],'utf8'))
+for(const c of o.cutover_catalog)delete c.acl_md5
+process.stdout.write(JSON.stringify(o)+'\n')
+JS
+}
 stage=seed-synthetic
 sql "$source" -1 < plans/sof-114/runtime-settings-fixture.sql
 sql "$source" < plans/sof-114/restore-held-fixture.sql
 sql "$source" < plans/sof-114/restore-held-check.sql
 snapshot "$source" > "$tmp/source.json"
 fixture_hash "$source" > "$tmp/source-fixture.sha"
+security_hash "$source" > "$tmp/source-security.sha"
 stage=dump
 started=$(date +%s)
-dbexec pg_dump --format=custom --dbname="$source" > "$tmp/database.dump"
+adminexec pg_dump --format=custom --dbname="$source" > "$tmp/database.dump"
 dump_seconds=$(($(date +%s)-started))
 check 'Empty dump' test -s "$tmp/database.dump"
 dump_sha=$(sha256sum "$tmp/database.dump" | cut -d' ' -f1)
@@ -64,13 +81,17 @@ stage=restore
 sql "$source" -c "CREATE DATABASE $target TEMPLATE template0" >/dev/null
 created=true
 started=$(date +%s)
-dbexec pg_restore --exit-on-error --single-transaction --dbname="$target" < "$tmp/database.dump"
+adminexec pg_restore --exit-on-error --single-transaction --dbname="$target" < "$tmp/database.dump"
 restore_seconds=$(($(date +%s)-started))
 check 'Dump changed during restore' test "$(sha256sum "$tmp/database.dump" | cut -d' ' -f1)" = "$dump_sha"
 stage=restore-parity
 snapshot "$target" > "$tmp/restored.json"
 fixture_hash "$target" > "$tmp/restored-fixture.sha"
-cmp "$tmp/source.json" "$tmp/restored.json"
+security_hash "$target" > "$tmp/restored-security.sha"
+cmp "$tmp/source-security.sha" "$tmp/restored-security.sha"
+restore_snapshot "$tmp/source.json" > "$tmp/source-normalized.json"
+restore_snapshot "$tmp/restored.json" > "$tmp/restored-normalized.json"
+cmp "$tmp/source-normalized.json" "$tmp/restored-normalized.json"
 cmp "$tmp/source-fixture.sha" "$tmp/restored-fixture.sha"
 sql "$target" < plans/sof-114/restore-held-check.sql
 stage=restored-abd
@@ -126,6 +147,8 @@ cmp "$tmp/upgraded-fixture.sha" "$tmp/after-smokes-fixture.sha"
 stage=source-unchanged
 snapshot "$source" > "$tmp/source-after.json"
 cmp "$tmp/source.json" "$tmp/source-after.json"
+security_hash "$source" > "$tmp/source-after-security.sha"
+cmp "$tmp/source-security.sha" "$tmp/source-after-security.sha"
 fixture_hash "$source" > "$tmp/source-after-fixture.sha"
 cmp "$tmp/source-fixture.sha" "$tmp/source-after-fixture.sha"
 stage=cleanup-and-reset
