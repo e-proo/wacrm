@@ -1,6 +1,7 @@
 -- SOF-114A rollout observation only. Execute against the explicitly selected
 -- TEST project pqirsnfupofhulmewakq; this query cannot authenticate a project.
--- Single statement, no data/DDL/worker/provider changes; no identifiers or payloads.
+-- Single statement, no data/DDL/worker/provider changes; no customer identifiers or payloads.
+-- Cutover fields hash eight TEST tables and ledger records; maintenance only, not a polling endpoint.
 -- A passing snapshot is NOT authorization or proof that processes are stopped.
 WITH policies AS (
   SELECT count(*) AS accounts, count(p.account_id) AS policies,
@@ -55,6 +56,84 @@ WITH policies AS (
     has_function_privilege('authenticated',p.oid,'EXECUTE') AS authenticated_exec,
     has_function_privilege('service_role',p.oid,'EXECUTE') AS service_exec
   FROM release_rpc_specs s LEFT JOIN pg_proc p ON p.oid=to_regprocedure(s.signature)
+), abd_names(name) AS (
+  VALUES ('256_sof114_runtime_settings_review'),('257_sof114_task_run_control_review'),('258_sof114_task_target_control_review')
+), maintenance_names(name) AS (
+  VALUES ('247_sof103_w07_dispatch_and_preclaim_finalizer'),('248_sof104_atomic_worker_pause_claim_fence'),('249_sof109_openwa_intake_recovery_prefilter'),('250_sof109_inbox_filtered_directory_reuse'),('251_sof109_inbound_recovery_claim_review'),('252_sof109_atomic_recovery_review'),('253_sof109_inbound_execution_fencing_review'),('254_sof109_task_budget_fencing_review'),('255_sof109_outbound_run_fencing_review')
+), cutover_ledger AS (
+  SELECT
+    md5(coalesce(string_agg(md5(to_jsonb(m)::text),'' ORDER BY m.version COLLATE "C")
+      FILTER (WHERE NOT EXISTS(SELECT 1 FROM abd_names a WHERE a.name=m.name)),'')) AS base_md5,
+    coalesce(jsonb_agg(jsonb_build_object('version',m.version,'name',m.name) ORDER BY m.version COLLATE "C")
+      FILTER (WHERE EXISTS(SELECT 1 FROM abd_names a WHERE a.name=m.name)),'[]'::jsonb) AS abd_entries,
+    coalesce(jsonb_agg(jsonb_build_object('version',m.version,'name',m.name) ORDER BY m.version COLLATE "C")
+      FILTER (WHERE EXISTS(SELECT 1 FROM maintenance_names a WHERE a.name=m.name)),'[]'::jsonb) AS maintenance_entries
+  FROM supabase_migrations.schema_migrations m
+), cutover_surfaces(name) AS (
+  SELECT name FROM control_surfaces UNION ALL SELECT 'profiles'
+), cutover_catalog AS (
+  SELECT s.name,
+    md5(jsonb_build_object(
+      'table',jsonb_build_array(c.relacl::text),
+      'columns',(SELECT jsonb_agg(jsonb_build_array(attname,attacl::text) ORDER BY attname)
+        FROM pg_attribute WHERE attrelid=c.oid AND attnum>0 AND NOT attisdropped))::text) AS acl_md5,
+    md5(jsonb_build_object('rls',c.relrowsecurity,'force_rls',c.relforcerowsecurity,
+      'policies',(SELECT jsonb_agg(to_jsonb(p) ORDER BY policyname) FROM pg_policies p
+        WHERE schemaname='public' AND tablename=s.name))::text) AS rls_md5
+  FROM cutover_surfaces s LEFT JOIN pg_class c ON c.oid=to_regclass('public.'||s.name)
+), cutover_data AS (
+  SELECT 'ai_runtime_policies' AS name,count(*) AS rows,md5(coalesce(string_agg(h,'' ORDER BY h),'')) AS data_md5 FROM (SELECT md5(to_jsonb(t)::text) AS h FROM public.ai_runtime_policies t) s
+  UNION ALL
+  SELECT 'ai_agent_tasks' AS name,count(*) AS rows,md5(coalesce(string_agg(h,'' ORDER BY h),'')) AS data_md5 FROM (SELECT md5(to_jsonb(t)::text) AS h FROM public.ai_agent_tasks t) s
+  UNION ALL
+  SELECT 'ai_agent_runs' AS name,count(*) AS rows,md5(coalesce(string_agg(h,'' ORDER BY h),'')) AS data_md5 FROM (SELECT md5(to_jsonb(t)::text) AS h FROM public.ai_agent_runs t) s
+  UNION ALL
+  SELECT 'ai_agent_task_targets' AS name,count(*) AS rows,md5(coalesce(string_agg(h,'' ORDER BY h),'')) AS data_md5 FROM (SELECT md5(to_jsonb(t)::text) AS h FROM public.ai_agent_task_targets t) s
+  UNION ALL
+  SELECT 'ai_outreach_contact_controls' AS name,count(*) AS rows,md5(coalesce(string_agg(h,'' ORDER BY h),'')) AS data_md5 FROM (SELECT md5(to_jsonb(t)::text) AS h FROM public.ai_outreach_contact_controls t) s
+  UNION ALL
+  SELECT 'ai_agent_task_outbound_messages' AS name,count(*) AS rows,md5(coalesce(string_agg(h,'' ORDER BY h),'')) AS data_md5 FROM (SELECT md5(to_jsonb(t)::text) AS h FROM public.ai_agent_task_outbound_messages t) s
+  UNION ALL
+  SELECT 'ai_agent_task_trigger_firings' AS name,count(*) AS rows,md5(coalesce(string_agg(h,'' ORDER BY h),'')) AS data_md5 FROM (SELECT md5(to_jsonb(t)::text) AS h FROM public.ai_agent_task_trigger_firings t) s
+  UNION ALL
+  SELECT 'ai_agent_task_worker_control_events' AS name,count(*) AS rows,md5(coalesce(string_agg(h,'' ORDER BY h),'')) AS data_md5 FROM (SELECT md5(to_jsonb(t)::text) AS h FROM public.ai_agent_task_worker_control_events t) s
+), recovery_signatures(signature) AS (
+  SELECT unnest(ARRAY[
+    'public.claim_agent_run(uuid,text,integer)',
+    'public.recover_expired_agent_run_v1(uuid,uuid,integer,text,timestamptz,timestamptz)',
+    'public.claim_inbound_agent_run_v1(uuid,uuid,text,integer)',
+    'public.is_inbound_agent_run_claim_current_v1(uuid,uuid,text,integer)',
+    'public.finish_inbound_agent_run_v1(uuid,uuid,text,integer,text,text,uuid,integer,integer)',
+    'public.reserve_agent_run_budget_fenced_v1(uuid,uuid,text,integer,text,integer,integer)',
+    'public.release_agent_run_budget_fenced_v1(uuid,uuid,text,integer,text)',
+    'public.record_agent_task_target_outcome_fenced_v1(uuid,uuid,text,integer,text,text)',
+    'public.complete_agent_task_reply_turn_fenced_v1(uuid,uuid,text,integer,uuid)',
+    'public.claim_outbound_agent_run_v1(uuid,uuid,text,integer)',
+    'public.is_outbound_agent_run_claim_current_v1(uuid,uuid,text,integer)',
+    'public.reserve_outbound_agent_run_fenced_v1(uuid,uuid,text,integer,text,text,integer,text,text,text,text,jsonb,integer,integer,integer,boolean,text,uuid,uuid,uuid,bytea)',
+    'public.fail_agent_task_outbound_run_fenced_v1(uuid,uuid,text,integer,text,integer)'
+  ])
+), recovery_catalog AS (
+  SELECT s.signature,p.oid IS NOT NULL AS present,md5(pg_get_functiondef(p.oid)) AS definition_md5,
+    pg_get_userbyid(p.proowner) AS owner,p.prosecdef AS security_definer,
+    has_function_privilege('anon',p.oid,'EXECUTE') AS anon_exec,
+    has_function_privilege('authenticated',p.oid,'EXECUTE') AS authenticated_exec,
+    has_function_privilege('service_role',p.oid,'EXECUTE') AS service_exec
+  FROM recovery_signatures s LEFT JOIN pg_proc p ON p.oid=to_regprocedure(s.signature)
+), profile_effective AS (
+  SELECT md5(jsonb_agg(jsonb_build_array(r.role_name,a.attname,
+    has_column_privilege(r.role_name,c.oid,a.attname,'SELECT'),
+    has_column_privilege(r.role_name,c.oid,a.attname,'INSERT'),
+    has_column_privilege(r.role_name,c.oid,a.attname,'UPDATE'),
+    has_column_privilege(r.role_name,c.oid,a.attname,'REFERENCES'))
+    ORDER BY r.role_name,a.attname)::text) AS effective_md5
+  FROM control_roles r CROSS JOIN pg_class c
+  JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped
+  WHERE c.oid='public.profiles'::regclass
+), a_catalog AS (
+  SELECT md5(p.prosrc) AS body_md5,pg_get_userbyid(p.proowner) AS owner,
+    p.prosecdef AS security_definer,p.proconfig AS config
+  FROM pg_proc p WHERE p.oid=to_regprocedure('public.update_account_runtime_settings_v1(uuid,uuid,jsonb,boolean)')
 ), runtime_functions AS (
   SELECT n.nspname AS schema,p.proname AS function,pg_get_function_identity_arguments(p.oid) AS args,
     has_function_privilege('authenticated',p.oid,'EXECUTE') AS authenticated_exec,
@@ -80,6 +159,21 @@ SELECT jsonb_build_object(
   'paired_release_rpcs',(SELECT jsonb_agg(to_jsonb(r) ORDER BY name) FROM release_rpcs r),
   'suppression_receipts_present',to_regclass('wacrm_internal.outreach_suppression_receipts') IS NOT NULL,
   'ledger_count',(SELECT count(*) FROM supabase_migrations.schema_migrations),
+  'cutover_schema_version',1,
+  'snapshot_timezone',current_setting('TimeZone'),
+  'cutover_ledger',(SELECT to_jsonb(l) FROM cutover_ledger l),
+  'cutover_catalog',(SELECT jsonb_agg(to_jsonb(c) ORDER BY name) FROM cutover_catalog c),
+  'cutover_data',(SELECT jsonb_agg(to_jsonb(d) ORDER BY name) FROM cutover_data d),
+  'recovery_catalog',(SELECT jsonb_agg(to_jsonb(c) ORDER BY signature) FROM recovery_catalog c),
+  'a_catalog',(SELECT to_jsonb(c) FROM a_catalog c),
+  'profile_effective_md5',(SELECT effective_md5 FROM profile_effective),
+  'a_dependencies',jsonb_build_object(
+    'membership_select',has_column_privilege('service_role','public.profiles','user_id','SELECT')
+      AND has_column_privilege('service_role','public.profiles','account_id','SELECT')
+      AND has_column_privilege('service_role','public.profiles','account_role','SELECT'),
+    'membership_lock',has_column_privilege('service_role','public.profiles','full_name','UPDATE'),
+    'audit_select',has_table_privilege('service_role','public.ai_agent_task_worker_control_events','SELECT'),
+    'audit_insert',has_table_privilege('service_role','public.ai_agent_task_worker_control_events','INSERT')),
   'runtime_reference_functions',(SELECT coalesce(jsonb_agg(to_jsonb(f) ORDER BY schema,function,args),'[]'::jsonb) FROM runtime_functions f),
   'conservative_quiescence_snapshot_pass',(
     SELECT p.accounts>0 AND p.missing_policies=0 AND p.worker_not_paused=0

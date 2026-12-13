@@ -58,6 +58,8 @@ jobs:
           node-version: 22
       - name: Isolated parser tests
         run: node --experimental-strip-types --test tests/runtime-policy-patch.test.mjs
+      - name: Validate pinned A/B/D cutover manifest and fail-closed comparator
+        run: node --test tests/sof114-abd-cutover.test.mjs
       - name: Capture exact checkout reference inventory
         run: |
           bash scripts/sof114-inventory.sh > sof114-inventory.txt

@@ -43,3 +43,6 @@ Exact tracked 33bc981 all CI green (49051072547/49051072563/49051072507). Applie
 
 ## 2026-12-13 — independent A/B/D promotion preparation
 See [A/B/D preparation](../sof-114/ABD_PROMOTION_PREPARATION.md). Independent disposable upgrade/clean replay and separate artifact precede C in CI; exact new HEAD verification required. This separates engineering evidence from C lifecycle approval, not a decision to deploy an incomplete application. TEST remains stopped per owner instruction; database gate false, no new hosted write. A/B/D durable allocation, coordinated app and external writer review, backup/restore, held Run and W07/SOF-113 approvals remain gates.
+
+## 2026-12-13 — staged cutover review packet
+Independent exact bba99f6 CI all green. [A/B/D cutover packet](../sof-114/ABD_CUTOVER_PACKET.md) pins artifact, candidate source and actual TEST baseline; offline per-stage validator fails on ledger, data, ACL, recovery or C drift. Baseline PASS is not migration/deployment approval. No hosted writes or active allocation, C/retention/W07/held disposition, backup/restore and external process evidence remain independent gates.

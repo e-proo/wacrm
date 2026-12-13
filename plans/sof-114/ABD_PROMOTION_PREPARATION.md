@@ -22,3 +22,6 @@ A/B/D alone is not sufficient to deploy the full integrated app: C POST would re
 - After approval, allocate only the exact reviewed ordered migrations, verify catalog/ledger after each and coordinate application rollout; no-send role/API/browser/worker acceptance before reopening; separate live and Production authorization.
 
 No business schema, active migrations, runtime/API or hosted state changed by this preparation.
+
+## 2026-12-13 — independent CI accepted
+All three workflows SUCCESS at bba99f6 (49053875153/49053875131/49053875138). Job 150889091033 confirms the independent A/B/D artifact round-trip and full C suite. See [staged cutover packet](ABD_CUTOVER_PACKET.md) for pinned source, original CLI names, actual TEST baseline and offline before/after checks. No durable allocation or approval inferred.
