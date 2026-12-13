@@ -72,13 +72,14 @@ END $test$;
 
 -- Each sample calls the deployed RPC as service_role, including its actor check.
 -- Compare full JSONB outputs and payload sizes, not just elapsed time.
-CREATE FUNCTION pg_temp.sof109_measure_rpc(p_variant text,p_phase integer) RETURNS void
+CREATE FUNCTION pg_temp.sof109_measure_rpc(p_variant text,p_phase integer,p_iterations integer DEFAULT 14,p_warmups integer DEFAULT 2) RETURNS void
 LANGUAGE plpgsql SECURITY INVOKER AS $measure$
 DECLARE ctx record; op text; result jsonb; expected jsonb; started timestamptz; elapsed numeric;
 BEGIN
+ IF p_iterations NOT BETWEEN 1 AND 14 OR p_warmups NOT BETWEEN 0 AND p_iterations-1 THEN RAISE EXCEPTION 'SOF109 invalid measurement bounds'; END IF;
  SELECT * INTO STRICT ctx FROM pg_temp.sof109_bench_context;
  FOREACH op IN ARRAY ARRAY['active_list','exact_filters','active_counts','unknown_list'] LOOP
-  FOR i IN 1..14 LOOP
+  FOR i IN 1..p_iterations LOOP
    EXECUTE 'SET LOCAL ROLE service_role';
    started:=clock_timestamp();
    CASE op
@@ -106,8 +107,8 @@ BEGIN
    INSERT INTO pg_temp.sof109_bench_reference(operation,result) VALUES(op,result) ON CONFLICT DO NOTHING;
    SELECT r.result INTO STRICT expected FROM pg_temp.sof109_bench_reference r WHERE operation=op;
    IF result IS DISTINCT FROM expected THEN RAISE EXCEPTION 'SOF109 baseline/candidate JSON mismatch: % %',p_variant,op; END IF;
-   -- First two calls of every phase are warmup, not measured samples.
-   IF i>2 THEN
+   -- Default: two warmups; diagnostic phases explicitly control sample counts.
+   IF i>p_warmups THEN
      INSERT INTO pg_temp.sof109_bench_samples VALUES(p_variant,p_phase,op,elapsed,octet_length(result::text));
    END IF;
   END LOOP;

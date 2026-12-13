@@ -67,3 +67,19 @@ Mixed results, one runner and small synthetic fixture; no claim of general speed
 
 Exact commit 6584242d94153670b382df0b49f5c686ed63c996: Application CI 49042699252 PASS and Migrations 49042699260 PASS; isolated integrated candidate 49042699259 FAILED at `Rehearse full integrated candidate migration upgrade`. Root cause confirmed in job 150852649587: malformed split tab-delimited `IFS` assignment at lines 150–152 of `plans/sof-114/integrated-migration-rehearsal.sh`, producing Bash `syntax error near unexpected token 'esac'`. The disposable DB reset and earlier SQL race/RLS tests had passed; the new downloaded-artifact verification branch was never reached. Fixed parsing using `tab=$(printf '\011'); IFS="$tab" read ...` and added an early `bash -n` gate for both modified shell scripts before database setup. No hosted database, migration, worker, provider, or application behavior changed. New exact-head CI pending.
 
+
+## 2026-12-13 — scaled RPC evidence and targeted diagnosis
+Exact HEAD 5067499d9bedcb0e211119152d645954a3f67e16 all workflows passed: CI 49043151285, Migrations 49043151271, isolated 49043151287 job 150854123141. Full candidate upgrade/replay, catalog, post-reset smokes, scaled JSON/byte parity, fixture rollback and downloaded migration/benchmark artifacts PASS. [Migration review artifact 16645789269](https://github.com/e-proo/wacrm/actions/runs/49043151287/artifacts/16645789269), SHA256 044f2b94d0bc8e81fdd1a05d6aa6902dae7c054bb27505f358dabfbeeffc3f22; [benchmark 16645854095](https://github.com/e-proo/wacrm/actions/runs/49043151287/artifacts/16645854095), SHA256 2aecb403521460cde448444f7dbad7f1335a90a68291f85e572f5f04dce96e1d; both archive round-trip verified by CI, expire 2026-12-20 UTC.
+
+| Threads | Operation | Baseline p50/p95 ms | Candidate p50/p95 ms |
+|---:|---|---:|---:|
+| 42 | active_counts | 5.943/6.924 | 5.597/6.113 |
+| 42 | active_list | 5.329/5.400 | 5.103/5.510 |
+| 42 | exact_filters | 4.268/4.331 | 3.270/3.541 |
+| 42 | unknown_list | 2.717/2.798 | 1.866/1.972 |
+| 402 | active_counts | 2719.662/2791.250 | 2689.728/2765.739 |
+| 402 | active_list | 2594.079/2670.049 | 2514.107/2568.393 |
+| 402 | exact_filters | 2492.079/2554.066 | 2471.808/2521.354 |
+| 402 | unknown_list | 76.935/79.054 | 69.234/71.542 |
+
+48 samples per variant/operation/scale; 768 total. No representative browser/API SLA. 402-thread candidate phase p95 varies substantially (exact_filters 7.238–2523.525 ms), both variants have a >2s cliff; do not declare performance accepted. The preceding fixture was loaded inside a rollback transaction without explicit ANALYZE, and plans were not captured. Statistics/plan-cache/JIT/rescans are hypotheses, not proven causes. New bounded diagnostic executes actual service-role RPC on 402-thread fixture with fresh auto/custom/generic, generic without JIT, refreshed stats auto/generic, and isolated materialized-row-source experiment (before/after statistics); per-call results and reltuples/relpages, full JSON/byte parity. Optional session-local auto_explain nested plans with buffer metrics in dedicated samples, capability noted; instrumented timings not used for benchmark. Experiment replaces only wrapper 250 within rollback, no release SQL or production settings. Separate regular 768-sample benchmark now explicitly analyzes relevant fixture tables first; previous un-analyzed evidence retained, not conflated with new results. No hosted DDL/DML, active migration, app code or ACL changes. New CI pending; acceptance remains blocked until cliff explained, representative benchmarks and approved TEST acceptance.

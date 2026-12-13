@@ -20,6 +20,18 @@ for source, dest in ((base, 'baseline.sql'), (candidate, 'candidate.sql')):
     assert len(matches) == 1, f'Unexpected definition count: {source}'
     definition = matches[0].replace('CREATE FUNCTION ', 'CREATE OR REPLACE FUNCTION ', 1)
     (tmp / dest).write_text(definition + '\n')
+    if dest == 'candidate.sql':
+        # Review-only experiment, not a promoted function or numbered migration.
+        begin = ' SELECT r.row_id,r.sort_at,r.payload||jsonb_build_object('
+        source = ''' FROM public.inbox_read_thread_rows(
+   p_account,p_scope,p_channel,NULL,NULL,p_status,NULL
+ ) r'''
+        assert definition.count(begin) == 1 and definition.count(source) == 1
+        materialized = definition.replace(begin, ''' WITH source_rows AS MATERIALIZED (
+   SELECT * FROM public.inbox_read_thread_rows(p_account,p_scope,p_channel,NULL,NULL,p_status,NULL)
+ )
+''' + begin, 1).replace(source, ' FROM source_rows r', 1)
+        (tmp / 'materialized.sql').write_text(materialized + '\n')
 PY
 sig='public.inbox_read_filtered_rows(uuid,uuid,text,uuid,text,text,boolean,text,uuid[],text,uuid)'
 fingerprint() { psql -X -qAt -v ON_ERROR_STOP=1 "$db" -c "select md5(pg_get_functiondef('$sig'::regprocedure)) || ':' || has_function_privilege('service_role','$sig','EXECUTE')::text || ':' || has_function_privilege('authenticated','$sig','EXECUTE')::text || ':' || has_function_privilege('anon','$sig','EXECUTE')::text"; }
@@ -29,9 +41,38 @@ before=$(fingerprint)
 # Every phase warms up its own definition, compares full JSON and records
 # 12 samples/operation. A complete session rolls back all rows and DDL.
 mkdir -p sof109-inbox-rpc-review
+# Diagnose the newly observed 402-thread cliff before collecting stable stats.
+# auto_explain is optional on this disposable server; report availability,
+# never enable it on a hosted server or turn on global instrumentation.
+nested_plans=false
+if psql -X -q -v ON_ERROR_STOP=1 "$db" -c "LOAD 'auto_explain'" > "$tmp/auto-explain-probe.txt" 2>&1; then
+  nested_plans=true
+fi
+{
+  echo "source_commit=$(git rev-parse HEAD)"
+  echo "nested_auto_explain=$nested_plans"
+  cat "$tmp/auto-explain-probe.txt"
+} > sof109-inbox-rpc-review/diagnostics.txt
+{
+  cat plans/sof-109/inbox-rpc-benchmark-fixture.sql
+  cat "$tmp/candidate.sql"
+  cat plans/sof-109/inbox-rpc-plan-diagnostics.sql
+} > "$tmp/diagnostic.sql"
+if ! psql -X -q --csv -v ON_ERROR_STOP=1 -v extra_threads=400 \
+  -v nested_plans="$nested_plans" -v experiment_path="$tmp/materialized.sql" \
+  -v candidate_path="$tmp/candidate.sql" -v analyze_path=plans/sof-109/inbox-rpc-analyze-fixture.sql \
+  "$db" -f "$tmp/diagnostic.sql" >> sof109-inbox-rpc-review/diagnostics.txt 2>&1; then
+  cat sof109-inbox-rpc-review/diagnostics.txt
+  exit 1
+fi
+test "$before" = "$(fingerprint)"
+test "$(psql -X -qAt -v ON_ERROR_STOP=1 "$db" -c "SELECT count(*) FROM auth.users WHERE id IN ('00000000-0000-4000-8000-000000002181','00000000-0000-4000-8000-000000002182')")" = 0
+echo 'SOF109 diagnostic exact RPC parity and rollback: PASS'
+# Separate, statistically refreshed fixture runs for warm benchmark comparison.
 for extra in 40 400; do
   {
     cat plans/sof-109/inbox-rpc-benchmark-fixture.sql
+    cat plans/sof-109/inbox-rpc-analyze-fixture.sql
     phase=0
     for variant in candidate baseline baseline candidate baseline candidate candidate baseline; do
       phase=$((phase+1))
@@ -65,6 +106,10 @@ cat sof109-inbox-rpc-review/metrics.csv
   echo 'warmups=2_per_phase_per_operation'
   echo 'samples=48_per_scale_per_variant_per_operation'
   echo 'total_samples=768'
+  echo 'benchmark_statistics=explicit_analyze_after_fixture'
+  echo "nested_auto_explain=$nested_plans"
+  echo 'diagnostic_samples=104_uninstrumented_plus_optional_instrumentation'
+  echo 'materialization_experiment=rollback_only_not_promoted'
   echo 'phase_p95_range=diagnostic_12_samples_per_phase'
   echo 'fixture_rollback=PASS'
   echo 'full_jsonb_parity=PASS'

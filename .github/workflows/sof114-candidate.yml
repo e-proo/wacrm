@@ -186,3 +186,4 @@ jobs:
           diff -r sof109-inbox-rpc-review "$RUNNER_TEMP/sof109-verified-download"
           grep -Fx "source_commit=$(git rev-parse HEAD)" "$RUNNER_TEMP/sof109-verified-download/manifest.txt"
           test "$(wc -l < "$RUNNER_TEMP/sof109-verified-download/metrics.csv")" -eq 17
+          test -s "$RUNNER_TEMP/sof109-verified-download/diagnostics.txt"
