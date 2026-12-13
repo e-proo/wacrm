@@ -1,3 +1,9 @@
+-- REFERENCE SNAPSHOT ONLY — NOT A SUPABASE CLI MIGRATION.
+-- Supabase CLI migration history uses 14-digit timestamp prefixes. This
+-- numeric file is retained for review/reference only; it is not applied by
+-- `supabase db reset` or `supabase db push`. Do not infer TEST/Production
+-- application from this file; use the timestamped ledger migrations instead.
+
 -- SOF-103: official additive normal-mode execution schema (default OFF).
 -- Scope remains empty; no enrollment writer, runtime switch or W07 activation.
 -- Preserve legacy signatures; deny fallback for any explicitly enrolled run.
