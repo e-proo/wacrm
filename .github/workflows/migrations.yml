@@ -31,6 +31,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - name: Validate canonical Supabase migration filenames
+        run: bash supabase/ci/check-migration-filenames.sh
       - name: Install the Supabase CLI
         uses: supabase/setup-cli@v1
         with:
