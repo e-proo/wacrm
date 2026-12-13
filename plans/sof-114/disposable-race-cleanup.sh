@@ -12,6 +12,8 @@ SELECT set_config('sof114.fixture_policy', :'fixture_policy', true),
 DO $restore$
 DECLARE fixture text:=current_setting('sof114.fixture_policy');
         previous text:=current_setting('sof114.previous_policy');
+        expected_current_count bigint:=0;
+        actual_current_count bigint;
 BEGIN
   IF fixture NOT LIKE 'sof103-race-w07-%'
      OR NOT EXISTS (SELECT 1 FROM public.whatsapp_openwa_policy_versions
@@ -24,11 +26,13 @@ BEGIN
   UPDATE public.whatsapp_openwa_policy_versions SET is_current=false
     WHERE version=fixture AND is_current;
   IF previous<>'' THEN
+    expected_current_count:=1;
     UPDATE public.whatsapp_openwa_policy_versions SET is_current=true
       WHERE version=previous AND NOT is_current;
   END IF;
-  IF (SELECT count(*) FROM public.whatsapp_openwa_policy_versions WHERE is_current)
-     <> CASE WHEN previous='' THEN 0 ELSE 1 END
+  SELECT count(*) INTO actual_current_count
+    FROM public.whatsapp_openwa_policy_versions WHERE is_current;
+  IF actual_current_count<>expected_current_count
      OR (previous<>'' AND NOT EXISTS (SELECT 1 FROM public.whatsapp_openwa_policy_versions
           WHERE version=previous AND is_current)) THEN
     RAISE EXCEPTION 'Disposable race previous policy was not restored';
