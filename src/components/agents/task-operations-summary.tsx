@@ -67,6 +67,7 @@ export function TaskOperationsSummary({catalog,worker,refreshing,onRefresh,onSch
           <p className="text-xs text-muted-foreground">{eligibleAgents ? eligibleAgents.length+' وكيل نشط بمنشور يدعم Coverage ضمن أحدث 100' : 'غير متاح'}</p></div>
         <div className="min-w-0 rounded-md border p-3"><p className="font-medium">المهام</p>
           <p className="text-xs text-muted-foreground">انتظار: {count(worker?.tasks.queued)} · تنفيذ: {count(worker?.tasks.running)} · توقف: {count(worker?.tasks.paused)}</p>
+          <p className="text-xs text-muted-foreground">سياسة العامل: {workerPolicyLabel}</p>
           <p className="text-xs text-muted-foreground">{worker?.truncated ? 'نتائج محدودة؛ ليست إجمالي الحساب' : 'العدادات من فحص العامل'}</p></div>
         <div className="min-w-0 rounded-md border p-3"><p className="font-medium">الجدولة</p>
           <p className="text-xs text-muted-foreground">مفعّلة: {count(worker?.schedules?.enabledSchedules)} · متراكمة: {count(worker?.schedules?.backlog)} · تعثر: {count(worker?.schedules?.dead)}</p>
