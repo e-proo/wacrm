@@ -73,7 +73,7 @@ export function TaskOperationsSummary({catalog,worker,refreshing,onRefresh,onSch
           <p className="text-xs text-muted-foreground">مفعّلة: {count(worker?.schedules?.enabledSchedules)} · متراكمة: {count(worker?.schedules?.backlog)} · تعثر: {count(worker?.schedules?.dead)}</p>
           <Button type="button" size="sm" variant="link" className="h-auto p-0" onClick={onSchedules}>إدارة الجدولة</Button></div>
         <div className="min-w-0 rounded-md border p-3"><p className="font-medium">الإرسال والمصالحة</p>
-          <p className="text-xs text-muted-foreground">قيد الإرسال: {count(worker?.outbound.inFlight)} · تحتاج مصالحة: {count(worker?.outbound.reconciliation)}</p></div>
+          <p className="text-xs text-muted-foreground">محجوزة: {count(worker?.outbound.queued)} · قيد الإرسال: {count(worker?.outbound.inFlight)} · تحتاج مصالحة: {count(worker?.outbound.reconciliation)}</p></div>
         <div className="min-w-0 rounded-md border p-3"><p className="font-medium">Pilot والموافقات</p>
           <p className="text-xs text-muted-foreground">تُفحص لكل جلسة ومستهدف؛ لا يوجد اعتماد عام.</p>
           <Link href="/settings?tab=whatsapp" className="text-sm underline underline-offset-4">إدارة WhatsApp والموافقات</Link></div>
