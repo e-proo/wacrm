@@ -71,6 +71,7 @@ describe('SOF-103 final W07 fence denial classification', () => {
     'w07_policy_not_current',
     'w07_session_not_enabled',
     'w07_session_not_ready',
+    'account_outbound_disabled',
   ])('classifies %s as a proven pre-provider denial', (reason) => {
     const source = readFileSync(new URL('./normal-test-execution.ts', import.meta.url), 'utf8')
     expect(source).toContain(`'${reason}'`)
