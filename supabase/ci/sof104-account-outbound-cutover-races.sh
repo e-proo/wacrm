@@ -25,8 +25,8 @@ cleanup() {
     psql_local -c "DELETE FROM public.whatsapp_openwa_policy_versions WHERE version='$policy_version';" >/dev/null || true
     psql_local -c "UPDATE public.whatsapp_openwa_policy_versions
       SET is_current=true WHERE version='$previous_policy_version';" >/dev/null || true
-    psql_local -c "DELETE FROM auth.users
-      WHERE id IN ('$owner'::uuid,'$owner_b'::uuid,'$viewer'::uuid);" >/dev/null || true
+    # The local DB is disposable. Keep auth-linked fixture rows if any remaining
+    # account FK prevents full teardown; Supabase db reset destroys this database.
   fi
   rm -rf "$tmp"
 }
