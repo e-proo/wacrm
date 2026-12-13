@@ -98,12 +98,31 @@ assert.deepEqual(after.cutover_catalog.find(x=>x.name==='ai_outreach_contact_con
 assert.equal(after.suppression_receipts_present,false)
 assert.equal(after.paired_release_rpcs.find(x=>x.name==='outreach_suppression').present,false)
 JS
-# Runtime smoke provisions a fresh disabled row and checks STOP/role/tenant behavior.
-# Existing fixture account A already has a policy and held Run; use B as primary
-# and a separate rollback-only smoke for existing-policy behavior in this drill.
-# Keep the standard runtime-settings smoke in the existing clean-replay job.
+# Existing policy/held Run must survive a legitimate settings patch.
+# All modifications here roll back; no activation or real transport.
+sql "$target" <<'SQL'
+BEGIN;
+SET LOCAL ROLE service_role;
+DO $check$
+DECLARE a uuid; actor uuid := '00000000-0000-4000-8000-000000001141';
+BEGIN
+  SELECT account_id INTO STRICT a FROM public.profiles WHERE user_id=actor;
+  IF public.update_account_runtime_settings_v1(a,actor,'{"max_runs_per_minute":33}',false) IS DISTINCT FROM true THEN
+    RAISE EXCEPTION 'Restored settings update failed';
+  END IF;
+  IF NOT EXISTS(SELECT 1 FROM public.ai_runtime_policies WHERE account_id=a AND max_runs_per_minute=33 AND NOT task_worker_enabled AND NOT outbound_task_delivery_enabled) THEN
+    RAISE EXCEPTION 'Restored settings update changed control boundary';
+  END IF;
+END
+$check$;
+ROLLBACK;
+SQL
 sql "$target" < plans/sof-114/task-run-control-smoke.sql
 sql "$target" < plans/sof-114/restore-held-check.sql
+snapshot "$target" > "$tmp/after-smokes.json"
+cmp "$tmp/upgraded.json" "$tmp/after-smokes.json"
+fixture_hash "$target" > "$tmp/after-smokes-fixture.sha"
+cmp "$tmp/upgraded-fixture.sha" "$tmp/after-smokes-fixture.sha"
 stage=source-unchanged
 snapshot "$source" > "$tmp/source-after.json"
 cmp "$tmp/source.json" "$tmp/source-after.json"
