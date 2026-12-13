@@ -21,3 +21,6 @@ Record exact approval scope and named reviewers for each row, approved migration
 
 ## Engineering evidence update — 2026-12-13
 [Verified 05947f3 performance and artifact evidence](../sof-109/INBOX_PERFORMANCE_ACCEPTANCE.md). Keep migration 250; no new performance SQL candidate justified by current diagnostic. Owner decisions above remain outstanding, including explicit TEST-only no-send maintenance/migration authorization and separate policy/legal review. Latest read-only TEST gate false. Do not approve retention by inference from CI fixture reset.
+
+## Owner authorization update — 2026-12-13
+TEST-only no-send maintenance and coordinated preparation explicitly authorized; legal/W07, retention and held Run disposition are separately reserved. The existing audited task cutover has been disabled and verified. See [maintenance checkpoint](TEST_MAINTENANCE_CHECKPOINT.md). All other evidence and promotion gates remain. No hosted migration or app deployment yet.
