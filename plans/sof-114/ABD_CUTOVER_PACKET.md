@@ -23,3 +23,6 @@ Record authorized scope and approver, exact local/deployed app and worker revisi
 
 ## 2026-12-13 — isolated recovery drill preparation
 Exact 0d2a2a0 CI all green. Added [synthetic logical restore drill](RESTORE_DRILL.md) before A/B/D, independent hosted restore/backup evidence still required; no durable allocation or authorization.
+
+## 2026-12-13 — synthetic restore CI acceptance
+Exact a128f36 all three CI SUCCESS (49144763146/49144763204/49144763140). Integrated job 151177716062 confirms custom dump/restore, ownership/ACL parity, held Run replay denial, restored A/B/D, source unchanged and clean reset; independent A/B/D and full integrated regression PASS. [Evidence and next gate](RESTORE_DRILL.md). Synthetic-only evidence artifact 16689091930, SHA256 6a1aaf221f9de87bfeaf90e80db70a54f462cbd947efc22732cf701dbb17b9aa, expires 2026-12-20 18:10:47 UTC. Pinned TEST read-only at 18:16 UTC ledger185/tail255, flags paused, zero leases, one held Run, A/C absent, gate false. Actual hosted backup/recovery and runtime-owner isolation, compatible app, held disposition and independent W07/C/retention approvals remain required. No deployment, no active migrations, no hosted write or merge.
