@@ -2,10 +2,15 @@
 -- timestamped migration created by the pinned `supabase migration new` CLI.
 -- This source template is not applied directly to hosted TEST or Production.
 
+GRANT SELECT (account_id, outbound_task_delivery_enabled)
+  ON public.ai_runtime_policies TO service_role;
+GRANT SELECT (account_id, scope_type, scope_key, is_enabled)
+  ON public.ai_agent_scope_controls TO service_role;
+
 CREATE OR REPLACE FUNCTION wacrm_internal.agent_task_outbound_cutover_enabled_v1(p_account_id uuid)
 RETURNS boolean
 LANGUAGE plpgsql
-SECURITY DEFINER
+SECURITY INVOKER
 SET search_path = ''
 AS $fn$
 DECLARE
