@@ -40,6 +40,12 @@ export function TaskOperationsSummary({catalog,worker,refreshing,onRefresh,onSch
   const summary = summarizeTaskOperations(worker)
   const available = catalog?.connections.filter(c=>!c.archived)
   const eligibleAgents = catalog?.agents.filter(a=>a.status==='active'&&a.published&&a.coverageVersions.length>0)
+  const workerPolicy = worker?.accountReadiness?.workerEnabled
+  const workerPolicyLabel = workerPolicy == null
+    ? worker?.enabled === true
+      ? 'غير مرصودة؛ سلوك التوافق يسمح بالتقاط المهام لكنه لا يؤكد الجاهزية.'
+      : 'غير مرصودة؛ لا يمكن تأكيد الجاهزية.'
+    : workerPolicy ? 'مفعّلة حسب السجل' : 'موقوفة حسب السجل'
   const next = summary.reason==='reconciliation' ? 'راجع الرسائل غير المؤكدة قبل أي إعادة محاولة.'
     : summary.state==='unknown' ? 'حدّث الحالة وافحص اتصال الخادم.'
     : summary.reason==='scheduler_unhealthy' ? 'راجع حالة المجدول وسجل الأخطاء.'
