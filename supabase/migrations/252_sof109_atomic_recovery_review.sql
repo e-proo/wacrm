@@ -1,9 +1,3 @@
--- REFERENCE SNAPSHOT ONLY — NOT A SUPABASE CLI MIGRATION.
--- Supabase CLI migration history uses 14-digit timestamp prefixes. This
--- numeric file is retained for review/reference only; it is not applied by
--- `supabase db reset` or `supabase db push`. Do not infer TEST/Production
--- application from this file; use the timestamped ledger migrations instead.
-
 -- REVIEW ONLY. Do not apply to hosted TEST without approved promotion.
 -- The existing append_agent_run_event contract is reused in the same transaction.
 -- This RPC is for the trusted global sweeper; caller passes the scanned account

@@ -1,9 +1,3 @@
--- REFERENCE SNAPSHOT ONLY — NOT A SUPABASE CLI MIGRATION.
--- Supabase CLI migration history uses 14-digit timestamp prefixes. This
--- numeric file is retained for review/reference only; it is not applied by
--- `supabase db reset` or `supabase db push`. Do not infer TEST/Production
--- application from this file; use the timestamped ledger migrations instead.
-
 -- SOF-109: inbox_read_thread_rows already projects the verified channel
 -- label and own phone. Reuse that payload instead of evaluating the channel
 -- directory a second time in the filtered-list wrapper.

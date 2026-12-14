@@ -1,9 +1,3 @@
--- REFERENCE SNAPSHOT ONLY — NOT A SUPABASE CLI MIGRATION.
--- Supabase CLI migration history uses 14-digit timestamp prefixes. This
--- numeric file is retained for review/reference only; it is not applied by
--- `supabase db reset` or `supabase db push`. Do not infer TEST/Production
--- application from this file; use the timestamped ledger migrations instead.
-
 -- SOF-103A/B: close final W07 TOCTOU and terminalize known-unsent
 -- preclaim denials for sticky normal TEST reservations. Additive only.
 -- No policy publication, acceptance, activation, enrollment, worker enablement,

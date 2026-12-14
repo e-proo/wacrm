@@ -1,9 +1,3 @@
--- REFERENCE SNAPSHOT ONLY — NOT A SUPABASE CLI MIGRATION.
--- Supabase CLI migration history uses 14-digit timestamp prefixes. This
--- numeric file is retained for review/reference only; it is not applied by
--- `supabase db reset` or `supabase db push`. Do not infer TEST/Production
--- application from this file; use the timestamped ledger migrations instead.
-
 -- REVIEW ONLY. Apply after inbound-execution-fencing-candidate.sql.
 -- Shared inbound/outbound budget fence; keep one existing budget ledger.
 -- Delegate to existing business functions within the same transaction.
