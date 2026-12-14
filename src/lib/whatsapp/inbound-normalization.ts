@@ -24,6 +24,9 @@ export interface NormalizedInboundMessage {
   from: string
   recipient?: string
   timestamp: string
+  /** Original message occurrence in UTC seconds, never the display-time fallback.
+   * Not proof of authentication: persist only against admitted signed inbound. */
+  originalInboundTimestamp?: string
   type: string
   text?: { body: string }
   image?: NormalizedInboundMedia
@@ -53,13 +56,14 @@ export interface NormalizedInbound {
   contact: NormalizedInboundContact
 }
 
-type MetaMessageLike = Omit<NormalizedInboundMessage, 'provider' | 'connectionId' | 'providerMessageId'>
+type MetaMessageLike = Omit<NormalizedInboundMessage, 'provider' | 'connectionId' | 'providerMessageId' | 'originalInboundTimestamp'>
 
 export function normalizeMetaInboundMessage(
   message: MetaMessageLike,
   contact: NormalizedInboundContact,
   connectionId: string,
 ): NormalizedInbound {
+  const originalInboundTimestamp = trustedInboundSeconds(message.timestamp, false)
   return {
     message: {
       ...message,
@@ -67,6 +71,7 @@ export function normalizeMetaInboundMessage(
       connectionId,
       providerMessageId: message.id,
       providerMessageIdentityKind: 'native',
+      originalInboundTimestamp: isOriginalCustomerMessage(message.type) ? originalInboundTimestamp : undefined,
     },
     contact,
   }
@@ -85,6 +90,37 @@ function stringValue(value: unknown): string | undefined {
 function numberValue(value: unknown): number | undefined {
   const numeric = typeof value === 'number' ? value : typeof value === 'string' && value.trim() ? Number(value) : NaN
   return Number.isFinite(numeric) && numeric >= 0 ? numeric : undefined
+}
+
+/** Conservative parser for occurrence evidence; not used by sort/render logic.
+ * Keep second granularity to match the persisted source; equality is ineligible. */
+function trustedInboundSeconds(value: unknown, allowMillisOrIso: boolean): string | undefined {
+  let seconds: number
+  if ((typeof value === 'number' && Number.isSafeInteger(value)) ||
+      (typeof value === 'string' && /^\d{10}(?:\d{3})?$/.test(value))) {
+    const raw = Number(value)
+    if (!Number.isSafeInteger(raw) || raw <= 0) return undefined
+    if (allowMillisOrIso && raw >= 1_000_000_000_000 && raw <= 9_999_999_999_999) {
+      seconds = Math.floor(raw / 1000)
+    } else if (raw >= 1_000_000_000 && raw <= 9_999_999_999) {
+      seconds = raw
+    } else return undefined
+  } else if (allowMillisOrIso && typeof value === 'string') {
+    const match = /^(\d{4})-(\d{2})-(\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,3})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(value)
+    if (!match) return undefined
+    const [, y, m, d] = match
+    const calendar = new Date(Date.UTC(Number(y), Number(m) - 1, Number(d)))
+    if (calendar.getUTCFullYear() !== Number(y) || calendar.getUTCMonth() !== Number(m) - 1 ||
+        calendar.getUTCDate() !== Number(d)) return undefined
+    seconds = Math.floor(Date.parse(value) / 1000)
+  } else return undefined
+  return Number.isSafeInteger(seconds) && seconds >= 1_000_000_000 && seconds <= 9_999_999_999
+    ? String(seconds) : undefined
+}
+
+function isOriginalCustomerMessage(type: string): boolean {
+  return ['text','chat','image','video','audio','voice','ptt','document','file','sticker',
+    'location','contacts','interactive','button','list_response','buttons_response'].includes(type)
 }
 
 function timestampSeconds(value: unknown): string {
@@ -179,6 +215,18 @@ export function normalizeOpenWAInboundMessage(
   const replyTo = stringValue(quotedMessage?.id) ?? stringValue(message.replyToMessageId) ?? stringValue(message.reply_to_message_id) ?? stringValue(replyRecord?.messageId) ?? stringValue(replyRecord?.id)
   const senderName = stringValue(message.senderName) ?? stringValue(message.pushName) ?? stringValue(message.profileName) ?? from
 
+  // Without an explicit native message identity and recognized inbound content,
+  // neither generic transport notifications nor delivery-only IDs can attest a reply.
+  const originalTime = trustedInboundSeconds(message.timestamp ?? message.ts, true)
+  const alternateTime = message.timestamp == null || message.ts == null
+    ? originalTime : trustedInboundSeconds(message.ts, true)
+  const originalInboundTimestamp = nativeMessageId && providerChatId &&
+    (message.fromMe == null || message.fromMe === false) &&
+    (message.isGroup == null || message.isGroup === false) &&
+    (message.isStatus == null || message.isStatus === false) &&
+    type !== 'reaction' && originalTime === alternateTime &&
+    isOriginalCustomerMessage(rawType ?? (text ? 'text' : ''))
+    ? originalTime : undefined
   const normalized: NormalizedInboundMessage = {
     id: providerMessageId,
     provider: 'openwa',
@@ -190,6 +238,7 @@ export function normalizeOpenWAInboundMessage(
     from,
     recipient: stringValue(message.to) ?? stringValue(message.recipient),
     timestamp: timestampSeconds(message.timestamp ?? message.ts ?? message.createdAt),
+    ...(originalInboundTimestamp ? { originalInboundTimestamp } : {}),
     type,
     providerMetadata: {
       sessionId: envelope.sessionId,
@@ -238,5 +287,8 @@ export function normalizeOpenWAOwnSentMessage(
     event: 'message.received',
     data: { ...message, from: chatId, sender: chatId, senderPhone: remote, chatId },
   }, connectionId)
-  return normalized?.message ?? null
+  // The synthetic inbound-shaped envelope was only used to normalize content.
+  if (!normalized) return null
+  delete normalized.message.originalInboundTimestamp
+  return normalized.message
 }

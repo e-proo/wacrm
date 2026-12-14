@@ -4,8 +4,9 @@ on:
   workflow_dispatch:
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
-    branches: [main, refactor/service-platform-v2]
+    branches: [main, refactor/service-platform-v2, review/ops-simple-consent-task-integration]
     paths:
+      - 'plans/sof-115/*.sql'
       - 'supabase/**'
       - 'plans/sof-103/normal-owner-review-candidate.sql'
       - 'plans/sof-104/**'

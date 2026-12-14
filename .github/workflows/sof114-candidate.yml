@@ -2,8 +2,9 @@ name: SOF-114 isolated candidate verification
 on:
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
-    branches: [refactor/service-platform-v2]
+    branches: [refactor/service-platform-v2, review/ops-simple-consent-task-integration]
     paths:
+      - 'plans/sof-115/**'
       - 'plans/sof-114/**'
       - 'plans/sof-109/**'
       - 'supabase/migrations/25[1-5]_sof109_*.sql'
@@ -191,6 +192,13 @@ jobs:
           set -euo pipefail
           db='postgresql://postgres:postgres@127.0.0.1:54322/postgres'
           psql -X -v ON_ERROR_STOP=1 "$db" -f plans/sof-114/outreach-suppression-smoke.sql
+      - name: SOF-115 new-only outreach candidate (rollback only)
+        if: hashFiles('plans/sof-115/outreach-release-smoke.sql') != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          db='postgresql://postgres:postgres@127.0.0.1:54322/postgres'
+          psql -X -v ON_ERROR_STOP=1 "$db" -f plans/sof-115/outreach-release-smoke.sql
       - name: Pinned SOF-103 and SOF-104 SQL integration (loopback only)
         shell: bash
         run: bash plans/sof-114/integrated-sql-verification.sh
@@ -247,3 +255,10 @@ jobs:
           grep -Fx "source_commit=$(git rev-parse HEAD)" "$RUNNER_TEMP/sof109-verified-download/manifest.txt"
           test "$(wc -l < "$RUNNER_TEMP/sof109-verified-download/metrics.csv")" -eq 17
           test -s "$RUNNER_TEMP/sof109-verified-download/diagnostics.txt"
+      - name: SOF-115 verified Meta and OpenWA ingress (loopback only)
+        if: hashFiles('plans/sof-115/ingress-evidence-smoke.sql') != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          db='postgresql://postgres:postgres@127.0.0.1:54322/postgres'
+          psql -X -v ON_ERROR_STOP=1 "$db" -f plans/sof-115/ingress-evidence-candidate.sql -f plans/sof-115/ingress-evidence-smoke.sql
