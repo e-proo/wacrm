@@ -13,7 +13,9 @@ Pilot tables that 20261111212013 would try to create again. Do not relabel
 historical SQL, drop existing objects, or add conditional DDL to mask this overlap.
 
 The SOF-104 SQL remains a review candidate. The Migrations job uses the
-repository-pinned CLI to generate its temporary migration and runs it only on
-disposable Postgres. The SOF-114 integrated job continues to test the pinned
+repository-pinned CLI to generate its temporary migration after baseline replay.
+Only inside its disposable runner, it stages the unchanged bytes in sequence
+slot 256, checks incremental upgrade and clean replay, and compares catalogs.
+The slot and generated file are review evidence, not a release migration. The SOF-114 integrated job continues to test the pinned
 baseline and its own review candidates. Neither job authorizes deployment,
 hosted migration repair, or application to TEST or Production.

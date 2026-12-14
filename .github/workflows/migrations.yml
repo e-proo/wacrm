@@ -37,29 +37,33 @@ jobs:
         uses: supabase/setup-cli@v1
         with:
           version: 2.113.0
-      - name: Generate SOF-104 migration with the pinned Supabase CLI
-        id: sof104_migration
-        if: hashFiles('plans/sof-104/account-outbound-cutover-candidate.sql') != '' && hashFiles('supabase/migrations/*_sof104_account_outbound_cutover.sql') == ''
+      - name: Isolate repository link metadata from the disposable CLI
         shell: bash
         run: |
-          supabase migration new sof104_account_outbound_cutover
-          generated="$(find supabase/migrations -maxdepth 1 -type f -name '*_sof104_account_outbound_cutover.sql' -print -quit)"
-          test -n "$generated"
-          cp plans/sof-104/account-outbound-cutover-candidate.sql "$generated"
-          echo "path=$generated" >> "$GITHUB_OUTPUT"
-          echo "Generated $generated with Supabase CLI $(supabase --version)"
-      - name: Upload CLI-generated SOF-104 migration handoff
-        if: steps.sof104_migration.outputs.path != ''
+          set -euo pipefail
+          test "${GITHUB_ACTIONS:-}" = true
+          test -n "${RUNNER_TEMP:-}" && test -d "$RUNNER_TEMP"
+          if [[ -e supabase/.temp || -L supabase/.temp ]]; then
+            quarantine=$(mktemp -d "$RUNNER_TEMP/migrations-link.XXXXXXXX")
+            mv -- supabase/.temp "$quarantine/"
+          fi
+          test ! -e supabase/.temp/project-ref
+          test ! -e supabase/.temp/linked-project.json
+      - name: Start disposable Postgres
+        run: supabase db start
+      - name: Replay the active baseline from scratch
+        run: supabase db reset --local --no-seed
+      - name: Verify SOF-104 incremental upgrade and clean replay (local CI only)
+        if: hashFiles('plans/sof-104/account-outbound-cutover-candidate.sql') != ''
+        run: bash supabase/ci/sof104-account-outbound-cutover-rehearsal.sh
+      - name: Upload review-only SOF-104 migration rehearsal
+        if: hashFiles('sof104-cutover-review/manifest.txt') != ''
         uses: actions/upload-artifact@v4
         with:
           name: sof104-generated-migration-${{ github.run_id }}
-          path: ${{ steps.sof104_migration.outputs.path }}
+          path: sof104-cutover-review/
           if-no-files-found: error
           retention-days: 3
-      - name: Start Postgres
-        run: supabase db start
-      - name: Replay every migration from scratch
-        run: supabase db reset --local --no-seed
       - name: INBOX-1 channel foundation shadow schema and tenant safety
         run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/inbox-channel-foundation-smoke.sql
       - name: INBOX-1 verified enrollment and historical evidence smoke
