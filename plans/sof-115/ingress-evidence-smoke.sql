@@ -38,10 +38,14 @@ BEGIN
     THEN RAISE EXCEPTION 'unsigned source acquired proof'; END IF;
   IF public.inbox_record_meta_signed_ingress(a,meta,c,m,'meta-sof115-verified','15550000245','15550000247',meta_at) IS NOT TRUE
     THEN RAISE EXCEPTION 'Meta fixture admission failed'; END IF;
-  IF public.sof115_capture_verified_outreach_inbound(a,c,m,'meta_cloud',meta,'meta-sof115-verified',meta_at, NULL) IS NOT TRUE
-     OR public.sof115_capture_verified_outreach_inbound(a,c,m,'meta_cloud',meta,'meta-sof115-verified',meta_at, NULL) IS NOT TRUE
-     OR (SELECT count(*) FROM wacrm_internal.sof115_verified_outreach_inbound WHERE account_id=a)<>1
-    THEN RAISE EXCEPTION 'Meta source capture or idempotency failed'; END IF;
+  -- Use separate statements: a SQL subquery in the same expression is
+  -- not an ordered postcondition of a volatile writer in that expression.
+  IF public.sof115_capture_verified_outreach_inbound(a,c,m,'meta_cloud',meta,'meta-sof115-verified',meta_at,NULL) IS NOT TRUE
+    THEN RAISE EXCEPTION 'Meta initial proof capture failed'; END IF;
+  IF public.sof115_capture_verified_outreach_inbound(a,c,m,'meta_cloud',meta,'meta-sof115-verified',meta_at,NULL) IS NOT TRUE
+    THEN RAISE EXCEPTION 'Meta identical replay failed'; END IF;
+  IF (SELECT count(*) FROM wacrm_internal.sof115_verified_outreach_inbound WHERE account_id=a)<>1
+    THEN RAISE EXCEPTION 'Meta proof must remain single after capture and replay'; END IF;
   IF public.sof115_capture_verified_outreach_inbound(a,c,m,'meta_cloud',meta,'meta-sof115-verified',meta_at - interval '1 second',NULL)
      OR wacrm_internal.sof115_find_verified_inbound_after(a,p,meta_at) IS NOT NULL
      OR wacrm_internal.sof115_find_verified_inbound_after(a,p,meta_at + interval '1 second') IS NOT NULL
@@ -71,8 +75,9 @@ BEGIN
   IF public.sof115_capture_verified_outreach_inbound(a,c,n,'openwa',ow,native,ow_at,'wrong-event')
     THEN RAISE EXCEPTION 'wrong signed event acquired proof'; END IF;
   IF public.sof115_capture_verified_outreach_inbound(a,c,n,'openwa',ow,native,ow_at,'sof115-original-event') IS NOT TRUE
-     OR wacrm_internal.sof115_find_verified_inbound_after(a,p,meta_at) IS DISTINCT FROM n
-    THEN RAISE EXCEPTION 'exact OpenWA source proof unavailable'; END IF;
+    THEN RAISE EXCEPTION 'OpenWA initial proof capture failed'; END IF;
+  IF wacrm_internal.sof115_find_verified_inbound_after(a,p,meta_at) IS DISTINCT FROM n
+    THEN RAISE EXCEPTION 'OpenWA proof lookup after capture failed'; END IF;
   EXECUTE 'RESET ROLE';
   IF has_function_privilege('authenticated','public.sof115_capture_verified_outreach_inbound(uuid,uuid,uuid,text,uuid,text,timestamptz,text)','EXECUTE')
      OR has_function_privilege('anon','public.sof115_capture_verified_outreach_inbound(uuid,uuid,uuid,text,uuid,text,timestamptz,text)','EXECUTE')
