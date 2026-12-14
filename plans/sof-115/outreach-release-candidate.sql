@@ -88,7 +88,7 @@ BEGIN
   SELECT * INTO s FROM wacrm_internal.sof115_outreach_state WHERE account_id=p_account AND contact_id=p_contact;
   IF NOT FOUND OR NOT s.matched OR s.ambiguous THEN RETURN pg_catalog.jsonb_build_object('state','unavailable'); END IF;
   IF s.optout_version IS NULL THEN
-    RETURN pg_catalog.jsonb_build_object('state',CASE WHEN c.suppressed_until IS NULL OR c.suppressed_until>pg_catalog.clock_timestamp()
+    RETURN pg_catalog.jsonb_build_object('state',CASE WHEN s.admin_forever OR s.admin_until>pg_catalog.clock_timestamp()
       THEN 'admin_blocked' ELSE 'not_suppressed' END);
   END IF;
   IF c.state<>'opted_out' OR c.suppressed_until IS NOT NULL THEN RETURN pg_catalog.jsonb_build_object('state','unavailable'); END IF;
@@ -128,17 +128,12 @@ BEGIN
   IF v_message IS NULL THEN RETURN pg_catalog.jsonb_build_object('released',false,'state','stale'); END IF;
 
   v_now:=pg_catalog.clock_timestamp();
-  IF s.admin_forever OR s.admin_until>v_now THEN
-    UPDATE public.ai_outreach_contact_controls SET
-      state='blocked',suppressed_until=CASE WHEN s.admin_forever THEN NULL ELSE s.admin_until END
-      WHERE id=c.id AND account_id=p_account;
-  ELSE
-    DELETE FROM public.ai_outreach_contact_controls WHERE id=c.id AND account_id=p_account;
-  END IF;
-  -- Reset the tracker only for this projection mutation, under both locks.
+  -- Scope is Agent Task text only. Preserve the shared projection byte-for-byte
+  -- for direct, template, API, broadcast, automation and any other reader.
+  -- An explicit Task-only boundary must interpret this receipt; older readers
+  -- continue to observe exactly the same suppression as before.
   UPDATE wacrm_internal.sof115_outreach_state SET
-    optout_version=NULL,optout_at=NULL,matched=true,ambiguous=false,released_at=v_now,
-    admin_forever=s.admin_forever,admin_until=s.admin_until
+    optout_version=NULL,optout_at=NULL,released_at=v_now
   WHERE account_id=p_account AND contact_id=p_contact;
   INSERT INTO wacrm_internal.sof115_release_receipts
     (account_id,request_id,contact_id,actor_id,optout_version,inbound_message_id,released_at)

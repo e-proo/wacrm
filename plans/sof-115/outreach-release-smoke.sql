@@ -3,6 +3,7 @@
 BEGIN;
 \ir ingress-evidence-candidate.sql
 \ir outreach-release-candidate.sql
+\ir task-origin-candidate.sql
 
 DO $fixture$
 DECLARE u uuid:='00000000-0000-4000-8000-000000001151';
@@ -46,7 +47,12 @@ BEGIN
   after_cutoff:=clock_timestamp();
   IF public.check_whatsapp_outreach_dispatch_v1(a,p,before_cutoff)
      OR public.check_whatsapp_outreach_dispatch_v1(a,p,cutoff)
-     OR NOT public.check_whatsapp_outreach_dispatch_v1(a,p,after_cutoff) THEN RAISE EXCEPTION 'new-only timestamp boundary'; END IF;
+     OR public.check_whatsapp_outreach_dispatch_v1(a,p,after_cutoff)
+     OR NOT EXISTS (SELECT 1 FROM public.ai_outreach_contact_controls WHERE account_id=a AND contact_id=p
+       AND channel='whatsapp' AND state='opted_out' AND suppressed_until IS NULL)
+     THEN RAISE EXCEPTION 'scoped release weakened shared suppression'; END IF;
+  IF public.preview_sof115_agent_task_text_v1(a,gen_random_uuid()) IS DISTINCT FROM 'out_of_scope'
+     THEN RAISE EXCEPTION 'preview accepted unknown reservation'; END IF;
   IF public.release_whatsapp_outreach_v1(a,u,p,req,ver) IS DISTINCT FROM '{"released":true,"replayed":true}'::jsonb
      OR (SELECT count(*) FROM wacrm_internal.sof115_release_receipts WHERE account_id=a AND contact_id=p)<>1
      THEN RAISE EXCEPTION 'idempotency failed'; END IF;
