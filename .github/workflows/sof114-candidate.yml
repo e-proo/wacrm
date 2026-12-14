@@ -31,6 +31,7 @@ on:
       - 'scripts/sof114-inventory.sh'
       - 'tests/runtime-policy-patch.test.mjs'
       - '.github/workflows/sof114-candidate.yml'
+      - '.github/actions/download-exact-artifact/**'
   workflow_dispatch:
 permissions:
   contents: read
@@ -104,14 +105,15 @@ jobs:
         shell: bash
         run: bash plans/sof-109/recovery-only-rehearsal.sh
       - uses: actions/upload-artifact@v4
+        id: recovery_evidence
         with:
-          name: sof109-recovery-only-REVIEW-ONLY
+          name: sof109-recovery-only-REVIEW-ONLY-attempt-${{ github.run_attempt }}
           path: sof109-recovery-only-review/
           if-no-files-found: error
           retention-days: 7
-      - uses: actions/download-artifact@v4
+      - uses: ./.github/actions/download-exact-artifact
         with:
-          name: sof109-recovery-only-REVIEW-ONLY
+          artifact-id: ${{ steps.recovery_evidence.outputs.artifact-id }}
           path: ${{ runner.temp }}/sof109-recovery-verified-download
       - name: Verify downloaded tracked recovery evidence
         shell: bash
@@ -155,14 +157,15 @@ jobs:
         shell: bash
         run: bash plans/sof-114/integrated-migration-rehearsal.sh upgrade-abd
       - uses: actions/upload-artifact@v4
+        id: abd_evidence
         with:
-          name: sof114-abd-only-REVIEW-ONLY
+          name: sof114-abd-only-REVIEW-ONLY-attempt-${{ github.run_attempt }}
           path: sof114-abd-only-review/
           if-no-files-found: error
           retention-days: 7
-      - uses: actions/download-artifact@v4
+      - uses: ./.github/actions/download-exact-artifact
         with:
-          name: sof114-abd-only-REVIEW-ONLY
+          artifact-id: ${{ steps.abd_evidence.outputs.artifact-id }}
           path: ${{ runner.temp }}/sof114-abd-verified-download
       - name: Verify downloaded independent A/B/D evidence before C
         shell: bash
@@ -206,14 +209,16 @@ jobs:
         shell: bash
         run: bash plans/sof-109/inbox-rpc-benchmark.sh
       - uses: actions/upload-artifact@v4
+        id: benchmark_evidence
         with:
-          name: sof109-inbox-rpc-review
+          name: sof109-inbox-rpc-review-attempt-${{ github.run_attempt }}
           path: sof109-inbox-rpc-review/
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@v4
+        id: integrated_evidence
         with:
-          name: sof114-integrated-migrations-REVIEW-ONLY
+          name: sof114-integrated-migrations-REVIEW-ONLY-attempt-${{ github.run_attempt }}
           path: sof114-integrated-migration-review/
           if-no-files-found: error
           retention-days: 7
@@ -223,16 +228,16 @@ jobs:
           path: sof114-migration-review/
           if-no-files-found: error
           retention-days: 7
-      - uses: actions/download-artifact@v4
+      - uses: ./.github/actions/download-exact-artifact
         with:
-          name: sof114-integrated-migrations-REVIEW-ONLY
+          artifact-id: ${{ steps.integrated_evidence.outputs.artifact-id }}
           path: ${{ runner.temp }}/sof114-verified-download
       - name: Verify downloaded review migration artifact
         shell: bash
         run: bash plans/sof-114/integrated-migration-rehearsal.sh verify-artifact "$RUNNER_TEMP/sof114-verified-download"
-      - uses: actions/download-artifact@v4
+      - uses: ./.github/actions/download-exact-artifact
         with:
-          name: sof109-inbox-rpc-review
+          artifact-id: ${{ steps.benchmark_evidence.outputs.artifact-id }}
           path: ${{ runner.temp }}/sof109-verified-download
       - name: Verify downloaded benchmark evidence
         shell: bash
