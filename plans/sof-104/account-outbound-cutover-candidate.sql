@@ -7,9 +7,74 @@ GRANT SELECT (account_id, outbound_task_delivery_enabled)
 GRANT SELECT (account_id, scope_type, scope_key, is_enabled)
   ON public.ai_agent_scope_controls TO service_role;
 
+-- Direct policy writers serialize on a second, account-local advisory key.
+-- They never take the cutover RPC's first key from inside a row trigger.
+-- This lets the invoker observe a committed policy without FOR SHARE or
+-- UPDATE privileges. Shipping the candidate does not change any write grant.
+CREATE OR REPLACE FUNCTION wacrm_internal.fence_agent_task_outbound_policy_write_v1()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = ''
+AS $fn$
+DECLARE
+  v_old_account uuid;
+  v_new_account uuid;
+  v_account uuid;
+BEGIN
+  IF TG_RELID = 'public.ai_runtime_policies'::pg_catalog.regclass THEN
+    IF TG_OP = 'UPDATE' AND OLD.account_id IS NOT DISTINCT FROM NEW.account_id
+      AND OLD.outbound_task_delivery_enabled IS NOT DISTINCT FROM NEW.outbound_task_delivery_enabled
+    THEN RETURN NULL; END IF;
+    IF TG_OP <> 'INSERT' THEN v_old_account := OLD.account_id; END IF;
+    IF TG_OP <> 'DELETE' THEN v_new_account := NEW.account_id; END IF;
+  ELSIF TG_RELID = 'public.ai_agent_scope_controls'::pg_catalog.regclass THEN
+    IF TG_OP = 'UPDATE' AND OLD.account_id IS NOT DISTINCT FROM NEW.account_id
+      AND OLD.scope_type IS NOT DISTINCT FROM NEW.scope_type
+      AND OLD.scope_key IS NOT DISTINCT FROM NEW.scope_key
+      AND OLD.is_enabled IS NOT DISTINCT FROM NEW.is_enabled
+    THEN RETURN NULL; END IF;
+    IF TG_OP <> 'INSERT' THEN
+      IF OLD.scope_type = 'channel' AND OLD.scope_key = 'whatsapp'
+      THEN v_old_account := OLD.account_id; END IF;
+    END IF;
+    IF TG_OP <> 'DELETE' THEN
+      IF NEW.scope_type = 'channel' AND NEW.scope_key = 'whatsapp'
+      THEN v_new_account := NEW.account_id; END IF;
+    END IF;
+  ELSE
+    RAISE EXCEPTION 'SOF104_UNEXPECTED_POLICY_FENCE_RELATION';
+  END IF;
+
+  -- Key moves serialize both affected accounts in deterministic UUID order.
+  FOR v_account IN
+    SELECT DISTINCT a.account_id
+    FROM (VALUES (v_old_account), (v_new_account)) AS a(account_id)
+    WHERE a.account_id IS NOT NULL
+    ORDER BY a.account_id
+  LOOP
+    PERFORM pg_catalog.pg_advisory_xact_lock(
+      pg_catalog.hashtextextended(v_account::text || ':agent-task-outbound-policy', 6519)
+    );
+  END LOOP;
+  RETURN NULL; -- ignored by AFTER ROW triggers
+END
+$fn$;
+
+REVOKE ALL ON FUNCTION wacrm_internal.fence_agent_task_outbound_policy_write_v1()
+  FROM PUBLIC, anon, authenticated, service_role;
+
+CREATE TRIGGER sof104_fence_runtime_outbound_policy_write
+  AFTER INSERT OR UPDATE OR DELETE ON public.ai_runtime_policies
+  FOR EACH ROW EXECUTE FUNCTION wacrm_internal.fence_agent_task_outbound_policy_write_v1();
+CREATE TRIGGER sof104_fence_whatsapp_outbound_scope_write
+  AFTER INSERT OR UPDATE OR DELETE ON public.ai_agent_scope_controls
+  FOR EACH ROW EXECUTE FUNCTION wacrm_internal.fence_agent_task_outbound_policy_write_v1();
+
 CREATE OR REPLACE FUNCTION wacrm_internal.agent_task_outbound_cutover_enabled_v1(p_account_id uuid)
 RETURNS boolean
 LANGUAGE plpgsql
+VOLATILE
 SECURITY INVOKER
 SET search_path = ''
 AS $fn$
@@ -17,21 +82,25 @@ DECLARE
   v_outbound_enabled boolean;
   v_scope_enabled boolean;
 BEGIN
-  IF p_account_id IS NULL THEN
+  -- The policy reads must see the transaction that released the writer key.
+  IF p_account_id IS NULL OR pg_catalog.current_setting('transaction_isolation') <> 'read committed' THEN
     RETURN false;
   END IF;
 
   -- Exact account lock used by set_ai_agent_task_test_cutover_mode.
-  -- Lock order: account cutover -> runtime policy -> WhatsApp scope.
+  -- Lock order: account cutover -> policy writer fence. Do not take row locks
+  -- on policy tables: a direct writer may already hold those while waiting.
   PERFORM pg_catalog.pg_advisory_xact_lock(
     pg_catalog.hashtextextended(p_account_id::text || ':agent-task-cutover', 6518)
+  );
+  PERFORM pg_catalog.pg_advisory_xact_lock(
+    pg_catalog.hashtextextended(p_account_id::text || ':agent-task-outbound-policy', 6519)
   );
 
   SELECT policy.outbound_task_delivery_enabled
     INTO v_outbound_enabled
   FROM public.ai_runtime_policies AS policy
-  WHERE policy.account_id = p_account_id
-  FOR SHARE;
+  WHERE policy.account_id = p_account_id;
 
   IF NOT FOUND OR v_outbound_enabled IS DISTINCT FROM true THEN
     RETURN false;
@@ -42,8 +111,7 @@ BEGIN
   FROM public.ai_agent_scope_controls AS scope
   WHERE scope.account_id = p_account_id
     AND scope.scope_type = 'channel'
-    AND scope.scope_key = 'whatsapp'
-  FOR SHARE;
+    AND scope.scope_key = 'whatsapp';
 
   IF NOT FOUND THEN
     RETURN false;
@@ -58,7 +126,7 @@ REVOKE ALL ON FUNCTION wacrm_internal.agent_task_outbound_cutover_enabled_v1(uui
 GRANT EXECUTE ON FUNCTION wacrm_internal.agent_task_outbound_cutover_enabled_v1(uuid)
   TO service_role;
 COMMENT ON FUNCTION wacrm_internal.agent_task_outbound_cutover_enabled_v1(uuid)
-  IS 'SOF-104: serialize final Agent Task transport ownership/dispatch with account cutover and fail closed on missing or disabled account/channel policy.';
+  IS 'SOF-104: serialize final Agent Task transport ownership/dispatch with account cutover and policy writers; fail closed on missing or disabled policy.';
 
 CREATE OR REPLACE FUNCTION public.claim_agent_task_outbound_message(p_reservation_id uuid, p_worker_id text, p_lease_secs integer DEFAULT 120)
  RETURNS jsonb

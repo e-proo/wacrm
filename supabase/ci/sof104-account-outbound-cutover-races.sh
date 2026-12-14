@@ -298,15 +298,28 @@ BEGIN
       'wacrm_internal.agent_task_outbound_cutover_enabled_v1(uuid)','EXECUTE') THEN
     RAISE EXCEPTION 'SOF104 helper grants are not service-role-only';
   END IF;
+  IF has_any_column_privilege('service_role','public.ai_runtime_policies','UPDATE')
+     OR has_function_privilege('service_role',
+       'wacrm_internal.fence_agent_task_outbound_policy_write_v1()','EXECUTE')
+     OR has_function_privilege('authenticated',
+       'wacrm_internal.fence_agent_task_outbound_policy_write_v1()','EXECUTE')
+     OR (SELECT prosecdef FROM pg_proc WHERE
+       oid='wacrm_internal.fence_agent_task_outbound_policy_write_v1()'::regprocedure)
+     OR (SELECT count(*) FROM pg_trigger
+       WHERE tgfoid='wacrm_internal.fence_agent_task_outbound_policy_write_v1()'::regprocedure
+       AND tgenabled='O' AND NOT tgisinternal) <> 2 THEN
+    RAISE EXCEPTION 'SOF104 writer fence changed runtime write authority or lacks both triggers';
+  END IF;
   IF NOT has_column_privilege('service_role','public.ai_runtime_policies','account_id','SELECT')
      OR NOT has_column_privilege('service_role','public.ai_runtime_policies','outbound_task_delivery_enabled','SELECT')
      OR NOT has_column_privilege('service_role','public.ai_agent_scope_controls','account_id','SELECT')
      OR NOT has_column_privilege('service_role','public.ai_agent_scope_controls','scope_type','SELECT')
      OR NOT has_column_privilege('service_role','public.ai_agent_scope_controls','scope_key','SELECT')
      OR NOT has_column_privilege('service_role','public.ai_agent_scope_controls','is_enabled','SELECT')
-     OR has_table_privilege('service_role','public.ai_runtime_policies','SELECT')
-     OR has_table_privilege('service_role','public.ai_agent_scope_controls','SELECT') THEN
-    RAISE EXCEPTION 'SOF104 helper read grants must be minimal and column-scoped';
+     OR has_table_privilege('service_role','public.ai_runtime_policies','SELECT') THEN
+    -- The historical scope table already has a service table-level SELECT.
+    -- The rehearsal separately compares all policy write ACLs to baseline.
+    RAISE EXCEPTION 'SOF104 helper read grants are missing or runtime SELECT widened';
   END IF;
 END
 $verify$;
@@ -369,15 +382,25 @@ race sof104-cutover-disable-before-legacy-claim \
 [[ "$(psql_local -c "SELECT status FROM public.ai_agent_task_outbound_messages WHERE id='$reservation_legacy'::uuid")" == "cancelled" ]]
 [[ "$(psql_local -c "SELECT error_code FROM public.ai_agent_task_outbound_messages WHERE id='$reservation_legacy'::uuid")" == "ACCOUNT_OUTBOUND_DISABLED" ]]
 
-# Row-level policy locks also serialize an uncoordinated direct policy writer
-# (e.g. a legacy DML path) even when it does not take the advisory lock.
+# The policy-write triggers serialize direct DML without giving the caller
+# UPDATE authority or having a dispatch reader wait on a policy tuple.
 set_cutover_flags true
-race sof104-helper-row-lock-first \
+race sof104-helper-policy-fence-first \
   "BEGIN; SET ROLE service_role; SELECT wacrm_internal.agent_task_outbound_cutover_enabled_v1('$account'::uuid); SELECT pg_sleep(2); COMMIT;" \
   sof104-direct-policy-writer \
-  "BEGIN; UPDATE public.ai_runtime_policies SET outbound_task_delivery_enabled=false,updated_at=clock_timestamp() WHERE account_id='$account'::uuid; UPDATE public.ai_agent_scope_controls SET is_enabled=false,updated_at=clock_timestamp() WHERE account_id='$account'::uuid AND scope_type='channel' AND scope_key='whatsapp'; SELECT 'direct_policy_updated'; COMMIT;" \
+  "BEGIN; UPDATE public.ai_runtime_policies SET outbound_task_delivery_enabled=false,updated_at=clock_timestamp() WHERE account_id='$account'::uuid; SELECT 'direct_policy_updated'; COMMIT;" \
   'direct_policy_updated'
-grep -q '^t$' "$tmp/sof104-helper-row-lock-first"
-[[ "$(psql_local -c "SELECT wacrm_internal.agent_task_outbound_cutover_enabled_v1('$account'::uuid)")" == "f" ]]
+grep -q '^t$' "$tmp/sof104-helper-policy-fence-first"
+[[ "$(psql_local -c "SET ROLE service_role; SELECT wacrm_internal.agent_task_outbound_cutover_enabled_v1('$account'::uuid)")" == "f" ]]
 
-echo 'SOF-104 account cutover lock races passed: Normal TEST claim/dispatch, legacy bound claim, advisory and direct-row writer orderings; no provider I/O'
+# A direct scope disable that wins first must be seen after the reader waits.
+set_cutover_flags true
+race sof104-direct-scope-first \
+  "BEGIN; UPDATE public.ai_agent_scope_controls SET is_enabled=false WHERE account_id='$account'::uuid AND scope_type='channel' AND scope_key='whatsapp'; SELECT pg_sleep(2); COMMIT;" \
+  sof104-helper-after-direct-scope \
+  "BEGIN; SET ROLE service_role; SELECT wacrm_internal.agent_task_outbound_cutover_enabled_v1('$account'::uuid); COMMIT;" \
+  '^f$'
+set_cutover_flags true
+[[ "$(psql_local -c "BEGIN ISOLATION LEVEL REPEATABLE READ; SET ROLE service_role; SELECT wacrm_internal.agent_task_outbound_cutover_enabled_v1('$account'::uuid); ROLLBACK;")" == "f" ]]
+
+echo 'SOF-104 account cutover lock races passed: Normal TEST claim/dispatch, legacy bound claim, both advisory and direct-writer orderings; no provider I/O'

@@ -15,6 +15,21 @@ candidate=plans/sof-104/account-outbound-cutover-candidate.sql
 name=sof104_account_outbound_cutover
 stage=supabase/migrations/256_sof104_account_outbound_cutover_review.sql
 artifact=sof104-cutover-review
+write_access() {
+  sql "select md5(string_agg(r.role_name || ':' || t.tbl::text || ':' || a.attname || ':' ||
+    has_column_privilege(r.role_name, t.tbl, a.attname, 'INSERT')::text || ':' ||
+    has_column_privilege(r.role_name, t.tbl, a.attname, 'UPDATE')::text || ':' ||
+    has_table_privilege(r.role_name, t.tbl, 'DELETE')::text || ':' ||
+    has_table_privilege(r.role_name, t.tbl, 'TRUNCATE')::text || ':' ||
+    has_table_privilege(r.role_name, t.tbl, 'TRIGGER')::text, E'\n'
+    order by r.role_name, t.tbl::text, a.attname))
+  from (values ('anon'), ('authenticated'), ('service_role')) r(role_name)
+  cross join (values ('public.ai_runtime_policies'::regclass),
+                     ('public.ai_agent_scope_controls'::regclass)) t(tbl)
+  join pg_attribute a on a.attrelid=t.tbl and a.attnum>0 and not a.attisdropped"
+}
+baseline_write_access=$(write_access)
+test -n "$baseline_write_access"
 baseline=$(versions)
 test "$baseline" = "$(ledger)"
 test "$baseline" = "$(printf '%s\n' "$baseline" | grep -vx '256')"
@@ -39,10 +54,18 @@ expected=$(printf '%s\n256\n' "$baseline" | LC_ALL=C sort)
 test "$(versions)" = "$expected"
 
 catalog() {
-  sql "select md5(pg_get_functiondef('wacrm_internal.agent_task_outbound_cutover_enabled_v1(uuid)'::regprocedure) || pg_get_functiondef('public.claim_agent_task_outbound_message(uuid,text,integer)'::regprocedure))"
+  sql "select md5(
+    pg_get_functiondef('wacrm_internal.agent_task_outbound_cutover_enabled_v1(uuid)'::regprocedure) ||
+    pg_get_functiondef('wacrm_internal.fence_agent_task_outbound_policy_write_v1()'::regprocedure) ||
+    pg_get_functiondef('public.claim_agent_task_outbound_message(uuid,text,integer)'::regprocedure) ||
+    (select string_agg(pg_get_triggerdef(oid), '|' order by tgname) from pg_trigger
+     where tgfoid='wacrm_internal.fence_agent_task_outbound_policy_write_v1()'::regprocedure
+     and tgenabled='O' and not tgisinternal))"
 }
 verify() {
   test "$(ledger)" = "$expected"
+  test "$(write_access)" = "$baseline_write_access"
+  test "$(sql "select count(*) from pg_trigger where tgfoid='wacrm_internal.fence_agent_task_outbound_policy_write_v1()'::regprocedure and tgenabled='O' and not tgisinternal")" = 2
   test "$(sql "select to_regprocedure('wacrm_internal.agent_task_outbound_cutover_enabled_v1(uuid)') is not null")" = t
   test ! -e supabase/.temp/project-ref
   test ! -e supabase/.temp/linked-project.json
@@ -63,5 +86,5 @@ echo 'SOF-104 local clean replay and catalog parity: PASS'
   printf 'disposable_sequence_name=%s\n' "${stage##*/}"
   printf 'cli_version=%s\n' "$(supabase --version)"
   sha256sum "$candidate" "$stage" "$artifact/${generated##*/}"
-  printf 'incremental_upgrade=PASS\nclean_replay=PASS\ncatalog=%s\n' "$clean"
+  printf 'incremental_upgrade=PASS\nclean_replay=PASS\ncatalog=%s\nwrite_access=%s\n' "$clean" "$baseline_write_access"
 } > "$artifact/manifest.txt"
