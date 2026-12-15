@@ -1,0 +1,7 @@
+# SOF-18 — SCH-AC-11 redacted scheduler health
+
+**PASS for local redacted health on `c6ec9a7d38ca715f42dbd8af2539e1184ad55f6c`.** [Pinned fixture](https://github.com/e-proo/wacrm/blob/9439f694395c83e09139d9d91021be9672a7d86b/plans/sof-18/sch6-health-local.test.ts); [CI job](https://github.com/e-proo/wacrm/actions/runs/49487917499/job/152347103380), 2026-12-15 07:28 UTC.
+
+The real health GET handler used actual loopback PostgREST and PostgreSQL for two disposable account scopes. Only the authenticated scope and TEST environment detection seams were injected. The synthetic account with one stale claimed firing reported enabled schedule, backlog and stale claim count and the correct alert; the independent empty account reported none of those tenant-specific counts. The body did not contain the synthetic queue error, tenant/rule/firing/owner/agent/recipient identifiers, or route marker. The response was marked private/no-store. Injected unauthorized and non-TEST cases returned HTTP 403. Health reads left the firing state identical and generated zero Tasks, targets, outbound rows or model runs. Local teardown succeeded.
+
+The global runner heartbeat counters are intentionally global/redacted; this check asserts isolation of tenant counters, not secrecy of operational heartbeat timing. No live account session/role configuration, external worker heartbeat, provider receipt, hosted rollout or merged changes were exercised. Existing task lineage and heartbeat technical cases were not rerun. Hosted receipt and complete operational acceptance remain separate.
