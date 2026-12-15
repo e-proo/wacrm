@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { isPinnedTestProject, validateEnvironment, JOBS } from './selfhost-test-scheduler.mjs'
+import { shouldRunDevTaskWorker, shouldRunDevBroadcastWorker, shouldRunDevOpenWADeferredWorker } from './dev-agent-task-config.mjs'
 
 const testEnv = {
   WACRM_TEST_WORKERS_ACK: 'I_ACCEPT_TEST_WHATSAPP_SENDS',
@@ -46,4 +47,20 @@ test('self-host TEST scheduler restarts after VPS restart without exposing a net
   assert.match(compose, /restart: unless-stopped/)
   assert.doesNotMatch(compose, /(?:^|\n)\s+ports:/)
   assert.match(compose, /\.env\.worker/)
+})
+
+
+test('TEST1 profile never starts development workers by default or without acknowledgement', () => {
+  const url = 'https://lsfrjqeqranzicjdupxt.supabase.co'
+  const env = { ...testEnv, NEXT_PUBLIC_SUPABASE_URL: url, WACRM_TEST1_RUNTIME: 'on' }
+  assert.throws(() => validateEnvironment({ ...env, WACRM_TEST1_RUNTIME: '' }))
+  assert.throws(() => validateEnvironment({ ...env, WACRM_TEST_WORKERS_ACK: '' }))
+  assert.doesNotThrow(() => validateEnvironment(env))
+  const options = { nodeEnv: 'development', supabaseUrl: url, test1Runtime:'on', workerAck: testEnv.WACRM_TEST_WORKERS_ACK }
+  for (const shouldRun of [shouldRunDevTaskWorker, shouldRunDevBroadcastWorker, shouldRunDevOpenWADeferredWorker]) {
+    assert.equal(shouldRun(options), false)
+    assert.equal(shouldRun({ ...options, workerAck: '', mode: 'on' }), false)
+    assert.equal(shouldRun({ ...options, mode: 'on' }), true)
+    assert.equal(shouldRun({ ...options, mode: 'on', supabaseUrl: 'https://production.supabase.co' }), false)
+  }
 })

@@ -11,24 +11,17 @@ const { loadEnvConfig } = nextEnv
 loadEnvConfig(process.cwd(), true)
 const args = process.argv.slice(2)
 const port = developmentPort(args)
-const enabled = shouldRunDevTaskWorker({
+const target = {
   nodeEnv: 'development',
   supabaseUrl: process.env.NEXT_PUBLIC_SUPABASE_URL,
-  mode: process.env.WACRM_DEV_AGENT_TASK_WORKER,
-})
-const broadcastEnabled = shouldRunDevBroadcastWorker({
-  nodeEnv: 'development',
-  supabaseUrl: process.env.NEXT_PUBLIC_SUPABASE_URL,
-  mode: process.env.WACRM_DEV_BROADCAST_WORKER,
-})
-const openwaDeferredEnabled = shouldRunDevOpenWADeferredWorker({
-  nodeEnv: 'development',
-  supabaseUrl: process.env.NEXT_PUBLIC_SUPABASE_URL,
-  mode: process.env.WACRM_DEV_OPENWA_DEFERRED_WORKER,
-})
-const intakeEnabled = shouldRunDevOpenWADeferredWorker({
-  nodeEnv:'development',supabaseUrl:process.env.NEXT_PUBLIC_SUPABASE_URL,mode:process.env.WACRM_DEV_OPENWA_INTAKE_WORKER,
-}) && process.env.WACRM_OPENWA_DURABLE_INTAKE==='test_only'
+  test1Runtime: process.env.WACRM_TEST1_RUNTIME,
+  workerAck: process.env.WACRM_TEST_WORKERS_ACK,
+}
+const enabled = shouldRunDevTaskWorker({ ...target, mode: process.env.WACRM_DEV_AGENT_TASK_WORKER })
+const broadcastEnabled = shouldRunDevBroadcastWorker({ ...target, mode: process.env.WACRM_DEV_BROADCAST_WORKER })
+const openwaDeferredEnabled = shouldRunDevOpenWADeferredWorker({ ...target, mode: process.env.WACRM_DEV_OPENWA_DEFERRED_WORKER })
+const intakeEnabled = shouldRunDevOpenWADeferredWorker({ ...target, mode: process.env.WACRM_DEV_OPENWA_INTAKE_WORKER }) &&
+  process.env.WACRM_OPENWA_DURABLE_INTAKE === 'test_only'
 const pollingEnabled = enabled || broadcastEnabled || openwaDeferredEnabled || intakeEnabled
 const cronSecret = pollingEnabled
   ? (process.env.CRON_SECRET || randomBytes(32).toString('hex'))

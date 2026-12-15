@@ -1,12 +1,12 @@
 /** A local developer must never start a task scheduler on another project. */
 export const DEV_TASK_TEST_URL = 'https://pqirsnfupofhulmewakq.supabase.co'
 
-export function shouldRunDevTaskWorker({nodeEnv, supabaseUrl, mode}) {
+export const DEV_TASK_TEST1_URL = 'https://lsfrjqeqranzicjdupxt.supabase.co'
+export function shouldRunDevTaskWorker({nodeEnv, supabaseUrl, mode, test1Runtime, workerAck}) {
   if (nodeEnv !== 'development') return false
-  if (supabaseUrl !== DEV_TASK_TEST_URL) return false
-  // Default ON only on the explicitly pinned TEST project.
-  // Unknown values fail closed rather than weakening protection.
-  return (mode ?? 'on') === 'on'
+  if (supabaseUrl === DEV_TASK_TEST_URL) return (mode ?? 'on') === 'on'
+  return supabaseUrl === DEV_TASK_TEST1_URL && test1Runtime === 'on' &&
+    workerAck === 'I_ACCEPT_TEST_WHATSAPP_SENDS' && mode === 'on'
 }
 
 export function developmentPort(args) {
@@ -27,14 +27,12 @@ export function developmentPort(args) {
 
 
 /** Same pinned TEST project; explicit opt-out to prevent unintended sends. */
-export function shouldRunDevBroadcastWorker({nodeEnv,supabaseUrl,mode}) {
-  if (nodeEnv !== 'development' || supabaseUrl !== DEV_TASK_TEST_URL) return false
-  return (mode ?? 'on') === 'on'
+export function shouldRunDevBroadcastWorker(options) {
+  return shouldRunDevTaskWorker(options)
 }
 
 
 /** TEST-only deferred identity/ACK recovery; no unrelated production schedulers. */
-export function shouldRunDevOpenWADeferredWorker({nodeEnv,supabaseUrl,mode}) {
-  if (nodeEnv !== 'development' || supabaseUrl !== DEV_TASK_TEST_URL) return false
-  return (mode ?? 'on') === 'on'
+export function shouldRunDevOpenWADeferredWorker(options) {
+  return shouldRunDevTaskWorker(options)
 }

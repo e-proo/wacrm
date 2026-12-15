@@ -1,10 +1,11 @@
 import { isOpenWATestProject } from '@/lib/whatsapp/transport/guardrails'
+import { isOpenWATest1Project } from '@/lib/whatsapp/transport/openwa/environment'
 import { supabaseAdmin } from '../admin-client'
 
 /**
  * The per-account control is additive to every existing policy/consent gate.
- * Missing policy rows default to the historic enabled state; a storage error
- * fails closed. This switch is only enforced on pinned TEST, never Production.
+ * A missing row preserves legacy TEST behavior but never enables TEST1.
+ * A storage error fails closed.
  */
 export async function isTestAgentTaskWorkerEnabled(
   db: ReturnType<typeof supabaseAdmin>,
@@ -16,5 +17,5 @@ export async function isTestAgentTaskWorkerEnabled(
     .eq('account_id', accountId)
     .maybeSingle()
   if (error) throw error
-  return data?.task_worker_enabled !== false
+  return isOpenWATest1Project() ? data?.task_worker_enabled === true : data?.task_worker_enabled !== false
 }

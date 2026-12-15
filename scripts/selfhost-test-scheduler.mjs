@@ -6,6 +6,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 
 const TEST_HOST = 'pqirsnfupofhulmewakq.supabase.co'
+const TEST1_HOST = 'lsfrjqeqranzicjdupxt.supabase.co'
 const APP_ORIGIN = 'http://app:3000'
 
 export const JOBS = Object.freeze([
@@ -18,10 +19,10 @@ export const JOBS = Object.freeze([
   { name: 'flows', path: '/api/flows/cron', method: 'GET', secret: 'AUTOMATION_CRON_SECRET', intervalMs: 300_000, initialDelayMs: 40_000 },
 ])
 
-export function isPinnedTestProject(input) {
+export function isPinnedTestProject(input, test1Runtime) {
   try {
     const url = new URL(input)
-    return url.protocol === 'https:' && url.hostname === TEST_HOST &&
+    return url.protocol === 'https:' && (url.hostname === TEST_HOST || (test1Runtime === 'on' && url.hostname === TEST1_HOST)) &&
       (url.port === '' || url.port === '443') && url.pathname === '/' &&
       !url.username && !url.password && !url.search && !url.hash
   } catch {
@@ -33,7 +34,7 @@ export function validateEnvironment(env) {
   if (env.WACRM_TEST_WORKERS_ACK !== 'I_ACCEPT_TEST_WHATSAPP_SENDS') {
     throw new Error('Explicit TEST worker send acknowledgement is required')
   }
-  if (!isPinnedTestProject(env.NEXT_PUBLIC_SUPABASE_URL)) {
+  if (!isPinnedTestProject(env.NEXT_PUBLIC_SUPABASE_URL, env.WACRM_TEST1_RUNTIME)) {
     throw new Error('Refusing scheduler: Supabase project is not the pinned TEST project')
   }
   for (const key of ['CRON_SECRET', 'AUTOMATION_CRON_SECRET']) {

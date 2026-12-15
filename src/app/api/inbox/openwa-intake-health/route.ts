@@ -1,7 +1,7 @@
 import {NextResponse} from 'next/server'
 import {requireRole,UnauthorizedError,ForbiddenError} from '@/lib/auth/account'
 import {supabaseAdmin} from '@/lib/automations/admin-client'
-import {isOpenWATestProject} from '@/lib/whatsapp/transport/openwa/environment'
+import {scopedInboxEnabled} from '@/lib/inbox/scoped-ui-gate'
 import {durableOpenWAIntakeEnabled} from '@/lib/whatsapp/transport/openwa/durable-intake'
 import {canonicalInboxTestMode} from '@/lib/inbox/canonical-ingress'
 import {checkRateLimit,rateLimitResponse} from '@/lib/rate-limit'
@@ -10,7 +10,7 @@ import {normalizeIntakeHealthPage,normalizeIntakeReviewRow} from '@/lib/inbox/op
 export const dynamic='force-dynamic'
 const headers={'Cache-Control':'private, no-store, max-age=0','Vary':'Cookie'}
 const fail=(code:string,status:number)=>NextResponse.json({error:code},{status,headers})
-function allowed(){return isOpenWATestProject()&&process.env.WACRM_INBOX_READ_API==='test_only'&&process.env.WACRM_INBOX_SCOPED_UI==='test_only'}
+function allowed(){return scopedInboxEnabled()}
 function maintenance(){return process.env.WACRM_INBOX_SHADOW_ENROLLMENT==='true'&&!durableOpenWAIntakeEnabled()&&!canonicalInboxTestMode()&&process.env.WACRM_INBOX_ACTIONS!=='test_only'}
 function matches(request:Request,ctx:{accountId:string;userId:string}){return request.headers.get('x-wacrm-inbox-account')===ctx.accountId&&request.headers.get('x-wacrm-inbox-actor')===ctx.userId}
 function errorResponse(e:unknown){return e instanceof UnauthorizedError?fail('unauthorized',401):e instanceof ForbiddenError?fail('forbidden',403):fail('intake_health_unavailable',503)}
