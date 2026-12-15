@@ -1,0 +1,139 @@
+name: WACRM TEST1 browser acceptance (no send)
+on:
+  push:
+    branches: [qa/wacrm-test1-ui-cba8da3]
+    paths: [.github/workflows/wacrm-test1-ui.yml]
+permissions:
+  contents: read
+concurrency:
+  group: wacrm-test1-ui-no-send
+  cancel-in-progress: false
+jobs:
+  owner-reads:
+    if: github.repository == 'e-proo/wacrm' && github.ref == 'refs/heads/qa/wacrm-test1-ui-cba8da3'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    environment: wacrm-test1-ui
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - name: Verify exact app checkout and install without secrets
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = 'cba8da3e214e2348b8a6fe973f4f78c64cc031e1'
+          test "$(git diff --name-only 'cba8da3e214e2348b8a6fe973f4f78c64cc031e1' HEAD)" = '.github/workflows/wacrm-test1-ui.yml'
+          npm ci --no-audit --no-fund
+          npm install --prefix "$RUNNER_TEMP/wacrm-ui-tools" --no-audit --no-fund --ignore-scripts playwright-core@1.56.1
+          command -v google-chrome >/dev/null
+      - name: Verify authenticated owner task and schedule catalogs
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: https://lsfrjqeqranzicjdupxt.supabase.co
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: sb_publishable_syKNDsjp_RG_gSxrzB2c3Q_ynVX-Fel
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          import { createClient } from '@supabase/supabase-js'
+          import { createRequire } from 'node:module'
+          import { randomBytes } from 'node:crypto'
+          import { spawn } from 'node:child_process'
+          const endpoint='https://lsfrjqeqranzicjdupxt.supabase.co'
+          const root='http://127.0.0.1:3130'
+          const key=process.env.SUPABASE_SERVICE_ROLE_KEY
+          const pub=process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
+          const fixture='wacrm-qa-'+process.env.GITHUB_RUN_ID+'-'+process.env.GITHUB_RUN_ATTEMPT+'@example.test'
+          const password=randomBytes(27).toString('base64url')
+          const assert=(condition,label)=>{if(!condition)throw new Error(label)}
+          assert(process.env.NEXT_PUBLIC_SUPABASE_URL===endpoint,'TEST1_HOST_MISMATCH')
+          assert(key && (key.startsWith('sb_secret_') || key.startsWith('eyJ')),'MISSING_ENVIRONMENT_SECRET')
+          assert(/^wacrm-qa-[0-9]+-[0-9]+@example\.test$/.test(fixture),'UNSAFE_FIXTURE')
+          const admin=createClient(endpoint,key,{auth:{persistSession:false,autoRefreshToken:false}})
+          const counts=async()=>{
+            const r=await Promise.all([
+              admin.auth.admin.listUsers({page:1,perPage:2}),
+              admin.from('whatsapp_connections').select('id',{count:'exact',head:true}),
+              admin.from('ai_agent_runs').select('id',{count:'exact',head:true}),
+              admin.from('ai_agent_task_outbound_messages').select('id',{count:'exact',head:true}),
+              admin.from('ai_runtime_policies').select('account_id',{count:'exact',head:true}).or('task_worker_enabled.eq.true,outbound_task_delivery_enabled.eq.true')
+            ])
+            assert(r.every(x=>!x.error),'TEST1_SERVICE_ACCESS_FAILED')
+            return [r[0].data.users.length,...r.slice(1).map(x=>x.count)]
+          }
+          let stage='preflight', actor, browser, server
+          const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms))
+          try {
+            assert((await counts()).every(x=>x===0),'TEST1_NOT_EMPTY_OR_ACTIVE')
+            stage='synthetic account'
+            const created=await admin.auth.admin.createUser({email:fixture,password,email_confirm:true,user_metadata:{full_name:'WACRM TEST1 Browser QA'}})
+            assert(!created.error && created.data.user?.email===fixture,'CREATE_FIXTURE_FAILED')
+            actor=created.data.user.id
+            const profile=await admin.from('profiles').select('account_id,account_role').eq('user_id',actor).single()
+            assert(!profile.error && profile.data?.account_role==='owner','FIXTURE_ROLE_FAILED')
+            stage='application start'
+            server=spawn('node',['node_modules/next/dist/bin/next','dev','--webpack','--hostname','127.0.0.1','--port','3130'],{
+              stdio:'ignore',detached:true,env:{PATH:process.env.PATH,HOME:process.env.HOME,NEXT_TELEMETRY_DISABLED:'1',
+              NEXT_PUBLIC_SUPABASE_URL:endpoint,NEXT_PUBLIC_SUPABASE_ANON_KEY:pub,SUPABASE_SERVICE_ROLE_KEY:key,
+              WACRM_DEV_AGENT_TASK_WORKER_ACTIVE:'0',WACRM_OUTREACH_RELEASE_REVIEW:'true',NEXT_PUBLIC_WACRM_OUTREACH_RELEASE_REVIEW:'false'}
+            })
+            let online=false
+            for(let i=0;i<50 && !online;i++) {
+              try{online=(await fetch(root+'/login',{signal:AbortSignal.timeout(8000)})).ok}catch{}
+              if(!online)await delay(1000)
+            }
+            assert(online,'APP_NOT_READY')
+            stage='browser login'
+            const { chromium }=createRequire(process.env.RUNNER_TEMP+'/wacrm-ui-tools/test.cjs')('playwright-core')
+            browser=await chromium.launch({executablePath:'/usr/bin/google-chrome',headless:true,args:['--no-sandbox']})
+            const context=await browser.newContext()
+            await context.route('**/*',r=>{
+              const origin=new URL(r.request().url()).origin
+              return origin===root || origin===endpoint ? r.continue() : r.abort()
+            })
+            const page=await context.newPage()
+            await page.goto(root+'/login',{timeout:60000})
+            await page.locator('#email').fill(fixture)
+            await page.locator('#password').fill(password)
+            await Promise.all([page.waitForURL('**/dashboard',{timeout:60000}), page.locator('button[type=submit]').click()])
+            await page.goto(root+'/agents',{timeout:60000})
+            stage='tasks catalog'
+            const resp=async(tab,path)=>{
+              const [res]=await Promise.all([page.waitForResponse(r=>new URL(r.url()).pathname===path&&r.request().method()==='GET',{timeout:60000}),page.getByRole('tab',{name:tab,exact:true}).click({timeout:60000})])
+              assert(res.status()===200,'CATALOG_HTTP_'+res.status())
+              assert(await page.getByRole('tab',{name:tab,exact:true}).getAttribute('aria-selected')==='true','TAB_NOT_SELECTED')
+              return res.json()
+            }
+            const tasks=await resp('مهام الوكلاء','/api/agent-tasks')
+            assert(Array.isArray(tasks.tasks)&&tasks.tasks.length===0&&Array.isArray(tasks.connections)&&tasks.connections.length===0&&tasks.outboundDeliveryEnabled===false,'TASKS_CATALOG_UNEXPECTED')
+            console.log('Owner tasks tab: HTTP 200 and empty safe catalog PASS')
+            stage='schedule catalog'
+            const schedules=await resp('جدولة المهام','/api/agent-tasks/triggers')
+            assert(Array.isArray(schedules.rules)&&schedules.rules.length===0,'SCHEDULE_CATALOG_UNEXPECTED')
+            console.log('Owner schedule tab: HTTP 200 and empty safe catalog PASS')
+            stage='hosted release restriction'
+            const release=await context.request.get(root+'/api/agent-tasks/outreach-suppression/release?contactId=00000000-0000-4000-8000-000000000001')
+            assert(release.status()===503 && (await release.json()).state==='unavailable','HOSTED_RELEASE_UNEXPECTED')
+            console.log('Hosted release restriction: HTTP 503 expected PASS')
+          } catch (e) {
+            const safe=/^[A-Z0-9_]+$/.test(e?.message??'') ? e.message : 'SANITIZED_ERROR'
+            console.error('Acceptance failed at '+stage+': '+safe)
+            process.exitCode=1
+          } finally {
+            if(browser)await browser.close().catch(()=>{})
+            if(server)try{process.kill(-server.pid,'SIGTERM')}catch{}
+            if(actor)try{
+              const account=await admin.from('accounts').delete().eq('owner_user_id',actor)
+              assert(!account.error,'FIXTURE_ACCOUNT_CLEANUP_FAILED')
+              const cleanup=await admin.auth.admin.deleteUser(actor)
+              assert(!cleanup.error && (await counts()).every(x=>x===0),'FIXTURE_CLEANUP_FAILED')
+              console.log('Synthetic account removed; users, connections, runs, outbound and active controls = 0 PASS')
+            }catch(e){
+              console.error('Cleanup requires connector verification for synthetic run '+process.env.GITHUB_RUN_ID)
+              process.exitCode=1
+            }
+          }
+          NODE
