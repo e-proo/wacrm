@@ -97,7 +97,7 @@ it('SCH-AC-01 and 04: wall-clock once, exactly one settled Coverage V2 task on r
       "UPDATE public.ai_agent_revisions SET status='published' WHERE id="+R+";"+
       "UPDATE public.ai_agents SET published_revision_id="+R+" WHERE id="+AG+";"+
       "INSERT INTO public.ai_runtime_policies(account_id,multi_agent_enabled,native_tools_enabled,proposal_tools_enabled,recovery_worker_enabled,outbound_task_delivery_enabled,kill_switch,task_worker_enabled,updated_by) VALUES "+
-      "("+[A,true,true,true,true,true,false,false,O].join(',')+") ON CONFLICT(account_id) DO UPDATE SET multi_agent_enabled=true,native_tools_enabled=true,proposal_tools_enabled=true,recovery_worker_enabled=true,outbound_task_delivery_enabled=true,kill_switch=false,task_worker_enabled=false;"+
+      "("+[A,true,true,true,true,true,false,true,O].join(',')+") ON CONFLICT(account_id) DO UPDATE SET multi_agent_enabled=true,native_tools_enabled=true,proposal_tools_enabled=true,recovery_worker_enabled=true,outbound_task_delivery_enabled=true,kill_switch=false,task_worker_enabled=true;"+
       "INSERT INTO public.whatsapp_connections(id,account_id,provider,status,provider_external_id) VALUES ("+[q(wa),A,"'meta_cloud'","'connected'","'sch6-fake-route'"].join(',')+");"+
       "INSERT INTO public.contacts(id,user_id,account_id,phone,name) VALUES ("+[q(requester),O,A,"'+12025550118'","'Synthetic requester'"].join(',')+"),("+[q(supplier),O,A,"'+12025550119'","'Synthetic supplier'"].join(',')+");"+
       "INSERT INTO public.coverage_requests(id,account_id,service_id,requester_contact_id,requested_amount,reserved_amount,fulfilled_amount,currency,attributes,status,created_by) SELECT seed.id::uuid,"+
@@ -108,6 +108,7 @@ it('SCH-AC-01 and 04: wall-clock once, exactly one settled Coverage V2 task on r
     expect(sql('SELECT count(*) FROM public.coverage_requests WHERE account_id='+A)).toBe('4')
     noSend()
 
+    // Local policy allows the one explicit trigger-queue call. No scheduler daemon, task-delivery worker, or app server is started.
     const due = new Date(Date.now()+15000).toISOString()
     const onceId = rule(once,'once',due)
     enable(onceId)
