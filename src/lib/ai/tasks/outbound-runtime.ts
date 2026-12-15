@@ -1,3 +1,4 @@
+import { sof115TaskTextBindingEnabled } from './sof115-task-text-binding'
 import { supabaseAdmin } from '../admin-client'
 import { agentRunClaimArgs, type AgentRunClaim } from '../runtime/inbound-run-claim'
 import {normalTestRunSelected,resolveNormalTestExecutionEvidence} from './normal-test-execution'
@@ -245,8 +246,15 @@ export async function prepareAndReserveCurrentTaskOutboundMessage(input: {
     p_maximum_interval_minutes: manifest.followupPolicy.maximumIntervalMinutes,
     p_stop_on_reply: manifest.followupPolicy.stopOnReply,
   }
+  const reviewTaskText = candidate.kind === 'text' && sof115TaskTextBindingEnabled()
+  // The scoped candidate requires the server's current Run lease and attempt.
+  // Never fall back to an unfenced reservation when enabled.
+  if (reviewTaskText && !input.claim) {
+    return {status:'denied',candidate,decision:{reserved:false,reason:'recipient_consent_unavailable',
+      reservationId:null,status:null,messageKind:'text',sessionWindowActive:null,idempotencyKey:null}}
+  }
   const { data, error } = input.claim
-    ? await db.rpc('reserve_outbound_agent_run_fenced_v1', {
+    ? await db.rpc(reviewTaskText ? 'reserve_sof115_agent_task_text_fenced_v1' : 'reserve_outbound_agent_run_fenced_v1', {
         ...agentRunClaimArgs(input.claim), ...reservationArgs,
         p_reservation_mode: normalSelected ? 'normal_test' : expectedProvider ? 'expected_provider' : 'bound',
         p_expected_provider: normalSelected ? null : expectedProvider,

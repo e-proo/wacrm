@@ -13,6 +13,7 @@ interface SendTextArgs {
   aiAgentRunId?: string; engineIdempotencyKey?: string; workload?: WhatsAppSendWorkload
   connectionId?: string; expectedProvider?: WhatsAppProvider
   beforeOpenWATaskDispatch?: (recipient:string)=>Promise<void>
+  beforeScopedTaskTextDispatch?: ()=>Promise<void>
 }
 interface SendTemplateArgs {
   accountId: string; userId: string; conversationId: string; contactId: string; templateName: string
@@ -62,6 +63,9 @@ async function sendViaBoundTransport(db: ReturnType<typeof supabaseAdmin>, input
     pauseActiveFlows: false,
     workload: input.workload ?? (input.kind === 'text' && input.aiAgentRunId ? 'agent' : 'automation'),
     ...(input.kind==='text'&&input.beforeOpenWATaskDispatch?{beforeOpenWATaskDispatch:input.beforeOpenWATaskDispatch}:{}),
+    ...(input.kind==='text'&&input.beforeScopedTaskTextDispatch?{
+      beforeScopedTaskTextDispatch:input.beforeScopedTaskTextDispatch, expectedTaskTextProvider:input.expectedProvider,
+    }:{}),
   })
   return { whatsapp_message_id: sent.whatsappMessageId, local_message_id: sent.messageId }
 }

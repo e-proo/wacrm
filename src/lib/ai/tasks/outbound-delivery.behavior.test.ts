@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocked = vi.hoisted(() => ({
   rpc: vi.fn(),
@@ -93,7 +93,10 @@ const transport = {
 }
 
 beforeEach(() => {
+  vi.stubEnv('WACRM_SOF115_TASK_FINAL_FENCE_REVIEW','')
   vi.clearAllMocks()
+  transport.sendText.mockReset().mockResolvedValue({local_message_id:'local-message',whatsapp_message_id:'provider-message'})
+
   mocked.isMarked.mockResolvedValue(true)
   mocked.resolveEvidence.mockResolvedValue({
     p_channel: 'channel',
@@ -116,6 +119,8 @@ beforeEach(() => {
     return { data: true, error: null }
   })
 })
+
+afterEach(() => vi.unstubAllEnvs())
 
 async function deliver() {
   return deliverAgentTaskOutboundReservation({
@@ -258,5 +263,66 @@ describe('SOF-112 preclaim delivery behavior', () => {
       }),
     )
     expect(transport.sendText).not.toHaveBeenCalled()
+  })
+})
+
+
+describe('SOF-115 scoped Task text claim and last-boundary wiring', () => {
+  const enableReview = () => {
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL','https://pqirsnfupofhulmewakq.supabase.co')
+    vi.stubEnv('WACRM_SOF115_TASK_FINAL_FENCE_REVIEW','true')
+  }
+  it('uses the scoped claim and settles a marked old attempt without the adapter',async()=>{
+    enableReview()
+    mocked.rpc.mockImplementation(async(name:string)=>{
+      if(name==='claim_sof115_agent_task_text_v1')return {data:{claimed:false,reason:'suppressed'},error:null}
+      if(name==='finalize_normal_test_agent_task_preclaim_denial_v1')return {data:'finalized',error:null}
+      throw Error(name)
+    })
+    expect(await deliver()).toMatchObject({status:'denied',reason:'normal_test_preclaim_denied'})
+    expect(mocked.rpc).toHaveBeenCalledWith('claim_sof115_agent_task_text_v1',expect.objectContaining({p_normal:true,p_worker_id:'worker',p_channel:'channel'}))
+    expect(mocked.rpc).not.toHaveBeenCalledWith('claim_normal_test_agent_task_outbound_message_v1',expect.anything())
+    expect(transport.sendText).not.toHaveBeenCalled()
+    expect(transport.sendTemplate).not.toHaveBeenCalled()
+  })
+  it('rechecks an unmarked task after claim at the transport boundary without dispatch on veto',async()=>{
+    enableReview()
+    mocked.isMarked.mockResolvedValue(false)
+    const provider=vi.fn()
+    transport.sendText.mockImplementation(async input=>{
+      expect(input.beforeOpenWATaskDispatch).toBeUndefined()
+      await input.beforeScopedTaskTextDispatch()
+      return provider()
+    })
+    mocked.rpc.mockImplementation(async(name:string)=>{
+      if(name==='claim_sof115_agent_task_text_v1')return {data:{claimed:true},error:null}
+      if(name==='check_sof115_bound_task_text_dispatch_v1')return {data:'suppressed',error:null}
+      if(name==='finalize_agent_task_outbound_pre_dispatch_denial')return {data:true,error:null}
+      throw Error(name)
+    })
+    expect(await deliver()).toMatchObject({status:'denied',reason:'openwa_pre_dispatch_denied'})
+    expect(mocked.rpc).toHaveBeenCalledWith('claim_sof115_agent_task_text_v1',expect.objectContaining({p_normal:false}))
+    expect(mocked.rpc).toHaveBeenCalledWith('check_sof115_bound_task_text_dispatch_v1',expect.objectContaining({
+      p_reservation:'reservation',p_run:'run',p_contact:'contact',p_worker:'worker',p_provider:'openwa',
+    }))
+    expect(provider).not.toHaveBeenCalled()
+  })
+  it('does not fall back to legacy when the candidate claim is unavailable',async()=>{
+    enableReview()
+    mocked.rpc.mockImplementation(async(name:string)=>{
+      if(name==='claim_sof115_agent_task_text_v1')return {data:null,error:Error('unknown')}
+      if(name==='mark_normal_test_agent_task_preclaim_reconciliation_v1')return {data:'marked',error:null}
+      throw Error(name)
+    })
+    expect(await deliver()).toMatchObject({status:'requires_reconciliation'})
+    expect(mocked.rpc).not.toHaveBeenCalledWith('claim_normal_test_agent_task_outbound_message_v1',expect.anything())
+    expect(transport.sendText).not.toHaveBeenCalled()
+  })
+  it('never enables the new claim on a different project',async()=>{
+    enableReview()
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL','https://another.supabase.co')
+    expect(await deliver()).toMatchObject({status:'sent'})
+    expect(mocked.rpc).toHaveBeenCalledWith('claim_normal_test_agent_task_outbound_message_v1',expect.anything())
+    expect(mocked.rpc).not.toHaveBeenCalledWith('claim_sof115_agent_task_text_v1',expect.anything())
   })
 })

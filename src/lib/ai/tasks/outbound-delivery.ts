@@ -1,3 +1,5 @@
+import { OutreachDispatchDenied } from '@/lib/whatsapp/outreach-dispatch-guard'
+import { assertSof115BoundTaskTextDispatch, sof115TaskTextBindingEnabled } from './sof115-task-text-binding'
 import { engineSendTemplate, engineSendText } from '@/lib/automations/meta-send'
 import { preflightAgentTaskConnection } from './outbound-connection'
 import { OpenWAPreDispatchDenied } from '@/lib/whatsapp/transport/guardrails'
@@ -35,6 +37,7 @@ interface OutboundTransport {
     expectedProvider: 'meta_cloud' | 'openwa'
     workload: 'agent'
     beforeOpenWATaskDispatch?: (recipient:string)=>Promise<void>
+    beforeScopedTaskTextDispatch?: ()=>Promise<void>
   }): Promise<{ whatsapp_message_id: string; local_message_id: string }>
   sendTemplate(input: {
     accountId: string
@@ -266,12 +269,15 @@ export async function deliverAgentTaskOutboundReservation(input: {
       typeof normalScope==='string'?normalScope:'recipient_consent_unavailable',
     )
   }
+  const reviewTaskText = row.message_kind === 'text' && sof115TaskTextBindingEnabled()
   const { data: claimed, error: claimError } = await db.rpc(
-    marked ? 'claim_normal_test_agent_task_outbound_message_v1' : 'claim_bound_agent_task_outbound_message',
+    reviewTaskText ? 'claim_sof115_agent_task_text_v1' :
+      marked ? 'claim_normal_test_agent_task_outbound_message_v1' : 'claim_bound_agent_task_outbound_message',
     {
       p_reservation_id: row.id,
       p_worker_id: input.workerId,
       p_lease_secs: 180,
+      ...(reviewTaskText ? { p_normal: marked } : {}),
       ...(normalScope&&typeof normalScope!=='string'?{p_channel:normalScope.p_channel,p_membership:normalScope.p_membership,
         p_identity_fingerprint:normalScope.p_identity_fingerprint}:{}),
     },
@@ -357,7 +363,21 @@ export async function deliverAgentTaskOutboundReservation(input: {
         workload: 'agent',
         ...(marked?{beforeOpenWATaskDispatch:(actualRecipient:string)=>beginNormalTestDispatch(db,{
           ...normalInput,runId:row.run_id,reservationId:row.id,workerId:input.workerId,actualRecipient,
-        })}:{}),
+        })}:reviewTaskText?{beforeScopedTaskTextDispatch:async()=>{
+          try {
+            await assertSof115BoundTaskTextDispatch(db,{
+              ...normalInput,runId:row.run_id,reservationId:row.id,workerId:input.workerId,provider:row.provider!,
+            })
+          } catch (error) {
+            if (row.provider==='openwa' && error instanceof OutreachDispatchDenied &&
+                error.code==='OUTREACH_SUPPRESSED_OR_OLD_WORK') {
+              throw new OpenWAPreDispatchDenied('Task text blocked before delivery',error.code)
+            }
+            // An unavailable final fence or a Meta denial needs the existing
+            // reconciliation path, never an assumed retry of this reservation.
+            throw error
+          }
+        }}:{}),
       })
       localMessageId = sent.local_message_id
       whatsappMessageId = sent.whatsapp_message_id
