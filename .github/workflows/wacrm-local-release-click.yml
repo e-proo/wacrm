@@ -93,7 +93,7 @@ jobs:
         run: |
           set -euo pipefail
           node --input-type=module <<'NODE'
-          import { readFileSync } from 'node:fs'
+          import { readFileSync,writeFileSync } from 'node:fs'
           import { createRequire } from 'node:module'
           import { randomBytes } from 'node:crypto'
           import { spawn, execFileSync } from 'node:child_process'
@@ -103,7 +103,7 @@ jobs:
           const assert=(value,label)=>{if(!value)throw Error(label)}
           const api=new URL(cfg.API_URL)
           const db=new URL(cfg.DB_URL)
-          const root='http://127.0.0.1:3131'
+          const root='http://localhost:3131'
           assert(api.href==='http://127.0.0.1:54321/'&&db.hostname==='127.0.0.1'&&db.port==='54322','REFUSE_NON_LOOPBACK')
           const anon=cfg.ANON_KEY??cfg.PUBLISHABLE_KEY
           const key=cfg.SERVICE_ROLE_KEY??cfg.SECRET_KEY
@@ -167,7 +167,26 @@ jobs:
             const env={PATH:process.env.PATH,HOME:process.env.HOME,NEXT_TELEMETRY_DISABLED:'1',NEXT_PUBLIC_SUPABASE_URL:api.origin,
             NEXT_PUBLIC_SUPABASE_ANON_KEY:anon,SUPABASE_SERVICE_ROLE_KEY:key,WACRM_DEV_AGENT_TASK_WORKER_ACTIVE:'0',
             WACRM_OUTREACH_RELEASE_REVIEW:'true',NEXT_PUBLIC_WACRM_OUTREACH_RELEASE_REVIEW:'true'}
-            server=spawn('node',['node_modules/next/dist/bin/next','dev','--webpack','--hostname','127.0.0.1','--port','3131'],{env,stdio:'ignore',detached:true})
+            // Diagnostic-only logging in the disposable checkout. No return,
+            // permission, origin or request check is altered.
+            const routeFile='src/app/api/agent-tasks/outreach-suppression/release/route.ts'
+            const pinnedRoute=readFileSync(routeFile,'utf8')
+            const marker="    if (request.headers.get('origin') !== new URL(request.url).origin ||"
+            assert(pinnedRoute.split(marker).length===2,'DIAGNOSTIC_ROUTE_MISMATCH')
+            const rpcMarker="    if (error) return rpcFailure(error.code)"
+            const post=pinnedRoute.indexOf('export async function POST')
+            assert(post>=0&&pinnedRoute.slice(post).split(rpcMarker).length===2,'DIAGNOSTIC_RPC_MISMATCH')
+            const withTrace=pinnedRoute.slice(0,post)+pinnedRoute.slice(post)
+              .replace(marker,"    console.log('WACRM_QA_POST_ORIGIN_MATCH='+(request.headers.get('origin')===new URL(request.url).origin)+' CROSS_SITE='+(request.headers.get('sec-fetch-site')==='cross-site'))\n"+marker)
+              .replace(rpcMarker,"    if (error) console.log('WACRM_QA_POST_DB_RESULT='+(error.code==='42501'?'permission_denied':'other_error'))\n"+rpcMarker)
+            writeFileSync(routeFile,withTrace)
+            server=spawn('node',['node_modules/next/dist/bin/next','dev','--webpack','--hostname','localhost','--port','3131'],{env,stdio:['ignore','pipe','pipe'],detached:true})
+            const capture=chunk=>{
+              const text=String(chunk)
+              for(const m of text.matchAll(/WACRM_QA_POST_(?:ORIGIN_MATCH=(?:true|false) CROSS_SITE=(?:true|false)|DB_RESULT=(?:permission_denied|other_error))/g)) console.log(m[0])
+            }
+            server.stdout.on('data',capture)
+            server.stderr.on('data',capture)
             let ready=false
             for(let i=0;i<55&&!ready;i++){
               try{ready=(await fetch(root+'/login',{signal:AbortSignal.timeout(9000)})).ok}catch{}
@@ -284,9 +303,10 @@ jobs:
             stage='wait for the real release POST response'
             const released=await response
             assert(released,sawPost?'RELEASE_POST_NO_RESPONSE':'RELEASE_POST_NOT_SENT')
+            assert(released.status()===200,'ACTUAL_CLICK_HTTP_'+released.status())
             stage='read the release POST body'
             const body=await released.json()
-            assert(released.status()===200&&body.released===true&&body.replayed===false,'ACTUAL_CLICK_HTTP_'+released.status())
+            assert(body.released===true&&body.replayed===false,'ACTUAL_CLICK_BODY_MISMATCH')
             stage='verify the visible new-only confirmation'
             await page.getByText('New messages only are allowed. Nothing was sent and the previous queue was not resumed.',{exact:true}).waitFor({timeout:60000})
             assert(await button.count()===0,'RELEASE_BUTTON_STILL_PRESENT')
