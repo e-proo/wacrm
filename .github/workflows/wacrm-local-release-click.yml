@@ -12,7 +12,7 @@ jobs:
   local-browser:
     if: github.repository == 'e-proo/wacrm' && github.ref == 'refs/heads/qa/wacrm-local-release-click-cba8da3'
     runs-on: ubuntu-latest
-    timeout-minutes: 9
+    timeout-minutes: 11
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -42,7 +42,47 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/wacrm-local-ui-tools" --no-audit --no-fund --ignore-scripts playwright-core@1.56.1
           command -v google-chrome >/dev/null
           supabase start --help >/dev/null
-          supabase start --exclude studio,edge-runtime,logflare,vector,supavisor,realtime,imgproxy >"$RUNNER_TEMP/wacrm-local-start.log" 2>&1 || { echo "Disposable Supabase startup failed"; exit 1; }
+          echo 'Docker engine available:'
+          docker version --format '{{.Server.Version}}'
+          log="$RUNNER_TEMP/wacrm-local-start.log"
+          print_start_failure() {
+            echo "Disposable Supabase startup failed (exit $1). Sanitized diagnostics:"
+            WACRM_START_LOG="$log" python3 - <<'PY'
+          import os, pathlib, re
+          data=pathlib.Path(os.environ['WACRM_START_LOG']).read_text(errors='replace').splitlines()
+          pattern=re.compile(r'error|failed|unhealthy|denied|timeout|manifest unknown|cannot|not found|no space|rate limit|too many|unexpected eof|in use|port is already|stopping containers',re.I)
+          lines=[x for x in data if pattern.search(x)]
+          for line in (lines or data[-10:])[-22:]:
+              line=re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', line)
+              if re.search(r'api.key|token|secret|password|authorization|postgres(?:ql)?://', line, re.I):
+                  continue
+              line=re.sub(r'(https?://[^\s?]+)\?[^\s]+',r'\1?[redacted]',line)
+              print(line[:400])
+          PY
+            docker ps -a --filter name=supabase --format '{{.Names}} {{.Status}}' || true
+          }
+          started=false
+          for attempt in 1 2; do
+            echo "Starting disposable local Supabase, attempt $attempt"
+            if timeout --kill-after=8s 150s supabase start --exclude studio,edge-runtime,logflare,vector,supavisor,realtime,imgproxy >"$log" 2>&1; then
+              started=true
+              echo 'Disposable Supabase startup PASS'
+              break
+            else
+              rc=$?
+            fi
+            print_start_failure "$rc"
+            if [[ "$attempt" = 1 ]] && { [[ "$rc" = 124 ]] || grep -Eiq '429|timeout|temporary|unexpected EOF|TLS handshake|rate limit|unhealthy|connection reset|service unavailable|net/http' "$log"; }; then
+              echo 'Retrying one transient Docker startup failure (local only)'
+              test ! -e supabase/.temp/project-ref && test ! -e supabase/.temp/linked-project.json
+              timeout 25s supabase stop --no-backup >/dev/null 2>&1 || true
+              sleep 7
+            else
+              exit "$rc"
+            fi
+          done
+          test "$started" = true
+          echo 'Replaying pinned migrations on local database'
           supabase db reset --local --no-seed
           test ! -e supabase/.temp/project-ref
           test ! -e supabase/.temp/linked-project.json
