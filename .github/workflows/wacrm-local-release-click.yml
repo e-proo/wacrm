@@ -12,7 +12,7 @@ jobs:
   local-browser:
     if: github.repository == 'e-proo/wacrm' && github.ref == 'refs/heads/qa/wacrm-local-release-click-cba8da3'
     runs-on: ubuntu-latest
-    timeout-minutes: 18
+    timeout-minutes: 9
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -49,6 +49,7 @@ jobs:
           umask 077
           supabase status --output json >"$RUNNER_TEMP/wacrm-local-status.json"
       - name: Click the release button and verify one receipt with no delivery
+        timeout-minutes: 3
         run: |
           set -euo pipefail
           node --input-type=module <<'NODE'
@@ -67,9 +68,18 @@ jobs:
           const anon=cfg.ANON_KEY??cfg.PUBLISHABLE_KEY
           const key=cfg.SERVICE_ROLE_KEY??cfg.SECRET_KEY
           assert(anon&&key,'LOCAL_KEYS_UNAVAILABLE')
-          const pgEnv={PATH:process.env.PATH,HOME:process.env.HOME,PGPASSWORD:decodeURIComponent(db.password)}
-          const args=['-X','-qAt','-v','ON_ERROR_STOP=1','-h','127.0.0.1','-p','54322','-U','postgres','-d','postgres']
-          const sql=(source)=>execFileSync('psql',[...args,'-f','-'],{input:source,env:pgEnv,encoding:'utf8',stdio:['pipe','pipe','pipe']}).trim()
+          const pgEnv={PATH:process.env.PATH,HOME:process.env.HOME,PGPASSWORD:decodeURIComponent(db.password),PGCONNECT_TIMEOUT:'5',PGOPTIONS:'-c statement_timeout=14000 -c lock_timeout=5000'}
+          const args=['-X','-w','-qAt','-v','ON_ERROR_STOP=1','-h','127.0.0.1','-p','54322','-U','postgres','-d','postgres']
+          function sql(source){
+            try{return execFileSync('psql',[...args,'-f','-'],{input:source,env:pgEnv,encoding:'utf8',timeout:22000,killSignal:'SIGKILL',stdio:['pipe','pipe','pipe']}).trim()}
+            catch(e){
+              if(e?.code==='ETIMEDOUT')throw Error('LOCAL_SQL_CLIENT_TIMEOUT')
+              const reason=String(e?.stderr??'')
+              if(/lock timeout/i.test(reason))throw Error('LOCAL_SQL_LOCK_TIMEOUT')
+              if(/statement timeout/i.test(reason))throw Error('LOCAL_SQL_STATEMENT_TIMEOUT')
+              throw Error('LOCAL_SQL_FAILED')
+            }
+          }
           let stage='install reviewed candidate files', server, browser
           try {
             execFileSync('psql',[...args,'--single-transaction',
@@ -83,7 +93,7 @@ jobs:
             '-f', 'plans/sof-115/task-origin-candidate.sql',
             '-f', 'plans/sof-115/task-reserve-claim-candidate.sql',
             '-f', 'plans/sof-115/task-final-fence-candidate.sql'
-            ],{env:pgEnv,stdio:['ignore','ignore','pipe']})
+            ],{env:pgEnv,timeout:30000,killSignal:'SIGKILL',stdio:['ignore','ignore','pipe']})
             const admin=createClient(api.origin,key,{auth:{persistSession:false,autoRefreshToken:false}})
             const email='wacrm-local-release@example.test'
             const password=randomBytes(26).toString('base64url')
@@ -186,6 +196,7 @@ jobs:
             assert(await button.count()===0,'BUTTON_BEFORE_VERIFIED_INBOUND')
             console.log('Button absent before a verified message PASS')
             stage='add synthetic verified evidence to local fixture'
+            console.log('Starting synthetic inbound fixture SQL')
             sql(`
             do $b$
             declare a uuid; c uuid; meta uuid; m uuid; t timestamptz:=clock_timestamp();
@@ -202,10 +213,13 @@ jobs:
               execute 'RESET ROLE';
             end $b$;
             `)
-            await page.getByRole('button',{name:'Check again',exact:true}).click()
-            await button.waitFor({state:'visible',timeout:60000})
+            console.log('Synthetic inbound fixture SQL committed')
+            stage='refresh and display the eligible release button'
+            await page.getByRole('button',{name:'Check again',exact:true}).click({timeout:20000})
+            await button.waitFor({state:'visible',timeout:25000})
+            console.log('Eligible release button is visible PASS')
             stage='click the live button'
-            const [released]=await Promise.all([page.waitForResponse(r=>new URL(r.url()).pathname==='/api/agent-tasks/outreach-suppression/release' && r.request().method()==='POST',{timeout:60000}),button.click()])
+            const [released]=await Promise.all([page.waitForResponse(r=>new URL(r.url()).pathname==='/api/agent-tasks/outreach-suppression/release' && r.request().method()==='POST',{timeout:60000}),button.click({timeout:20000})])
             const body=await released.json()
             assert(released.status()===200&&body.released===true&&body.replayed===false,'ACTUAL_CLICK_HTTP_'+released.status())
             await page.getByText('New messages only are allowed. Nothing was sent and the previous queue was not resumed.',{exact:true}).waitFor({timeout:60000})
@@ -225,7 +239,7 @@ jobs:
             console.error('Local release acceptance failed at '+stage+': '+code)
             process.exitCode=1
           }finally{
-            if(browser)await browser.close().catch(()=>{})
+            if(browser)await Promise.race([browser.close().catch(()=>{}),new Promise(resolve=>setTimeout(resolve,4000))])
             if(server)try{process.kill(-server.pid,'SIGTERM')}catch{}
           }
           NODE
