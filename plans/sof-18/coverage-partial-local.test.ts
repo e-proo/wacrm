@@ -138,6 +138,12 @@ it('Coverage V2: partial supplier quote remains durable and non-activating', asy
       [A,q(runId),q(worker),120].join(',')+");")).toBe('1')
     const input={accountId:acct,taskId:created.taskId,taskTargetId:response.target,contactId:response.contact,
       conversationId:response.conv,sourceMessageId:response.msg,runId}
+    // Reply processing is a distinct read surface from scheduling. The clean
+    // replay plus narrowed scheduler candidate denied the status filter.
+    expect(sql("SELECT has_column_privilege('service_role','public.coverage_regions','status','SELECT')")).toBe('f')
+    const beforeBrowserRead=sql("SELECT has_column_privilege('anon','public.coverage_regions','status','SELECT')::int||':'||has_column_privilege('authenticated','public.coverage_regions','status','SELECT')::int")
+    sql('GRANT SELECT(status) ON public.coverage_regions TO service_role;')
+    expect(sql("SELECT has_column_privilege('anon','public.coverage_regions','status','SELECT')::int||':'||has_column_privilege('authenticated','public.coverage_regions','status','SELECT')::int")).toBe(beforeBrowserRead)
     const first=await handleCoverageSupplierTaskReply(input)
     expect(first?.text).toContain('العمولة')
     const getRow=()=>JSON.parse(sql("SELECT jsonb_build_object('contact',contact_id,'stage',stage,'version',version,'amount',offered_amount::text,'commission',commission_per_thousand,'last',last_inbound_message_id,'change',change_request_id) FROM public.ai_agent_coverage_supplier_negotiations WHERE account_id="+A+" AND task_id="+task+" AND task_target_id="+q(response.target)))
