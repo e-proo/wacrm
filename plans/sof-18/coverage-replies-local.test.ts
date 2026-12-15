@@ -128,7 +128,7 @@ it('Coverage V2: correlate independent supplier replies and preserve human takeo
     }
     sql("UPDATE public.ai_agent_tasks SET status='running',started_at=now() WHERE account_id="+A+" AND id="+task)
     const AReply=fixture(supplier,'a','لا أستطيع')
-    const BReply=fixture(supplierB,'b','نعم، أستطيع توفير 20000 ريال')
+    const BReply=fixture(supplierB,'b','نعم المسار مطابق، أستطيع توفير 20000 ريال')
     function route(input:typeof AReply, human=false) {
       return correlateInboundTaskReply({accountId:acct,conversationId:input.conv,
         inboundMessageId:input.msg,replyToMessageId:input.out,hasHumanAssignee:human})
@@ -146,7 +146,8 @@ it('Coverage V2: correlate independent supplier replies and preserve human takeo
       sourceMessageId:BReply.msg,runId:uid()})).rejects.toThrow('SUPPLIER_TARGET_BINDING_MISMATCH')
     const draft=(f:typeof AReply)=>sql("SELECT content_text FROM public.messages WHERE conversation_id="+q(f.conv)+" AND id="+q(f.msg))
     const ctx=JSON.parse(sql("SELECT task_context->'request' FROM public.ai_agent_tasks WHERE account_id="+A+" AND id="+task))
-    const facts={remainingAmount:ctx.remainingAmount,currency:ctx.currency,route:ctx.route}
+    const facts={remainingAmount:ctx.remainingAmount,currency:ctx.currency,route:ctx.route,
+      knownRegions:JSON.parse(sql("SELECT jsonb_agg(jsonb_build_object('id',id,'name',name)) FROM public.coverage_regions WHERE account_id="+A+" AND status='active'"))}
     expect(advanceSupplierTurn(initialSupplierState(),draft(AReply),facts).action).toBe('decline')
     const partial=advanceSupplierTurn(initialSupplierState(),draft(BReply),facts)
     expect(partial.action).toBe('reply')
