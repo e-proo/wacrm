@@ -2,7 +2,7 @@ name: WACRM SCH-6 proposed read ACL audit
 on:
   push:
     branches: [qa/sof18-sch6-local-c6ec9a7]
-    paths: [.github/workflows/wacrm-sch6-acl-audit.yml, plans/sof-18/sch6-acl-audit.sql]
+    paths: [.github/workflows/wacrm-sch6-acl-audit.yml, plans/sof-18/sch6-acl-minimum-audit.sql]
 permissions:
   contents: read
 concurrency:
@@ -48,10 +48,10 @@ jobs:
           set -euo pipefail
           test ! -e supabase/.temp/project-ref
           test ! -e supabase/.temp/linked-project.json
-          test "$(git -C _qa hash-object plans/sof-18/SCH6_COVERAGE_SERVER_READ_CANDIDATE.sql)" = '65a7568a7bc87745d86804188d0bc7716647afe2'
+          test "$(git -C _qa hash-object plans/sof-18/SCH6_COVERAGE_SERVER_READ_REVIEW.sql)" = '4b9aadab7651810546c4b7c08bd63d47471a302c'
           umask 077
-          sed '/^BEGIN;$/d; /^COMMIT;$/d' _qa/plans/sof-18/SCH6_COVERAGE_SERVER_READ_CANDIDATE.sql > /tmp/sch6-audit-candidate-body.sql
-          PGPASSWORD=postgres PGCONNECT_TIMEOUT=5 PGOPTIONS='-c statement_timeout=15000 -c lock_timeout=3000' psql -X -w -h 127.0.0.1 -p 54322 -U postgres -d postgres -f _qa/plans/sof-18/sch6-acl-audit.sql
+          sed '/^BEGIN;$/d; /^COMMIT;$/d' _qa/plans/sof-18/SCH6_COVERAGE_SERVER_READ_REVIEW.sql > /tmp/sch6-audit-candidate-body.sql
+          PGPASSWORD=postgres PGCONNECT_TIMEOUT=5 PGOPTIONS='-c statement_timeout=15000 -c lock_timeout=3000' psql -X -w -h 127.0.0.1 -p 54322 -U postgres -d postgres -f _qa/plans/sof-18/sch6-acl-minimum-audit.sql
       - name: Destroy disposable database
         if: always()
         shell: bash
