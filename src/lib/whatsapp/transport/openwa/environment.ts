@@ -1,4 +1,5 @@
 import { validateOpenWAWebhookUrl } from './client'
+import { WhatsAppTransportError } from '../types'
 
 /** TEST is pinned to exactly one Supabase project; never substring match hostnames. */
 export function isOpenWATestProject(url = process.env.NEXT_PUBLIC_SUPABASE_URL): boolean {
@@ -39,4 +40,20 @@ export function getTest1OpenWAWebhookUrl(): string | null {
   } catch {
     return null
   }
+}
+
+
+export function canEditTest1OpenWAWebhook(): boolean {
+  return isOpenWATest1Project() && canRotateOpenWAGateway()
+}
+
+/** A manual TEST1 retarget may use the pinned URL or a Cloudflare Quick Tunnel. */
+export function resolveTest1OpenWAWebhookDestination(value: string): URL {
+  const url = validateOpenWAWebhookUrl(value)
+  if (url.href !== getTest1OpenWAWebhookUrl() &&
+    (url.port !== '' || !/^[a-z0-9-]+\.trycloudflare\.com$/.test(url.hostname))) {
+    throw new WhatsAppTransportError('invalid_request',
+      'Enter the configured TEST1 webhook or a public trycloudflare.com Quick Tunnel webhook')
+  }
+  return url
 }

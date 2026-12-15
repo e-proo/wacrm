@@ -43,12 +43,14 @@ interface QrState { connectionId: string; value: string; expiresAt: string }
 interface OpenWAApiPayload extends Record<string, unknown> {
   error?: string
   code?: string
+  current_webhook_url?: string | null
+  requested_webhook_url?: string
   reachable?: boolean
   stage?: string
   reconciliation_required?: boolean
   connections?: OpenWAConnection[]
   pilot?: { enforced: boolean; devMode: boolean; automaticallyEnforced?: boolean }
-  gateway_settings?: { rotation_allowed: boolean; custom_webhook_allowed: boolean; test1_webhook_url?: string }
+  gateway_settings?: { rotation_allowed: boolean; custom_webhook_allowed: boolean; test1_webhook_url?: string; test1_webhook_rotation?: boolean }
   connection?: { id: string }
   qr?: string
   expires_at?: string
@@ -73,6 +75,8 @@ export function OpenWAConnections({
   const [gatewayRotationAllowed, setGatewayRotationAllowed] = useState(false)
   const [customWebhookAllowed, setCustomWebhookAllowed] = useState(false)
   const [test1WebhookUrl, setTest1WebhookUrl] = useState<string | null>(null)
+  const [test1WebhookRotation, setTest1WebhookRotation] = useState(false)
+  const [resyncWebhook, setResyncWebhook] = useState(false)
   const [selectedPilotId, setSelectedPilotId] = useState(requestedConnectionId ?? '')
   const pilotSectionRef = useRef<HTMLDivElement>(null)
   const reviewSectionRef = useRef<HTMLDivElement>(null)
@@ -116,6 +120,7 @@ export function OpenWAConnections({
       setGatewayRotationAllowed(data.gateway_settings?.rotation_allowed === true)
       setCustomWebhookAllowed(data.gateway_settings?.custom_webhook_allowed === true)
       setTest1WebhookUrl(data.gateway_settings?.test1_webhook_url ?? null)
+      setTest1WebhookRotation(data.gateway_settings?.test1_webhook_rotation === true)
       setLoadError(null)
     } catch (error) {
       const reason = error instanceof Error ? error.message : w('loadOpenwa')
@@ -125,6 +130,7 @@ export function OpenWAConnections({
       setGatewayRotationAllowed(false)
       setCustomWebhookAllowed(false)
       setTest1WebhookUrl(null)
+      setTest1WebhookRotation(false)
       toast.error(reason)
     } finally {
       setLoading(false)
@@ -153,7 +159,8 @@ export function OpenWAConnections({
     else reviewSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }
 
-  function openSessionSettings(connection: OpenWAConnection) {
+  function openSessionSettings(connection: OpenWAConnection, resync = false) {
+    setResyncWebhook(resync)
     setEditingConnection(connection)
     setEditName(connection.display_name || 'WhatsApp Web')
     setEditBaseUrl(connection.gateway_base_url || '')
@@ -189,11 +196,13 @@ export function OpenWAConnections({
     const nameChanged = name !== (editingConnection.display_name || 'WhatsApp Web')
     const gatewayChanged = url !== (editingConnection.gateway_base_url || '') || editApiKey.trim().length > 0
     const webhookChanged = editWebhookUrl.trim() !== (editingConnection.webhook_url || '')
-    const syncWebhook = customWebhookAllowed && (webhookChanged || (!test1WebhookUrl && gatewayChanged && editWebhookUrl.trim().length > 0))
+    const syncWebhook = customWebhookAllowed && (webhookChanged || resyncWebhook ||
+      (!test1WebhookRotation && gatewayChanged && editWebhookUrl.trim().length > 0))
     if (!name || name.length > 120) return toast.error(w('sessionNameRequired'))
     if (!nameChanged && !gatewayChanged && !syncWebhook) { setEditingConnection(null); setEditApiKey(''); return }
-    if (webhookChanged && (!customWebhookAllowed || !editWebhookUrl.trim())) {
-      return toast.error(w('sessionWebhookTestOnly'))
+    if (webhookChanged && !customWebhookAllowed) return toast.error(w('sessionWebhookTestOnly'))
+    if (syncWebhook && !editWebhookUrl.trim()) {
+      return toast.error(ar ? 'أدخل عنوان Webhook الجديد أولًا.' : 'Enter the new webhook URL first.')
     }
     if (gatewayChanged) {
       if (!gatewayRotationAllowed) return toast.error(w('sessionGatewayTestOnly'))
@@ -218,9 +227,35 @@ export function OpenWAConnections({
         if (!response.ok) throw new Error(data.error || w('actionFailed'))
       }
       if (syncWebhook) {
-        const response = await fetch(`/api/whatsapp/connections/openwa/${editingConnection.id}`, {
+        const endpoint = `/api/whatsapp/connections/openwa/${editingConnection.id}`
+        let reviewed: { expected_current_webhook_url?: string | null } = {}
+        let target = editWebhookUrl.trim()
+        if (test1WebhookRotation) {
+          const inspection = await fetch(endpoint, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'inspect_webhook', webhook_url: target }),
+            cache: 'no-store',
+          })
+          const live = await parseOpenWAApiResponse<OpenWAApiPayload>(inspection)
+          const current = live.current_webhook_url
+          if (!inspection.ok || (typeof current !== 'string' && current !== null) || typeof live.requested_webhook_url !== 'string') {
+            throw new Error(live.error || w('actionFailed'))
+          }
+          target = live.requested_webhook_url
+          if (current && current !== target && !window.confirm(ar
+            ? `تغيير استقبال هذه الجلسة في OpenWA؟\n\nالحالي: ${current}\nالجديد: ${target}\n\nسيتوقف الرابط القديم عن استقبال الردود لهذه الجلسة.`
+            : `Move this OpenWA session’s webhook?\n\nCurrent: ${current}\nNew: ${target}\n\nThe old URL will stop receiving this session’s events.`)) {
+            if (nameChanged || gatewayChanged) toast.success(ar ? 'حُفظت إعدادات الجلسة دون تغيير Webhook.' : 'Session settings saved without moving the webhook.')
+            setEditingConnection(null)
+            setEditApiKey('')
+            await load()
+            return
+          }
+          reviewed = { expected_current_webhook_url: current }
+        }
+        const response = await fetch(endpoint, {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: 'configure_webhook', webhook_url: editWebhookUrl.trim() }),
+          body: JSON.stringify({ action: 'configure_webhook', webhook_url: target, ...reviewed }),
           cache: 'no-store',
         })
         const data = await parseOpenWAApiResponse<OpenWAApiPayload>(response)
@@ -462,7 +497,7 @@ export function OpenWAConnections({
           </Button>
           {['creating', 'waiting_qr', 'authenticating', 'disconnected'].includes(connection.status) && <Button variant="outline" size="sm" onClick={() => showQr(connection.id)}><QrCode className="mr-2 h-4 w-4" />{w('showQr')}</Button>}
           {['disconnected', 'failed'].includes(connection.status) && <Button variant="outline" size="sm" onClick={() => action(connection.id, 'reconnect')}><RotateCcw className="mr-2 h-4 w-4" />{w('reconnect')}</Button>}
-          {connection.has_session && connection.status !== 'logged_out' && <Button variant="outline" size="sm" onClick={() => action(connection.id, 'configure_webhook')} disabled={busy === `configure_webhook:${connection.id}`}><Webhook className="mr-2 h-4 w-4" />{w('configureWebhook')}</Button>}
+          {connection.has_session && connection.status !== 'logged_out' && <Button variant="outline" size="sm" onClick={() => test1WebhookRotation ? openSessionSettings(connection, true) : action(connection.id, 'configure_webhook')} disabled={busy === `configure_webhook:${connection.id}`}><Webhook className="mr-2 h-4 w-4" />{w('configureWebhook')}</Button>}
           {connection.status !== 'logged_out' && <Button variant="outline" size="sm" onClick={() => action(connection.id, 'logout')}><LogOut className="mr-2 h-4 w-4" />{w('logout')}</Button>}
           {connection.guardrail?.manual_paused
             ? !pilotDevMode && <Button variant="outline" size="sm" onClick={() => action(connection.id, 'resume')} disabled={busy !== null}>
@@ -613,8 +648,8 @@ export function OpenWAConnections({
               placeholder={test1WebhookUrl ?? "https://wacrm.example.com/api/whatsapp/openwa/webhook"}
               value={editWebhookUrl} onChange={(event) => setEditWebhookUrl(event.target.value)}
               disabled={busy !== null || !customWebhookAllowed} />
-            <p className="text-xs text-muted-foreground">{test1WebhookUrl
-              ? (ar ? 'استخدم عنوان TEST1 العام المضبوط على الخادم. لا يتغيّر عنوان الاستقبال المشترك تلقائيًا.' : 'Use the public TEST1 address configured on the server. The shared callback is not moved automatically.')
+            <p className="text-xs text-muted-foreground">{test1WebhookRotation
+              ? (ar ? 'عند تغيّر رابط Cloudflare، الصق عنوان WACRM الجديد هنا. سيعرض التطبيق رابط OpenWA الفعلي قبل استبداله.' : 'When the Cloudflare tunnel changes, paste the new WACRM URL here. Review the live OpenWA URL before replacing it.')
               : w('sessionWebhookHint')}</p>
           </div>
           {editBaseUrl.toLowerCase().includes('.trycloudflare.com') && <Alert>
