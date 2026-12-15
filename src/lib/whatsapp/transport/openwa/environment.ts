@@ -9,3 +9,19 @@ export function isOpenWATestProject(url = process.env.NEXT_PUBLIC_SUPABASE_URL):
     return false
   }
 }
+
+/** Only existing-session gateway settings, not Pilot, webhooks, or delivery. */
+export function canRotateOpenWAGateway(
+  url = process.env.NEXT_PUBLIC_SUPABASE_URL,
+  optIn = process.env.WACRM_TEST1_OPENWA_GATEWAY_EDIT,
+): boolean {
+  if (isOpenWATestProject(url)) return true
+  if (optIn !== 'on') return false
+  try {
+    const project = new URL(url ?? '')
+    return project.origin === 'https://lsfrjqeqranzicjdupxt.supabase.co' &&
+      !project.username && !project.password
+  } catch {
+    return false
+  }
+}

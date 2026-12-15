@@ -4,6 +4,7 @@ import { NextResponse } from 'next/server'
 import { encrypt } from '@/lib/whatsapp/encryption'
 import { OpenWAClient, validateOpenWABaseUrl, validateOpenWAWebhookUrl } from '@/lib/whatsapp/transport/openwa/client'
 import { isOpenWATestProject } from '@/lib/whatsapp/transport/guardrails'
+import { canRotateOpenWAGateway } from '@/lib/whatsapp/transport/openwa/environment'
 import { resolveOpenWAClient } from '@/lib/whatsapp/transport/openwa/credentials'
 
 import { requireOpenWASessionAdmin } from '@/lib/whatsapp/transport/openwa/session-auth'
@@ -48,9 +49,9 @@ export async function POST(request: Request, context: Context) {
       if (updateName && (!displayName || displayName.length > 120)) {
         throw new WhatsAppTransportError('invalid_request', 'Enter a session name of up to 120 characters')
       }
-      // Gateway rotation remains restricted to the pinned TEST project, but
+      // Gateway rotation is restricted to explicitly allowed test projects, but
       // renaming an existing tenant-scoped session is independent of Pilot.
-      if (updateGateway && !isOpenWATestProject()) {
+      if (updateGateway && !canRotateOpenWAGateway()) {
         throw new WhatsAppTransportError('connection_restricted', 'Gateway rotation is only available on TEST')
       }
       const { data: connection, error: lookupError } = await adminDb.from('whatsapp_connections')

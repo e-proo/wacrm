@@ -40,6 +40,8 @@ const CONNECTION = '11111111-2222-4333-8444-555555555555'
 const ACCOUNT = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 const URL = 'https://pqirsnfupofhulmewakq.supabase.co'
 const OLD_URL = process.env.NEXT_PUBLIC_SUPABASE_URL
+const OPT_IN = 'WACRM_TEST1_OPENWA_GATEWAY_EDIT'
+const OLD_OPT_IN = process.env[OPT_IN]
 
 function context() { return { params: Promise.resolve({ connectionId: CONNECTION }) } }
 function request() {
@@ -103,10 +105,13 @@ describe('OpenWA TEST tunnel URL rotation for an existing session', () => {
     h.status.mockResolvedValue({ sessionId: 'gateway-session-1', status: 'ready' })
     h.auth.mockResolvedValue({ accountId: ACCOUNT, adminDb: db(), user: { id: 'actor-1' } })
     process.env.NEXT_PUBLIC_SUPABASE_URL = URL
+    delete process.env[OPT_IN]
   })
   afterEach(() => {
     if (OLD_URL === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL
     else process.env.NEXT_PUBLIC_SUPABASE_URL = OLD_URL
+    if (OLD_OPT_IN === undefined) delete process.env[OPT_IN]
+    else process.env[OPT_IN] = OLD_OPT_IN
   })
 
   it('rejects any attempt to update a gateway outside TEST', async () => {
@@ -115,6 +120,22 @@ describe('OpenWA TEST tunnel URL rotation for an existing session', () => {
     expect(response.status).toBe(409)
     expect(h.status).not.toHaveBeenCalled()
     expect(h.updates).toHaveLength(0)
+  })
+  it('rotates an existing TEST1 gateway only when opted in, without enabling webhook editing', async () => {
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://lsfrjqeqranzicjdupxt.supabase.co'
+    expect((await POST(request(), context())).status).toBe(409)
+    expect(h.status).not.toHaveBeenCalled()
+    process.env[OPT_IN] = 'on'
+    expect((await POST(request(), context())).status).toBe(200)
+    expect(h.status).toHaveBeenCalledOnce()
+    expect(h.updates).toHaveLength(1)
+    const webhook = new Request('https://localhost/', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'configure_webhook', webhook_url: 'https://test.example/api/whatsapp/openwa/webhook' }),
+    })
+    expect((await POST(webhook, context())).status).toBe(409)
+    expect(h.status).toHaveBeenCalledOnce()
+    expect(h.updates).toHaveLength(1)
   })
   it('requires authenticated admin and does not verify or save a gateway on denial', async () => {
     h.auth.mockRejectedValue(new WhatsAppTransportError('authentication_or_configuration', 'not admin'))
