@@ -65,6 +65,7 @@ type OperationalState = {
   deployment_release_enabled: boolean
   production_send_authorized: false
   policy: PolicyState
+  internal_test_policy_preview?: { version: string; ar: string; en: string }
   consent: ConsentState
   mutation_stage: { owner_accept_available: boolean; connection_enable_available: boolean }
   connections: ConnectionState[]
@@ -97,6 +98,7 @@ export function OpenWAOperationalControlCenter() {
   const ar = locale.startsWith('ar')
   const copy = getWhatsAppAdminCopy(locale).ops
   const { accountId, canEditSettings, isOwner } = useAuth()
+  const [reviewingPolicy, setReviewingPolicy] = useState(false)
   const [section, setSection] = useState<'policy' | 'connections' | 'audit'>('policy')
   const [data, setData] = useState<OperationalState | null>(null)
   const [loading, setLoading] = useState(true)
@@ -145,6 +147,7 @@ export function OpenWAOperationalControlCenter() {
     setData(null)
     setLoading(true)
     setConfirmation(null)
+    setReviewingPolicy(false)
     setPendingRetry(null)
     requestRecord.current = null
     void load()
@@ -253,6 +256,7 @@ export function OpenWAOperationalControlCenter() {
       requestRecord.current = null
       setPendingRetry(null)
       setConfirmation(null)
+      if (action === 'accept' || action === 'revoke') setReviewingPolicy(false)
       setAcknowledged(false)
       toast.success(payload.replayed ? copy.replay : copy.success)
       await load(true)
@@ -304,7 +308,7 @@ export function OpenWAOperationalControlCenter() {
     data.policy.approved && Boolean(data.policy.terms) && !data.consent.current
   const canRevoke = isOwner && data.consent.status === 'accepted'
   const readyCount = data.connections.filter(c => c.session_ready).length
-  const enabledCount = data.connections.filter(c => c.requested_activation === 'enabled').length
+  const enabledCount = data.connections.filter(c => c.reason === 'request_admission_required').length
   const pendingCount = data.connections.filter(c => c.reason !== 'request_admission_required').length
   const mainReason = data.operational_gate === 'legacy_test' ? copy.testLegacy
     : data.operational_gate === 'enforce_test' ? copy.testEnforced : copy.productionGate
@@ -312,6 +316,10 @@ export function OpenWAOperationalControlCenter() {
     : ['revoke', 'suspend', 'disable'].includes(confirmation?.action || '')
       ? copy.acknowledgeDisable : copy.acknowledge
   const selectedName = confirmation?.connectionName || copy.account
+  const reviewTerms = data.policy.terms ?? data.internal_test_policy_preview
+  const policyEnabled = data.consent.current
+  const reviewStatus = policyEnabled ? (ar ? 'مفعّلة للحساب' : 'Enabled for this account')
+    : (ar ? 'غير مفعّلة للحساب' : 'Not enabled for this account')
 
   return <section className="space-y-5" aria-labelledby="openwa-operations-title">
     <div className="flex flex-wrap items-start justify-between gap-3">
@@ -321,10 +329,21 @@ export function OpenWAOperationalControlCenter() {
         </h3>
         <p className="max-w-3xl text-sm leading-6 text-muted-foreground">{copy.subtitle}</p>
       </div>
-      <Button size="sm" variant="outline" disabled={refreshing || saving} onClick={() => void load(true)}>
-        <RefreshCw className={'me-2 size-4 ' + (refreshing ? 'animate-spin' : '')} />
-        {copy.refresh}
-      </Button>
+      <div className="flex flex-wrap items-center gap-2">
+        <Badge variant={policyEnabled ? 'secondary' : 'outline'}>{reviewStatus}</Badge>
+        {isOwner && !policyEnabled && <Button type="button" disabled={saving}
+          onClick={() => { setSection('policy'); setReviewingPolicy(true) }}>
+          <FileCheck2 className="me-2 size-4" />{ar ? 'مراجعة وتفعيل السياسة' : 'Review and enable policy'}
+        </Button>}
+        {canRevoke && <Button type="button" variant="destructive" disabled={saving}
+          onClick={() => openConfirmation({ action: 'revoke', revision: data.consent.revision })}>
+          <ShieldOff className="me-2 size-4" />{ar ? 'تعطيل سياسة الإرسال' : 'Disable sending policy'}
+        </Button>}
+        <Button size="sm" variant="outline" disabled={refreshing || saving} onClick={() => void load(true)}>
+          <RefreshCw className={'me-2 size-4 ' + (refreshing ? 'animate-spin' : '')} />
+          {copy.refresh}
+        </Button>
+      </div>
     </div>
 
     <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
@@ -393,25 +412,26 @@ export function OpenWAOperationalControlCenter() {
                 </p>
               </div>
             </div>
-            {data.policy.terms ? <div className="rounded-xl border p-4">
-              <p className="mb-3 text-sm font-semibold">{copy.reviewRisk}</p>
-              <div className="max-h-72 overflow-y-auto whitespace-pre-wrap text-sm leading-7">
-                {ar ? data.policy.terms.ar : data.policy.terms.en}
-              </div>
-            </div> : <Alert>
-              <ShieldOff className="size-4" />
-              <AlertDescription>{data.policy.approved ? copy.noApprovedText : copy.previewOnly}</AlertDescription>
-            </Alert>}
-            <div className="flex flex-wrap items-center gap-2">
-              {isOwner && <Button type="button" disabled={!canAccept || saving}
+            {(reviewingPolicy || policyEnabled) && <section className="space-y-3" aria-label={copy.reviewRisk}>
+              {reviewTerms ? <div className="rounded-xl border p-4">
+                <p className="mb-3 text-sm font-semibold">{copy.reviewRisk}</p>
+                {!data.policy.terms && <p className="mb-3 text-sm text-muted-foreground">{copy.previewOnly}</p>}
+                <div className="max-h-72 overflow-y-auto whitespace-pre-wrap text-sm leading-7">
+                  {ar ? reviewTerms.ar : reviewTerms.en}
+                </div>
+              </div> : <Alert>
+                <ShieldOff className="size-4" />
+                <AlertDescription>{copy.noApprovedText}</AlertDescription>
+              </Alert>}
+              {reviewingPolicy && isOwner && <Button type="button" disabled={!canAccept || saving}
                 onClick={() => openConfirmation({ action: 'accept', revision: data.consent.revision })}>
                 <FileCheck2 className="me-2 size-4" />{copy.accept}
               </Button>}
-              {canRevoke && <Button type="button" variant="destructive" disabled={saving}
-                onClick={() => openConfirmation({ action: 'revoke', revision: data.consent.revision })}>
-                <ShieldOff className="me-2 size-4" />{copy.revoke}
-              </Button>}
-            </div>
+              {data.policy.terms && data.internal_test_policy_preview?.version === data.policy.version &&
+                <p className="text-xs text-muted-foreground">{ar
+                  ? 'إرسال TEST اليدوي فقط؛ لا يفعّل هذا الاعتماد العامل أو أي دفعة قديمة.'
+                  : 'Manual TEST sends only; acceptance does not start a worker or release old work.'}</p>}
+            </section>}
             {!data.mutation_stage.owner_accept_available && <p className="text-xs text-muted-foreground">{copy.guardDisabled}</p>}
             {!isOwner && <p className="text-xs text-muted-foreground">{copy.ownerRequired}</p>}
           </CardContent>
@@ -454,7 +474,10 @@ export function OpenWAOperationalControlCenter() {
                 <div className="flex items-center justify-between gap-2 rounded-lg bg-muted/35 p-3">
                   <div className="min-w-0">
                     <p className="text-xs text-muted-foreground">{copy.requested}</p>
-                    <p className="text-sm font-semibold">{status(connection.requested_activation)}</p>
+                    <p className="text-sm font-semibold">{connection.requested_activation === 'enabled' &&
+                      ['consent_required', 'consent_outdated', 'consent_changed', 'policy_not_approved'].includes(connection.reason)
+                      ? (ar ? 'متوقف؛ يلزم تفعيل جديد بعد الموافقة' : 'Blocked; reactivate after acceptance')
+                      : status(connection.requested_activation)}</p>
                   </div>
                   <Badge variant="outline">{copy.revision}: {connection.activation_revision}</Badge>
                 </div>

@@ -21,7 +21,7 @@ const userId = '22222222-2222-4222-8222-222222222222'
 beforeEach(() => {
   vi.clearAllMocks()
   stubs.guard.mockReturnValue(true)
-  stubs.auth.mockResolvedValue({accountId,userId})
+  stubs.auth.mockResolvedValue({accountId,userId,role:'admin'})
   stubs.rpc.mockImplementation((name: string, args: Record<string, unknown>) => {
     if (name === 'inspect_agent_task_schedule_health') {
       expect(args).toEqual({p_account_id:accountId})
@@ -64,6 +64,7 @@ describe('OW14-W04 tenant-safe worker status', () => {
     const body = await response.json()
     expect(body).toMatchObject({
       enabled:false,
+      canEnableWorker:false,
       accountReadiness:{state:'attention_required',workerEnabled:false,outboundEnabled:false,killSwitch:false,
         reasons:['account_worker_disabled','account_outbound_disabled']},
       scheduler:{state:'healthy',tickCount:123,source:'shared_test_database_heartbeat'},
@@ -123,13 +124,61 @@ describe('OW14-W04 tenant-safe worker status', () => {
       p_account_id:accountId,p_actor_user_id:userId,p_enabled:false,
     })
   })
-  it('refuses START because it can release queued work without controlled-rollout acceptance', async () => {
-    const response = await POST(new Request('http://localhost/api/agent-tasks/worker',{
-      method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action:'start'}),
-    }))
-    expect(response.status).toBe(409)
-    expect(await response.json()).toMatchObject({code:'RESUME_REQUIRES_CONTROLLED_ROLLOUT'})
+  const start = (confirmation?: string, origin = 'http://localhost') => POST(new Request('http://localhost/api/agent-tasks/worker',{
+    method:'POST',headers:{'content-type':'application/json',origin},
+    body:JSON.stringify({action:'start',confirmation,accountId:'FOREIGN',actorId:'FOREIGN'}),
+  }))
+  it('does not expose owner permission to an admin or let them enable the worker', async () => {
+    expect(await (await GET()).json()).toMatchObject({canEnableWorker:false})
+    stubs.rpc.mockClear()
+    const result = await start('ENABLE_TEST_TASK_WORKER')
+    expect(result.status).toBe(403)
+    expect(await result.json()).toMatchObject({code:'WORKER_OWNER_REQUIRED'})
+    expect(stubs.rpc).not.toHaveBeenCalled()
+  })
+  it('rejects a worker start from an untrusted origin without changing account state', async () => {
+    stubs.auth.mockResolvedValue({accountId,userId,role:'owner'})
+    const result = await start('ENABLE_TEST_TASK_WORKER', 'https://outside.example.test')
+    expect(result.status).toBe(403)
+    expect(await result.json()).toMatchObject({code:'WORKER_ORIGIN_REQUIRED'})
+    expect(stubs.rpc).not.toHaveBeenCalled()
+  })
+  it('requires explicit confirmation even for the owner', async () => {
+    stubs.auth.mockResolvedValue({accountId,userId,role:'owner'})
+    const result = await start()
+    expect(result.status).toBe(400)
+    expect(await result.json()).toMatchObject({code:'WORKER_CONFIRMATION_REQUIRED'})
+    expect(stubs.rpc).not.toHaveBeenCalled()
+  })
+  it('uses only the new transactional RPC for a confirmed owner and ignores forged scope', async () => {
+    stubs.auth.mockResolvedValue({accountId,userId,role:'owner'})
+    stubs.rpc.mockResolvedValueOnce({data:{updated:true,enabled:true},error:null})
+    const result = await start('ENABLE_TEST_TASK_WORKER')
+    expect(result.status).toBe(200)
+    expect(await result.json()).toMatchObject({canEnableWorker:true})
+    expect(stubs.rpc).toHaveBeenNthCalledWith(1,'enable_reviewed_test_agent_task_worker',{
+      p_account_id:accountId,p_actor_user_id:userId,
+    })
     expect(stubs.rpc).not.toHaveBeenCalledWith('set_agent_task_worker_enabled',expect.anything())
+    expect(stubs.rpc).not.toHaveBeenCalledWith('set_ai_agent_task_test_cutover_mode',expect.anything())
+  })
+  it.each(['WORKER_EXISTING_TASKS','WORKER_EXISTING_OUTBOUND','WORKER_EXISTING_SCHEDULES','WORKER_EMERGENCY_STOP_ACTIVE'])(
+    'returns the guarded database blocker without fallback: %s', async reason => {
+    stubs.auth.mockResolvedValue({accountId,userId,role:'owner'})
+    stubs.rpc.mockResolvedValueOnce({data:{updated:false,reason},error:null})
+    const result = await start('ENABLE_TEST_TASK_WORKER')
+    expect(result.status).toBe(409)
+    expect(await result.json()).toMatchObject({code:reason})
+    expect(stubs.from).not.toHaveBeenCalled()
+    expect(stubs.rpc).toHaveBeenCalledTimes(1)
+  })
+  it('fails closed if the deployment lacks the reviewed start migration', async () => {
+    stubs.auth.mockResolvedValue({accountId,userId,role:'owner'})
+    stubs.rpc.mockResolvedValueOnce({data:null,error:{code:'PGRST202'}})
+    const result = await start('ENABLE_TEST_TASK_WORKER')
+    expect(result.status).toBe(409)
+    expect(await result.json()).toMatchObject({code:'WORKER_START_UNAVAILABLE'})
+    expect(stubs.rpc).toHaveBeenCalledTimes(1)
   })
   it('rejects unknown actions without changing the durable policy', async () => {
     const response = await POST(new Request('http://localhost/api/agent-tasks/worker',{

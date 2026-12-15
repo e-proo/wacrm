@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+import { OPENWA_TEST_POLICY } from '@/lib/whatsapp/transport/openwa/test-operational-policy'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const h = vi.hoisted(() => ({
@@ -17,6 +19,8 @@ vi.mock('@/lib/flows/admin-client', () => ({
 }))
 vi.mock('@/lib/whatsapp/transport/openwa/approved-policy-catalog', () => ({
   getApprovedOpenWATerms: h.approvedTerms,
+  openWAPolicyTextDigest: (terms: {ar:string;en:string}) => createHash('sha256')
+    .update('wacrm:openwa-operational-policy:v1\n' + terms.ar + '\n---\n' + terms.en).digest('hex'),
 }))
 
 import { ForbiddenError, UnauthorizedError } from '@/lib/auth/account'
@@ -65,6 +69,7 @@ beforeEach(() => {
   vi.resetAllMocks()
   vi.stubEnv('NODE_ENV', 'test')
   vi.stubEnv('NEXT_PUBLIC_SITE_URL', '')
+  vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://production.supabase.co')
   vi.stubEnv('WACRM_W07_CONTROL_WRITES_ENABLED', '')
   policy = null
   consent = null
@@ -119,6 +124,24 @@ describe('W07-03 tenant/owner policy API', () => {
       'whatsapp_openwa_activation_state', 'whatsapp_openwa_consent_audit',
       'whatsapp_openwa_activation_audit',
     ]) expect(h.dbFrom).toHaveBeenCalledWith(table)
+  })
+
+  it('exposes only a draft preview to TEST until the exact published version is present', async () => {
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL','https://lsfrjqeqranzicjdupxt.supabase.co')
+    vi.stubEnv('WACRM_W07_CONTROL_WRITES_ENABLED','true')
+    const digest = createHash('sha256').update('wacrm:openwa-operational-policy:v1\n' +
+      OPENWA_TEST_POLICY.ar + '\n---\n' + OPENWA_TEST_POLICY.en).digest('hex')
+    expect(await (await GET()).json()).toMatchObject({policy:{approved:false},mutation_stage:{owner_accept_available:false},
+      internal_test_policy_preview:{version:OPENWA_TEST_POLICY.version}})
+    policy = { version:OPENWA_TEST_POLICY.version,digest }
+    expect(await (await GET()).json()).toMatchObject({policy:{approved:true,terms:{ar:OPENWA_TEST_POLICY.ar}},mutation_stage:{owner_accept_available:true}})
+    expect((await POST(request(accept({policy_version:OPENWA_TEST_POLICY.version,policy_digest:digest})))).status).toBe(200)
+    expect(h.rpc).toHaveBeenCalledWith('set_openwa_operational_consent',expect.objectContaining({p_actor:USER,p_account_id:ACCOUNT,p_policy_version:OPENWA_TEST_POLICY.version}))
+    h.rpc.mockClear()
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL','https://production.supabase.co')
+    expect(await (await GET()).json()).not.toHaveProperty('internal_test_policy_preview')
+    expect((await POST(request(accept({policy_version:OPENWA_TEST_POLICY.version,policy_digest:digest})))).status).toBe(409)
+    expect(h.rpc).not.toHaveBeenCalled()
   })
 
   it('does not assert send authorization from an approved policy or a requested enabled connection', async () => {

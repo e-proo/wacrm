@@ -1,7 +1,7 @@
 import type {SupabaseClient} from '@supabase/supabase-js'
 import {loadAccountRuntimePolicy} from '@/lib/ai/runtime/runtime-policy'
 import {isOpenWATestProject} from '@/lib/whatsapp/transport/guardrails'
-import {assertOpenWAOperationalSendAllowed,openWAOperationalGateMode} from '@/lib/whatsapp/transport/openwa/operational-consent-gate'
+import {assertOpenWAOperationalSendAllowed} from '@/lib/whatsapp/transport/openwa/operational-consent-gate'
 import {OpenWAPreDispatchDenied} from '@/lib/whatsapp/transport/openwa/pre-dispatch-denied'
 import {inspectFrozenTaskRecipientConsent} from './recipient-consent-evidence'
 import {deferredTestOpenWATaskReason} from './test-openwa-task-admission'
@@ -42,12 +42,8 @@ export async function inspectCoveragePreflight(db:SupabaseClient,accountId:strin
   if(route!=='openwa'||!connectionId)return result
   result.ownerReview='unknown'
   try{
-    const mode=openWAOperationalGateMode()
-    if(mode==='legacy_test')result.ownerReview='legacy_test'
-    else{
-      await assertOpenWAOperationalSendAllowed(db,accountId,connectionId)
-      result.ownerReview='no_denial_observed'
-    }
+    const mode=await assertOpenWAOperationalSendAllowed(db,accountId,connectionId,undefined,'agent')
+    result.ownerReview=mode==='legacy_test'?'legacy_test':'no_denial_observed'
   }catch(error){
     if(error instanceof OpenWAPreDispatchDenied&&error.denialReason!=='operational_evidence_unavailable')result.ownerReview='denied'
   }

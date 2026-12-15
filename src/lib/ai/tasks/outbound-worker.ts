@@ -215,7 +215,7 @@ export async function processAgentTaskOutboundRunQueue(input: {
         const normalSelected = transport.provider==='openwa' && await normalTestRunSelected(db,run.account_id,run.id)
         if (normalSelected && normalTestExecutionEnabled()) {
           // Do not consume an outbound attempt if W07 itself has no current approval.
-          await assertOpenWAOperationalSendAllowed(db,run.account_id,transport.connectionId)
+          await assertOpenWAOperationalSendAllowed(db,run.account_id,transport.connectionId,undefined,'agent')
         }
         const hold = normalSelected
           ? (!normalTestExecutionEnabled() ? 'normal_test_policy_not_enabled' :

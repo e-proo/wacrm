@@ -36,7 +36,7 @@ describe('SOF-78 server capability revalidation',()=>{
    membershipId:id(7),threadId:id(3),fallbackPhone:recipient,
   })
   expect(f.rpc.mock.calls.map(c=>c[0])).toEqual(['inbox_policy_context','inbox_openwa_channel_cap_reason'])
-  expect(mocks.consent).toHaveBeenCalledWith(f.db,id(1),id(5))
+  expect(mocks.consent).toHaveBeenCalledWith(f.db,id(1),id(5),undefined,'manual','15551234567')
  })
  it('denies paused, unapproved, exhausted, wrong route and read-only cases',async()=>{
   for(const [options,reason] of [[{guard:{manual_paused:true}},'manual_pause'],[{grant:false},'pilot_recipient_not_allowlisted'],[{reason:'channel_hourly_cap'},'channel_hourly_cap'],[{count:100},'hourly_cap'],[{context:{can_operate:false}},'role_read_only']] as const){

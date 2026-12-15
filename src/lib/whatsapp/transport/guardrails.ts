@@ -3,6 +3,8 @@ import { OpenWAPreDispatchDenied } from './openwa/pre-dispatch-denied'
 import { isOpenWATestProject } from './openwa/environment'
 import { assertCanonicalRoute } from '@/lib/inbox/canonical-route-context'
 import { assertOpenWAOperationalSendAllowed, openWAOperationalGateMode } from './openwa/operational-consent-gate'
+import { openWAPilotRecipientHash } from './openwa/pilot-recipient-key'
+export { canonicalOpenWAPilotRecipient, openWAPilotRecipientHash } from './openwa/pilot-recipient-key'
 export { OpenWAPreDispatchDenied } from './openwa/pre-dispatch-denied'
 export { isOpenWATestProject } from './openwa/environment'
 import type { SupabaseClient } from '@supabase/supabase-js'
@@ -21,24 +23,6 @@ interface GuardrailFence { manual_paused: boolean; circuit_open_until: string | 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 const recipientHash = (accountId: string, connectionId: string, recipient: string) =>
   createHash('sha256').update(`${accountId}:${connectionId}:${recipient}`).digest('hex')
-
-/**
- * Pilot admission uses one canonical provider-native identity. Never convert
- * a verified @lid chat into a phone number or treat alternate JID spellings
- * as separate allowlist entries.
- */
-export function canonicalOpenWAPilotRecipient(value: string): string | null {
-  if (/^[1-9][0-9]{6,14}$/.test(value)) return `${value}@c.us`
-  if (/^[0-9]{5,20}@(c\.us|lid)$/.test(value)) return value
-  return null
-}
-
-/** Opaque, scoped admission identity; no phone number/JID enters the pilot ledger. */
-export function openWAPilotRecipientHash(accountId: string, connectionId: string, recipient: string): string | null {
-  const canonical = canonicalOpenWAPilotRecipient(recipient)
-  if (!canonical) return null
-  return createHash('sha256').update(`openwa-pilot:v1:${accountId}:${connectionId}:${canonical}`).digest('hex')
-}
 
 /**
  * Development TEST environment is explicitly pinned to the authorized Supabase
@@ -86,8 +70,8 @@ export class GuardedOpenWATransport implements WhatsAppTransport {
     // W07-04: current consent and exact connection activation are checked
     // before any guardrail reservation, for every outbound workload.
     await assertCanonicalRoute(this.db, request.accountId, request.connectionId)
-    await assertOpenWAOperationalSendAllowed(this.db, request.accountId, request.connectionId)
     const workload = request.workload ?? 'manual'
+    await assertOpenWAOperationalSendAllowed(this.db, request.accountId, request.connectionId, undefined, request.workload ?? 'api', request.recipient)
     const hash = recipientHash(request.accountId, request.connectionId, request.recipient)
     const pilotEnforced = await this.pilotEnforcedFor(request)
 
