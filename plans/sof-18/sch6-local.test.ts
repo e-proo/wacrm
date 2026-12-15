@@ -141,6 +141,51 @@ it('SCH-AC-01 and 04: wall-clock once, exactly one settled Coverage V2 task on r
     expect(sql('SELECT count(*) FROM public.ai_agent_tasks')).toBe('1')
     noSend()
     console.info('SCH-AC-06 local: cancelled one-time schedule stays inert past its due time; existing Task preserved')
+
+    // Local shadow event only; no route is enabled to deliver this event.
+    const eventRule=rule(event,'business_event')
+    enable(eventRule)
+    const matchingId=uid()
+    const putEvent=(id:string,subject:string)=>{
+      sql("INSERT INTO public.business_event_outbox(id,account_id,event_type,event_version,subject_type,subject_id,actor_type,actor_id,audience,channel,correlation_id,causation_id,payload,delivery_mode,status,dedupe_key) VALUES ("+
+        [q(id),A,"'coverage.request.approved'",1,"'coverage_request'",q(subject),"'system'","'sch6-local'","'internal'","null",q('sch6-ci-'+id),"null",j({account_id:acct}),"'shadow'","'pending'",q('sch6-ci-'+id)].join(',')+") ON CONFLICT DO NOTHING;")
+    }
+    putEvent(uid(),once)
+    expect(await tick()).toMatchObject({materialized:{schedules:0,businessEvents:0},claimed:0})
+    putEvent(matchingId,event)
+    expect(await tick()).toMatchObject({materialized:{schedules:0,businessEvents:1},claimed:1,completed:1})
+    const eventRows=lineage(eventRule,event)
+    expect(eventRows).toEqual([expect.objectContaining({status:'completed',matches:true,ref:'business_event:'+matchingId})])
+    putEvent(matchingId,event)
+    expect(await tick()).toMatchObject({materialized:{schedules:0,businessEvents:0},claimed:0})
+    expect(lineage(eventRule,event)).toEqual(eventRows)
+    expect(sql('SELECT count(*) FROM public.ai_agent_tasks')).toBe('2')
+    noSend()
+    console.info('SCH-AC-03 / SCH-AC-04 local: exact shadow event creates one durable Task; wrong subject and duplicate event are inert')
+
+    // Simulate the first UTC tick one hour earlier; materialization/claims and
+    // Task creation still use the exact application and real local database.
+    const first=new Date(Date.now()-3605000)
+    const second=new Date(first.getTime()+3600000)
+    const recurrenceId=rule(recurrence,'recurring',first.toISOString())
+    enable(recurrenceId)
+    vi.setSystemTime(new Date(first.getTime()+300))
+    try {
+      expect(await tick()).toMatchObject({materialized:{schedules:1,businessEvents:0},claimed:1,completed:1})
+    } finally { vi.useRealTimers() }
+    const next=await tick()
+    const recurrenceRows=lineage(recurrenceId,recurrence)
+    expect(recurrenceRows).toEqual([
+      expect.objectContaining({status:'completed',matches:true}),
+      expect.objectContaining({status:'skipped',matches:false,error:'OVERLAP_REUSED_ACTIVE_TASK'}),
+    ])
+    expect(recurrenceRows.map((r:{fire:string})=>new Date(r.fire).toISOString())).toEqual([first.toISOString(),second.toISOString()])
+    expect(next).toMatchObject({materialized:{schedules:1,businessEvents:0},claimed:1,skipped:1})
+    expect(await tick()).toMatchObject({materialized:{schedules:0,businessEvents:0},claimed:0})
+    expect(sql('SELECT count(*) FROM public.ai_agent_tasks')).toBe('3')
+    noSend()
+    console.info('SCH-AC-02 local simulated clock: two UTC occurrences, second skipped by the approved overlap policy; no duplicate Task')
+
   } finally {
     vi.unstubAllGlobals()
   }
