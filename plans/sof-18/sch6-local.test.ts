@@ -62,11 +62,19 @@ it('SCH-AC-01 and 04: wall-clock once, exactly one settled Coverage V2 task on r
   process.env.NEXT_PUBLIC_SUPABASE_URL = cfg.API_URL
   process.env.SUPABASE_SERVICE_ROLE_KEY = cfg.SERVICE_ROLE_KEY ?? cfg.SECRET_KEY
   const realFetch = globalThis.fetch
-  vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : String(input))
     if (url.origin !== 'http://127.0.0.1:54321' || !url.pathname.startsWith('/rest/v1/'))
       throw Error('REFUSE_NON_LOCAL_DATABASE_API')
-    return realFetch(input, {...init,redirect:'error'})
+    const response=await realFetch(input, {...init,redirect:'error'})
+    if(!response.ok) {
+      const detail=await response.clone().json().catch(()=>null)
+      const code=String(detail?.code ?? '')
+      const category=/^[A-Z0-9]{5}$|^PGRST[0-9]{3}$/.test(code) ? code : 'redacted'
+      const name=url.pathname.split('/').at(-1) ?? ''
+      console.info('SCH6 LOCAL REST failure endpoint='+(/^[a-z_]{1,90}$/.test(name)?name:'redacted')+' status='+response.status+' code='+category)
+    }
+    return response
   })
   try {
     const distinctFixtureId = q(own)
