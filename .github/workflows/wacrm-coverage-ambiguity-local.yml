@@ -1,0 +1,109 @@
+name: WACRM Coverage V2 local ambiguous inbound
+on:
+  push:
+    branches: [qa/sof18-sch6-local-c6ec9a7]
+    paths: [.github/workflows/wacrm-coverage-ambiguity-local.yml, plans/sof-18/coverage-ambiguity-local.test.ts]
+permissions:
+  contents: read
+concurrency:
+  group: wacrm-sch6-recovery-local
+  cancel-in-progress: false
+jobs:
+  local-scheduler:
+    if: github.repository == 'e-proo/wacrm' && github.ref == 'refs/heads/qa/sof18-sch6-local-c6ec9a7'
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: c6ec9a7d38ca715f42dbd8af2539e1184ad55f6c
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          path: _qa
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 2.113.0
+      - name: Install and start only a disposable local Supabase stack
+        shell: bash
+        env:
+          SUPABASE_ACCESS_TOKEN: ""
+          SUPABASE_DB_PASSWORD: ""
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 'c6ec9a7d38ca715f42dbd8af2539e1184ad55f6c'
+          if [[ -e supabase/.temp || -L supabase/.temp ]]; then
+            quarantine=$(mktemp -d "$RUNNER_TEMP/wacrm-link.XXXXXXXX")
+            mv -- supabase/.temp "$quarantine/"
+          fi
+          test ! -e supabase/.temp/project-ref
+          test ! -e supabase/.temp/linked-project.json
+          npm ci --no-audit --no-fund
+          supabase start --help >/dev/null
+          echo 'Docker engine available:'
+          docker version --format '{{.Server.Version}}'
+          log="$RUNNER_TEMP/wacrm-local-start.log"
+          print_start_failure() {
+            echo "Disposable Supabase startup failed (exit $1). Sanitized diagnostics:"
+            WACRM_START_LOG="$log" python3 - <<'PY'
+          import os, pathlib, re
+          data=pathlib.Path(os.environ['WACRM_START_LOG']).read_text(errors='replace').splitlines()
+          pattern=re.compile(r'error|failed|unhealthy|denied|timeout|manifest unknown|cannot|not found|no space|rate limit|too many|unexpected eof|in use|port is already|stopping containers',re.I)
+          lines=[x for x in data if pattern.search(x)]
+          for line in (lines or data[-10:])[-22:]:
+              line=re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', line)
+              if re.search(r'api.key|token|secret|password|authorization|postgres(?:ql)?://', line, re.I):
+                  continue
+              line=re.sub(r'(https?://[^\s?]+)\?[^\s]+',r'\1?[redacted]',line)
+              print(line[:400])
+          PY
+            docker ps -a --filter name=supabase --format '{{.Names}} {{.Status}}' || true
+          }
+          started=false
+          for attempt in 1 2; do
+            echo "Starting disposable local Supabase, attempt $attempt"
+            if timeout --kill-after=8s 150s supabase start --exclude studio,edge-runtime,logflare,vector,supavisor,realtime,imgproxy >"$log" 2>&1; then
+              started=true
+              echo 'Disposable Supabase startup PASS'
+              break
+            else
+              rc=$?
+            fi
+            print_start_failure "$rc"
+            if [[ "$attempt" = 1 ]] && { [[ "$rc" = 124 ]] || grep -Eiq '429|timeout|temporary|unexpected EOF|TLS handshake|rate limit|rate exceeded|unhealthy|connection reset|service unavailable|net/http' "$log"; }; then
+              echo 'Retrying one transient Docker startup failure (local only)'
+              test ! -e supabase/.temp/project-ref && test ! -e supabase/.temp/linked-project.json
+              timeout 25s supabase stop --no-backup >/dev/null 2>&1 || true
+              sleep 7
+            else
+              exit "$rc"
+            fi
+          done
+          test "$started" = true
+          echo 'Replaying pinned migrations on local database'
+          supabase db reset --local --no-seed
+          test ! -e supabase/.temp/project-ref
+          test ! -e supabase/.temp/linked-project.json
+          umask 077
+          supabase status --output json >"$RUNNER_TEMP/wacrm-local-status.json"
+      - name: Verify ambiguous inbound stays unassigned without sending
+        timeout-minutes: 6
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s _qa/plans/sof-18/coverage-ambiguity-local.test.ts
+          cp _qa/plans/sof-18/coverage-ambiguity-local.test.ts src/lib/ai/tasks/coverage-ambiguity-local-acceptance.test.ts
+          npx --no-install vitest run src/lib/ai/tasks/coverage-ambiguity-local-acceptance.test.ts
+      - name: Destroy disposable Supabase
+        if: always()
+        shell: bash
+        run: |
+          rm -f "$RUNNER_TEMP/wacrm-local-status.json"
+          test ! -e supabase/.temp/project-ref
+          test ! -e supabase/.temp/linked-project.json
+          timeout 30s supabase stop --no-backup
