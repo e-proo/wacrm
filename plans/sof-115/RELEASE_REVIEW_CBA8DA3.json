@@ -1,0 +1,179 @@
+{
+  "schema": 1,
+  "disposition": "review-only; technically verified against isolated CI; do not apply on TEST/Production",
+  "repository": "e-proo/wacrm",
+  "code_sha": "cba8da3e214e2348b8a6fe973f4f78c64cc031e1",
+  "pr": 15,
+  "cli": "2.113.0",
+  "scope": "Agent Task text and verified task schedules only; other sending paths and existing protections unchanged",
+  "baseline_test_observation": {
+    "timestamp_utc": "2026-12-15T00:39:59.226122Z",
+    "ledger_count": 185,
+    "tail": "20261213013454",
+    "active_run_leases": 0,
+    "outbound_pending": 0,
+    "held_unsettled_run": 1,
+    "a_runtime_present": false,
+    "c_suppression_present": false,
+    "release_present": false,
+    "task_claim_present": false,
+    "task_origin_present": false
+  },
+  "migration_candidates": [
+    {
+      "order": 1,
+      "name": "SOF-104 account policy fence",
+      "source": "plans/sof-104/account-outbound-cutover-candidate.sql",
+      "source_url": "https://github.com/e-proo/wacrm/blob/cba8da3e214e2348b8a6fe973f4f78c64cc031e1/plans/sof-104/account-outbound-cutover-candidate.sql",
+      "git_blob_sha": "ba2b78937e4ebc1b22d049aba3d33b9926832c99",
+      "sha256": "6effb9a0d664680cf5453f04958ae0996d6d353ca45fcd5d0ed4abdfd7929038",
+      "byte_count": 31300,
+      "hosted_version": null
+    },
+    {
+      "order": 2,
+      "name": "SOF-114A runtime settings",
+      "source": "plans/sof-114/runtime-settings-candidate.sql",
+      "source_url": "https://github.com/e-proo/wacrm/blob/cba8da3e214e2348b8a6fe973f4f78c64cc031e1/plans/sof-114/runtime-settings-candidate.sql",
+      "git_blob_sha": "edd31c4a767492b971b92ab4b685de2a3a76c41a",
+      "sha256": "dc32f6bdb963163d2ed58bf3916b787dde90ed12611a4781f33be839b7881ce0",
+      "byte_count": 6348,
+      "hosted_version": null
+    },
+    {
+      "order": 3,
+      "name": "SOF-114B task/run controls",
+      "source": "plans/sof-114/task-run-control-candidate.sql",
+      "source_url": "https://github.com/e-proo/wacrm/blob/cba8da3e214e2348b8a6fe973f4f78c64cc031e1/plans/sof-114/task-run-control-candidate.sql",
+      "git_blob_sha": "f3f97472cff139fa4e75fe9e33d0e12d15156d36",
+      "sha256": "c6a9e4585bf7d9ae2723e55e2ae75f8d53e1e4cdee56a907acb397ebc503f3ab",
+      "byte_count": 1232,
+      "hosted_version": null
+    },
+    {
+      "order": 4,
+      "name": "SOF-114D task target controls",
+      "source": "plans/sof-114/task-target-control-candidate.sql",
+      "source_url": "https://github.com/e-proo/wacrm/blob/cba8da3e214e2348b8a6fe973f4f78c64cc031e1/plans/sof-114/task-target-control-candidate.sql",
+      "git_blob_sha": "5b0c7167737583a917fe124a21139ce204b1eb22",
+      "sha256": "f67b3d786293ce641844b2e6f01aa1d5a9c4a459b33a4476d36dbe0a792649f3",
+      "byte_count": 681,
+      "hosted_version": null
+    },
+    {
+      "order": 5,
+      "name": "SOF-114C suppression record and receipt",
+      "source": "plans/sof-114/outreach-suppression-candidate.sql",
+      "source_url": "https://github.com/e-proo/wacrm/blob/cba8da3e214e2348b8a6fe973f4f78c64cc031e1/plans/sof-114/outreach-suppression-candidate.sql",
+      "git_blob_sha": "3d9f6947750aeac0ddd286c782877db5a8356b5a",
+      "sha256": "427d1fc7c519df7aa33ff3a4c6f0b733e9a18bdf4aa486069f8e367f8b32cefd",
+      "byte_count": 6142,
+      "hosted_version": null
+    },
+    {
+      "order": 6,
+      "name": "SOF-115 signed inbound provenance",
+      "source": "plans/sof-115/ingress-evidence-candidate.sql",
+      "source_url": "https://github.com/e-proo/wacrm/blob/cba8da3e214e2348b8a6fe973f4f78c64cc031e1/plans/sof-115/ingress-evidence-candidate.sql",
+      "git_blob_sha": "b5af647f16895926ae2f2a91217b126d6aa6cec9",
+      "sha256": "81bcf5c42bfe09391e62e3983622e0765644a86f27c398b9abe32fa39ae5e42a",
+      "byte_count": 6241,
+      "hosted_version": null
+    },
+    {
+      "order": 7,
+      "name": "SOF-115 scoped release",
+      "source": "plans/sof-115/outreach-release-candidate.sql",
+      "source_url": "https://github.com/e-proo/wacrm/blob/cba8da3e214e2348b8a6fe973f4f78c64cc031e1/plans/sof-115/outreach-release-candidate.sql",
+      "git_blob_sha": "741475e46ae9e090862a83fcda08b0fd53481cbf",
+      "sha256": "5834d61b20304a82b5541ae13fbd87071c12ba16ae625f6712d20b69aa01bf42",
+      "byte_count": 11136,
+      "hosted_version": null
+    },
+    {
+      "order": 8,
+      "name": "SOF-115 task origin",
+      "source": "plans/sof-115/task-origin-candidate.sql",
+      "source_url": "https://github.com/e-proo/wacrm/blob/cba8da3e214e2348b8a6fe973f4f78c64cc031e1/plans/sof-115/task-origin-candidate.sql",
+      "git_blob_sha": "85ccc7199a43fe04c63b9413a15018561b7e653a",
+      "sha256": "73882197f7222abb768ffae9fbe9481fe7bd70302451802bea0993db81edf5c6",
+      "byte_count": 6440,
+      "hosted_version": null
+    },
+    {
+      "order": 9,
+      "name": "SOF-115 reserve and claim",
+      "source": "plans/sof-115/task-reserve-claim-candidate.sql",
+      "source_url": "https://github.com/e-proo/wacrm/blob/cba8da3e214e2348b8a6fe973f4f78c64cc031e1/plans/sof-115/task-reserve-claim-candidate.sql",
+      "git_blob_sha": "703fefd80357b77348e012e2baec3f08d507ee6e",
+      "sha256": "71ff606fc62ae5da6903a3f7fb196d375bb18316504a669c0f73074a17de0788",
+      "byte_count": 8818,
+      "hosted_version": null
+    },
+    {
+      "order": 10,
+      "name": "SOF-115 final task veto",
+      "source": "plans/sof-115/task-final-fence-candidate.sql",
+      "source_url": "https://github.com/e-proo/wacrm/blob/cba8da3e214e2348b8a6fe973f4f78c64cc031e1/plans/sof-115/task-final-fence-candidate.sql",
+      "git_blob_sha": "6653bf9ae8bbcbcd0c69d83e6388776cd2b5e0ba",
+      "sha256": "5d17d09f7aa86857c6cb57e5f850dc2df73cfb5066bfd4d6295da491191d76f1",
+      "byte_count": 2124,
+      "hosted_version": null
+    }
+  ],
+  "ci": {
+    "application": 49429444775,
+    "migrations": 49429444740,
+    "integrated": 49429444759,
+    "job": 152150443154,
+    "artifacts": [
+      {
+        "id": 16829590532,
+        "name": "sof114-integrated-migrations-REVIEW-ONLY-attempt-1",
+        "digest": "sha256:4fedff91f6d85ff90f7a69c192326550c20ddf7b85f4a44b96b247b51f1a108c",
+        "expires": "2026-12-22T00:36:09Z",
+        "url": "https://github.com/e-proo/wacrm/actions/runs/49429444759/artifacts/16829590532"
+      },
+      {
+        "id": 16828480957,
+        "name": "sof114-restore-evidence-SYNTHETIC-ONLY",
+        "digest": "sha256:575cc890cd1441056771f487d7cdfbe0fd3e4e26f6600fe1fa5a17b050cc972a",
+        "expires": "2026-12-22T00:32:27Z",
+        "url": "https://github.com/e-proo/wacrm/actions/runs/49429444759/artifacts/16828480957"
+      },
+      {
+        "id": 16828043776,
+        "name": "sof114-abd-only-REVIEW-ONLY-attempt-1",
+        "digest": "sha256:e2611ea7446a60bd7e950fe77a1cd6decd4b5a7bfe77cb0159826e669a7553b3",
+        "expires": "2026-12-22T00:33:58Z",
+        "url": "https://github.com/e-proo/wacrm/actions/runs/49429444759/artifacts/16828043776"
+      },
+      {
+        "id": 16829435285,
+        "name": "sof104-generated-migration-49429444740",
+        "digest": "sha256:9fc74d8240afd36e7b794cb8eb89ed5d58e05f797295eb7852bbf536d944842f",
+        "expires": "2026-12-18T00:31:07Z",
+        "url": "https://github.com/e-proo/wacrm/actions/runs/49429444740/artifacts/16829435285"
+      }
+    ]
+  },
+  "checks": [
+    {
+      "path": "plans/sof-115/task-final-fence-smoke.sh",
+      "gitBlob": "ba3f4ed2769fdc598d69276d71c9a05102def6af",
+      "sha256": "4248a71fcecd3088a1698c2badcb67c461caa70667e057714a717b685fbb5def",
+      "bytes": 5238
+    },
+    {
+      "path": "plans/sof-115/outreach-release-smoke.sql",
+      "gitBlob": "730ddb3ed051fa0431c12e0c6cff66ed3985f7da",
+      "sha256": "3d0178914855154121fca9b55a48ea2d08185375c6e1fac96c7b06aa0be6de32",
+      "bytes": 6851
+    }
+  ],
+  "remarks": [
+    "Order is the candidate review dependency sequence, not a portable hosted ledger or one combined permanent replay.",
+    "Do not promote SQL fixtures, synthetic data, review slot numbers, or mutate tracked migrations.",
+    "Whole release requires staging package verification, TEST backup/restore, deployed version and authorized no-send TEST acceptance. The user approved preparation/testing, not hosted SQL execution by this manifest."
+  ]
+}
