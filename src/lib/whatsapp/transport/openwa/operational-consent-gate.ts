@@ -1,6 +1,10 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { isAdditionalOpenWATestProject, isOpenWATestProject } from './environment'
+import type { WhatsAppSendWorkload } from '../types'
+import { openWAPilotRecipientHash } from './pilot-recipient-key'
+import { OPENWA_TEST_POLICY, isInternalOpenWATestPolicy } from './test-operational-policy'
+import { openWAPolicyTextDigest } from './approved-policy-catalog'
 import { OpenWAPreDispatchDenied } from './pre-dispatch-denied'
 
 /**
@@ -9,9 +13,9 @@ import { OpenWAPreDispatchDenied } from './pre-dispatch-denied'
  *
  * Production and any non-TEST Supabase project require an explicit deployment
  * release gate PLUS current owner consent and same-event per-session activation.
- * The previously approved TEST-only Pilot is unchanged by default. To exercise
- * this gate safely in the pinned TEST environment set
- * WACRM_W07_TEST_GATE_MODE=enforce; this does not enable a production release.
+ * Legacy Pilot behavior survives only for accounts with no recorded W07
+ * decision. Accepting or revoking the policy cannot fall back to legacy
+ * delivery, even if the operator removes deployment configuration.
  */
 export type OpenWAOperationalGateMode = 'legacy_test' | 'enforce_test' | 'enforce_release'
 
@@ -20,6 +24,8 @@ export type OpenWAOperationalDenialReason =
   | 'operational_release_disabled'
   | 'operational_evidence_unavailable'
   | 'operational_policy_not_approved'
+  | 'operational_test_policy_manual_only'
+  | 'operational_test_recipient_not_approved'
   | 'operational_consent_required'
   | 'operational_consent_outdated'
   | 'operational_activation_required'
@@ -37,14 +43,14 @@ function deny(reason: OpenWAOperationalDenialReason): never {
   )
 }
 
-export function openWAOperationalGateMode(): OpenWAOperationalGateMode {
+export function openWAOperationalGateMode(hasAccountDecision = false): OpenWAOperationalGateMode {
   if (isOpenWATestProject()) {
     const mode = process.env.WACRM_W07_TEST_GATE_MODE
     if (isAdditionalOpenWATestProject()) {
       if (mode === undefined || mode === '' || mode === 'enforce') return 'enforce_test'
       return deny('operational_test_configuration_invalid')
     }
-    if (mode === undefined || mode === '' || mode === 'legacy') return 'legacy_test'
+    if (mode === undefined || mode === '' || mode === 'legacy') return hasAccountDecision ? 'enforce_test' : 'legacy_test'
     if (mode === 'enforce') return 'enforce_test'
     return deny('operational_test_configuration_invalid')
   }
@@ -84,16 +90,24 @@ export async function assertOpenWAOperationalSendAllowed(
   accountId: string,
   connectionId: string,
   expectedSessionId?: string,
-): Promise<void> {
-  const mode = openWAOperationalGateMode()
-  if (mode === 'legacy_test') return
-  assertReleaseGate(mode)
+  workload?: WhatsAppSendWorkload,
+  recipient?: string,
+): Promise<OpenWAOperationalGateMode> {
+  const deploymentMode = openWAOperationalGateMode()
+  assertReleaseGate(deploymentMode)
 
   if (!accountId || !connectionId) deny('operational_connection_scope_mismatch')
 
-  // All data is read through server-only service_role after tenant identity
-  // is already bound by the caller. No browser Data API grants exist.
-  // Sequence: prevent unnecessary sensitive reads if no current policy exists.
+  const loadConsent = () => db.from('whatsapp_openwa_consent_state')
+    .select('status,policy_version,policy_digest,accepted_event_id')
+    .eq('account_id', accountId).maybeSingle()
+  // Transition guard: a durable owner decision must survive a fallback to
+  // the old deployment profile. An unavailable DB is not "no decision".
+  const legacyDecision = deploymentMode === 'legacy_test' ? await loadConsent() : null
+  if (legacyDecision?.error) deny('operational_evidence_unavailable')
+  if (deploymentMode === 'legacy_test' && !legacyDecision?.data) return 'legacy_test'
+  if (legacyDecision?.data && legacyDecision.data.status !== 'accepted') deny('operational_consent_required')
+
   const { data: approved, error: policyError } = await db
     .from('whatsapp_openwa_policy_versions')
     .select('version,digest')
@@ -103,12 +117,14 @@ export async function assertOpenWAOperationalSendAllowed(
   if (!approved || typeof approved.version !== 'string' ||
       !/^[a-f0-9]{64}$/.test(approved.digest)) deny('operational_policy_not_approved')
   const policy = approved as ApprovalRow
+  const internalTestPolicy = isInternalOpenWATestPolicy(policy.version)
+  if (internalTestPolicy) {
+    if (deploymentMode === 'enforce_release' || policy.version !== OPENWA_TEST_POLICY.version ||
+        policy.digest !== openWAPolicyTextDigest(OPENWA_TEST_POLICY)) deny('operational_policy_not_approved')
+    if (workload !== 'manual') deny('operational_test_policy_manual_only')
+  }
 
-  const { data: consent, error: consentError } = await db
-    .from('whatsapp_openwa_consent_state')
-    .select('status,policy_version,policy_digest,accepted_event_id')
-    .eq('account_id', accountId)
-    .maybeSingle()
+  const { data: consent, error: consentError } = legacyDecision ?? await loadConsent()
   if (consentError) deny('operational_evidence_unavailable')
   if (!consent || consent.status !== 'accepted' || !consent.accepted_event_id) {
     deny('operational_consent_required')
@@ -167,4 +183,15 @@ export async function assertOpenWAOperationalSendAllowed(
       (expectedSessionId !== undefined && live.session_id !== expectedSessionId)) {
     deny('operational_connection_not_ready')
   }
+  if (internalTestPolicy && workload === 'manual') {
+    const hash = recipient && openWAPilotRecipientHash(accountId, connectionId, recipient)
+    if (!hash) deny('operational_test_recipient_not_approved')
+    const { data: admission, error } = await db.from('whatsapp_openwa_pilot_allowlist')
+      .select('id').eq('account_id', accountId).eq('connection_id', connectionId)
+      .eq('recipient_hash', hash).eq('workload', 'manual').eq('active', true)
+      .gt('expires_at', new Date().toISOString()).limit(1).maybeSingle()
+    if (error) deny('operational_evidence_unavailable')
+    if (!admission) deny('operational_test_recipient_not_approved')
+  }
+  return deploymentMode === 'enforce_release' ? 'enforce_release' : 'enforce_test'
 }

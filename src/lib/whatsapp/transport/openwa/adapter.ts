@@ -23,7 +23,7 @@ class OpenWAWhatsAppTransport implements WhatsAppTransport {
 
     // Final W07-04 check at the last irreversible provider boundary. This
     // observes revocation, policy upgrades, stop or disconnect during pacing.
-    await assertOpenWAOperationalSendAllowed(this.db, request.accountId, request.connectionId, this.sessionId)
+    await assertOpenWAOperationalSendAllowed(this.db, request.accountId, request.connectionId, this.sessionId, request.workload ?? 'api', request.recipient)
 
     await request.beforeProviderDispatch?.()
     const result = request.content.kind === 'text'

@@ -35,7 +35,7 @@ async function inspectOpenWAPolicy(db:SupabaseClient,s:PolicySelection,c:PolicyC
  if(!conn||!recipient)return 'recipient_unverified'
  try{
   await resolveOpenWAClient(db,s.accountId,conn)
-  await assertOpenWAOperationalSendAllowed(db,s.accountId,conn)
+  await assertOpenWAOperationalSendAllowed(db,s.accountId,conn,undefined,'manual',recipient)
  }catch(e){return e instanceof OpenWAPreDispatchDenied?'operational_denied':e instanceof WhatsAppTransportError&&e.code==='connection_restricted'?'recipient_unverified':'policy_unavailable'}
  const {data,error}=await db.from('whatsapp_connection_guardrails').select('manual_paused,pilot_enabled,circuit_open_until,hourly_cap,daily_cap,first_touch_daily_cap,warmup_until,warmup_hourly_cap,warmup_daily_cap,pilot_manual_hourly_cap,pilot_manual_daily_cap').eq('account_id',s.accountId).eq('connection_id',conn).maybeSingle()
  if(error||!data)return 'policy_unavailable'

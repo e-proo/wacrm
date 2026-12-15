@@ -74,6 +74,7 @@ interface ResponseData {
 }
 interface WorkerStatus {
   enabled: boolean
+  canEnableWorker?: boolean
   scheduler: SchedulerPulse
   schedulerUnavailable: boolean
   schedules?: ScheduleObservation | null
@@ -182,7 +183,18 @@ const outboundStatusLabel: Record<string, string> = {
   needs_reconciliation: 'يلزم التحقق من نتيجة الإرسال',
 }
 
-async function loadResponse<T>(response: Response): Promise<T> {
+const workerControlErrorLabel: Record<string, string> = {
+  WORKER_OWNER_REQUIRED: 'فقط مالك الحساب يستطيع السماح بالتقاط مهام جديدة.',
+  WORKER_CONFIRMATION_REQUIRED: 'يلزم تأكيد صريح من مالك الحساب.',
+  WORKER_START_UNAVAILABLE: 'قاعدة الاختبار لا تحتوي على ترحيل تمكين العامل الآمن بعد.',
+  WORKER_RUNTIME_POLICY_MISSING: 'سياسة تشغيل المهام غير موجودة لهذا الحساب.',
+  WORKER_EMERGENCY_STOP_ACTIVE: 'مفتاح الإيقاف الطارئ مفعّل؛ لم يتغير إذن العامل.',
+  WORKER_EXISTING_TASKS: 'لم يُفعّل العامل: توجد مهام أو عمليات سابقة غير منتهية. راجعها أولًا.',
+  WORKER_EXISTING_SCHEDULES: 'لم يُفعّل العامل: توجد جداول نشطة أو حجوزات قيد المعالجة. راجعها أولًا.',
+  WORKER_EXISTING_OUTBOUND: 'لم يُفعّل العامل: توجد رسائل معلّقة أو نتائج إرسال تحتاج مصالحة.',
+}
+
+async function loadResponse<T>(response: Response, errors?: Record<string, string>): Promise<T> {
   const text = await response.text()
   let data: Record<string, unknown>
   try {
@@ -191,7 +203,8 @@ async function loadResponse<T>(response: Response): Promise<T> {
     throw new Error(`الخادم أعاد استجابة غير صالحة (HTTP ${response.status}). تحقق من خادم WACRM.`)
   }
   if (!response.ok) {
-    throw new Error(typeof data.error === 'string' ? data.error : `HTTP ${response.status}`)
+    const label = typeof data.code === 'string' ? errors?.[data.code] : undefined
+    throw new Error(label ?? (typeof data.error === 'string' ? data.error : `HTTP ${response.status}`))
   }
   return data as T
 }
@@ -352,10 +365,15 @@ export function AgentTasksPanel({ onOpenSchedules,workspace }: { onOpenSchedules
     }
   }, [scanWorker, reload])
 
-  async function pauseWorker() {
-    if (!workerStatus?.enabled || workerBusy || workerMutation.current) return
-    if (!window.confirm('إيقاف التقاط أعمال جديدة لهذا الحساب؟ الأعمال التي بدأت بالفعل تستمر أو تدخل مسار المصالحة؛ لن تُحذف نتائجها.')) return
-    // Invalidate any older GET before STOP. No poll may overwrite its receipt.
+  async function changeWorkerPermission(action: 'start' | 'stop') {
+    if (!workerStatus || workerBusy || workerMutation.current) return
+    if (action === 'start' && (!workerStatus.canEnableWorker || workerStatus.enabled)) return
+    if (action === 'stop' && !workerStatus.enabled) return
+    const confirmation = action === 'start'
+      ? 'السماح للعامل بالتقاط مهام جديدة لهذا الحساب؟ لن يبدأ عامل جديد أو تُفتح بوابة الإرسال، ويُرفض الطلب إذا كان هناك عمل قديم غير منتهٍ.'
+      : 'إيقاف التقاط أعمال جديدة لهذا الحساب؟ الأعمال التي بدأت بالفعل تستمر أو تدخل مسار المصالحة؛ لن تُحذف نتائجها.'
+    if (!window.confirm(confirmation)) return
+    // Invalidate an older GET before mutation so it cannot overwrite its receipt.
     workerMutation.current = true
     workerRequest.current?.abort(); workerRequest.current = null
     setWorkerBusy(true)
@@ -363,16 +381,18 @@ export function AgentTasksPanel({ onOpenSchedules,workspace }: { onOpenSchedules
     try {
       const snapshot = await loadResponse<WorkerStatus>(await fetch('/api/agent-tasks/worker', {
         method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ action: 'stop' }),
-      }))
+        body: JSON.stringify(action === 'start' ? { action, confirmation: 'ENABLE_TEST_TASK_WORKER' } : { action }),
+      }), workerControlErrorLabel)
       setWorkerStatus(snapshot)
       const received = Date.now()
       setWorkerReceivedAt(received); setClock(received)
-      setSuccess('تم إيقاف التقاط مهام جديدة لهذا الحساب.')
+      setSuccess(action === 'start'
+        ? 'سُمح للعامل بالتقاط مهام جديدة لهذا الحساب. لم تتغير بوابة الإرسال.'
+        : 'تم إيقاف التقاط مهام جديدة لهذا الحساب.')
       await reload()
     } catch (cause) {
       setWorkerStatus(null); setWorkerReceivedAt(null)
-      setWorkerError(cause instanceof Error ? cause.message : 'تعذّر تأكيد إيقاف العامل؛ افحص الحالة.')
+      setWorkerError(cause instanceof Error ? cause.message : 'تعذّر تأكيد تغيير إذن العامل؛ افحص الحالة.')
     } finally { workerMutation.current = false; setWorkerBusy(false) }
   }
 
@@ -924,13 +944,18 @@ export function AgentTasksPanel({ onOpenSchedules,workspace }: { onOpenSchedules
           <div className="flex flex-wrap items-center gap-2">
             {workerStatus?.enabled ? (
               <Button type="button" size="sm" variant="destructive"
-                disabled={workerBusy} onClick={() => void pauseWorker()}>
+                disabled={workerBusy} onClick={() => void changeWorkerPermission('stop')}>
                 <Square className="ms-2 h-4 w-4" />
                 إيقاف التقاط مهام جديدة
               </Button>
+            ) : workerStatus?.canEnableWorker ? (
+              <Button type="button" size="sm" variant="outline"
+                disabled={workerBusy} onClick={() => void changeWorkerPermission('start')}>
+                السماح بالتقاط مهام جديدة
+              </Button>
             ) : (
               <p className="text-xs text-muted-foreground">
-                {workerStatus?.enabled === false ? 'العامل موقوف لهذا الحساب؛ الاستئناف يتطلب بوابة تشغيل منضبطة وموافقة مستقلة.' : 'حالة العامل غير مؤكدة؛ افحص الحالة أولًا.'}
+                {workerStatus?.enabled === false ? 'العامل موقوف لهذا الحساب؛ فقط المالك يستطيع السماح بالتقاط مهام جديدة.' : 'حالة العامل غير مؤكدة؛ افحص الحالة أولًا.'}
               </p>
             )}
             <Button type="button" size="sm" variant="outline" disabled={workerBusy}

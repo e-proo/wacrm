@@ -2,7 +2,9 @@ import { NextResponse } from 'next/server'
 
 import { ForbiddenError, UnauthorizedError, requireRole } from '@/lib/auth/account'
 import { supabaseAdmin } from '@/lib/flows/admin-client'
-import { getApprovedOpenWATerms } from '@/lib/whatsapp/transport/openwa/approved-policy-catalog'
+import { getApprovedOpenWATerms, openWAPolicyTextDigest } from '@/lib/whatsapp/transport/openwa/approved-policy-catalog'
+import { isOpenWATestProject } from '@/lib/whatsapp/transport/openwa/environment'
+import { OPENWA_TEST_POLICY, isInternalOpenWATestPolicy } from '@/lib/whatsapp/transport/openwa/test-operational-policy'
 import { openWAOperationalGateMode } from '@/lib/whatsapp/transport/openwa/operational-consent-gate'
 import {
   OPENWA_CONTROL_NO_STORE, canWriteOpenWAControl,
@@ -24,6 +26,15 @@ function errorResponse(error: unknown) {
   return reply({ code: 'control_unavailable', error: 'OpenWA policy control is unavailable' }, 503)
 }
 
+
+function reviewableTerms(version: string | null | undefined, digest: string | null | undefined) {
+  if (!version || !digest) return null
+  if (isInternalOpenWATestPolicy(version)) {
+    return isOpenWATestProject() && version === OPENWA_TEST_POLICY.version &&
+      digest === openWAPolicyTextDigest(OPENWA_TEST_POLICY) ? OPENWA_TEST_POLICY : null
+  }
+  return getApprovedOpenWATerms(version, digest)
+}
 
 /** Admin-scoped, read-only summary; never claims that W07-04 outbound gate
  * is installed. The public client cannot SELECT the new tables directly.
@@ -60,11 +71,12 @@ export async function GET() {
     }
     // The W07-04 pre-dispatch gate is now installed. This is a configuration
     // summary only: no admin GET can promise a recipient-specific send.
-    const gateMode = openWAOperationalGateMode()
+    const gateMode = openWAOperationalGateMode(Boolean(consent.data))
     const releaseEnabled = gateMode !== 'enforce_release' ||
       process.env.WACRM_OPENWA_PRODUCTION_RELEASE_ENABLED === 'true'
-    const current = policy.data
-    const reviewed = getApprovedOpenWATerms(current?.version, current?.digest)
+    const isTest = isOpenWATestProject()
+    const current = isTest || !isInternalOpenWATestPolicy(policy.data?.version) ? policy.data : null
+    const reviewed = reviewableTerms(current?.version, current?.digest)
     const accepted = consent.data?.status === 'accepted'
     const policyCurrent = Boolean(current && accepted &&
       consent.data?.policy_version === current.version &&
@@ -103,12 +115,13 @@ export async function GET() {
       provider: 'openwa',
       meta_remains_default: true,
       operational_gate: gateMode,
+      ...(isTest ? { internal_test_policy_preview: OPENWA_TEST_POLICY } : {}),
       deployment_release_enabled: gateMode === 'enforce_release' && releaseEnabled,
       // This read-only summary is NOT the recipient/workload-specific send gate.
       production_send_authorized: false,
       mutation_stage: {
         owner_accept_available: role === 'owner' && Boolean(reviewed) && canWriteOpenWAControl('accept'),
-        connection_enable_available: canWriteOpenWAControl('enable'),
+        connection_enable_available: Boolean(reviewed) && canWriteOpenWAControl('enable'),
       },
       policy: current
         ? {
@@ -155,7 +168,7 @@ export async function POST(request: Request) {
       return reply({ code: 'control_stage_not_ready', error: 'Policy acceptance is not available yet' }, 409)
     }
     if (body.action === 'accept' &&
-        !getApprovedOpenWATerms(body.policy_version, body.policy_digest)) {
+        !reviewableTerms(body.policy_version, body.policy_digest)) {
       return reply({ code: 'policy_terms_unavailable',
         error: 'Approved policy wording is unavailable for review' }, 409)
     }

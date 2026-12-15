@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { requireAgentCapability, toErrorResponse } from '@/lib/auth/account'
 import { supabaseAdmin } from '@/lib/ai/admin-client'
 import { isOpenWATestProject } from '@/lib/whatsapp/transport/guardrails'
+import { isOpenWAControlSameOrigin } from '@/lib/whatsapp/transport/openwa/operational-control-api'
 import { isAdditionalOpenWATestProject } from '@/lib/whatsapp/transport/openwa/environment'
 import { evaluateSchedulerPulse } from '@/lib/ai/tasks/scheduler-health'
 import { evaluateAccountTaskReadiness } from '@/lib/ai/tasks/task-readiness'
@@ -14,7 +15,7 @@ function deny(error: string, code: string, status: number) {
   return NextResponse.json({ error, code }, { status, headers: noStore })
 }
 
-async function status(accountId: string) {
+async function status(accountId: string, isOwner: boolean) {
   const db = supabaseAdmin()
   const [
     { data: policy, error: pe },
@@ -50,6 +51,7 @@ async function status(accountId: string) {
   return {
     // Preserve the historic control behavior; do not present it as observed policy.
     enabled: isAdditionalOpenWATestProject() ? policy?.task_worker_enabled === true : policy?.task_worker_enabled !== false,
+    canEnableWorker: isOwner,
     scheduler,
     accountReadiness: evaluateAccountTaskReadiness({
       pulse: scheduler,
@@ -75,14 +77,13 @@ export async function GET() {
   try {
     if (!isOpenWATestProject()) return deny('Worker controls are TEST only', 'TEST_ONLY', 403)
     const ctx = await requireAgentCapability('agents.manage_tasks')
-    return NextResponse.json(await status(ctx.accountId), { headers: noStore })
+    return NextResponse.json(await status(ctx.accountId, ctx.role === 'owner'), { headers: noStore })
   } catch (error) { return toErrorResponse(error) }
 }
 
-/** Per-account emergency pause. It blocks future claims through the existing
- * durable policy RPC; it does not stop a process or cancel in-flight work.
- * Resume/start is deliberately excluded from this readiness endpoint because
- * it can release queued work and requires a separate controlled-rollout gate.
+/** Account-scoped worker permission. STOP remains an emergency control for
+ * task operators. START is an explicit owner action through a separate,
+ * transactional clean-queue fence. Neither action starts a process.
  */
 export async function POST(request: Request) {
   try {
@@ -92,22 +93,38 @@ export async function POST(request: Request) {
     if (!body || typeof body !== 'object' || Array.isArray(body) || !('action' in body)) {
       return deny('Invalid worker control action', 'INVALID_ACTION', 400)
     }
+    if (body.action !== 'start' && body.action !== 'stop') {
+      return deny('Invalid worker control action', 'INVALID_ACTION', 400)
+    }
+
+    const actor = { p_account_id: ctx.accountId, p_actor_user_id: ctx.userId }
     if (body.action === 'start') {
-      return deny('Worker resume requires a separate controlled-rollout gate',
-        'RESUME_REQUIRES_CONTROLLED_ROLLOUT', 409)
+      if (!isOpenWAControlSameOrigin(request)) return deny('Same-origin JSON required', 'WORKER_ORIGIN_REQUIRED', 403)
+      if (ctx.role !== 'owner') return deny('Only the account owner may enable the worker',
+        'WORKER_OWNER_REQUIRED', 403)
+      if (!('confirmation' in body) || body.confirmation !== 'ENABLE_TEST_TASK_WORKER') {
+        return deny('Explicit account worker confirmation is required', 'WORKER_CONFIRMATION_REQUIRED', 400)
+      }
+      const { data, error } = await supabaseAdmin().rpc('enable_reviewed_test_agent_task_worker', actor)
+      // Never fall back to the older setter when the safe rollout RPC is missing.
+      if (error?.code === 'PGRST202' || error?.code === '42883') {
+        return deny('Safe worker enablement is unavailable for this database',
+          'WORKER_START_UNAVAILABLE', 409)
+      }
+      if (error) throw error
+      const result = data as { updated?: boolean; reason?: string } | null
+      if (!result?.updated) return deny('Worker permission was not changed',
+        result?.reason ?? 'WORKER_CONTROL_REJECTED', result?.reason === 'WORKER_OWNER_REQUIRED' ? 403 : 409)
+    } else {
+      const { data, error } = await supabaseAdmin().rpc('set_agent_task_worker_enabled', {
+        ...actor,
+        p_enabled: false,
+      })
+      if (error) throw error
+      const result = data as { updated?: boolean; reason?: string } | null
+      if (!result?.updated) return deny('Worker control was not changed',
+        result?.reason ?? 'WORKER_CONTROL_REJECTED', 409)
     }
-    if (body.action !== 'stop') {
-      return deny('Only the emergency STOP action is supported', 'INVALID_ACTION', 400)
-    }
-    const { data, error } = await supabaseAdmin().rpc('set_agent_task_worker_enabled', {
-      p_account_id: ctx.accountId,
-      p_actor_user_id: ctx.userId,
-      p_enabled: false,
-    })
-    if (error) throw error
-    const result = data as { updated?: boolean; reason?: string } | null
-    if (!result?.updated) return deny('Worker control was not changed',
-      result?.reason ?? 'WORKER_CONTROL_REJECTED', 409)
-    return NextResponse.json(await status(ctx.accountId), { headers: noStore })
+    return NextResponse.json(await status(ctx.accountId, ctx.role === 'owner'), { headers: noStore })
   } catch (error) { return toErrorResponse(error) }
 }
