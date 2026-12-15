@@ -13,6 +13,12 @@
 | Actual response handler persisted an incomplete partial quote; replay no duplicate or approval, order, reservation or send | [quote CI](https://github.com/e-proo/wacrm/actions/runs/49479511920/job/152319271147) | No complete offer approval/execution. |
 | Clean-baseline 403 narrowed to exact 47 server-read columns (no write, ACL grants with grant option, browser privilege or RLS change) | [ACL CI](https://github.com/e-proo/wacrm/actions/runs/49463956205/job/152267660952) and [narrow SQL](https://github.com/e-proo/wacrm/blob/6e3801ec00978e8374954ec685338c4291569a14/plans/sof-18/SCH6_COVERAGE_SERVER_READ_REVIEW.sql) | Standalone proposal; reply-only `coverage_regions.status` is an additional separate read requirement proved in the quote run. Neither applied to hosted. |
 
+## Historical live acceptance: reuse, don't repeat
+
+[Operator attestation in SOF-66](https://linear.app/eproo/issue/SOF-66#comment-74aa307f-6fe1-4d2a-85d5-df37df8b33e6) already records historical hands-on pass for the 2–3-person cohort, pause/resume, exact initial send count, restart without duplicate, supplier acceptance/refusal, changed route and staff intervention. These claims are **historical operator-attested**, not current SHA proof or permission to send again. Do not repeat them simply to fill links. The actual gaps are evidence signoff for replay (AC-10), separately authorized and targeted real opt-out (AC-09), automatic honest partial/no-offer outcome (AC-11), controlled rollback (AC-12), and normal inbox after rollback (AC-13), plus any explicitly changed behavior. Overnight draft persistence is not the automatic partial terminal outcome.
+
+The underlying task-organization work is already merged into the development branch through PR #15 and the merged no-send TEST1 acceptance passed. Historical PR #13 and #14 now show merged as part of that history, not independent deploys. Keep first-cutover signoff [SOF-23](https://linear.app/eproo/issue/SOF-23) separate from local/scheduler/coverage evidence before the internal cohort.
+
 ## Recommended next decision
 
 1. Review the 47-column scheduler proposal as an additive change and the reply-only `coverage_regions.status` grant separately. Confirm actual target-environment baseline and recovery/rollback readiness before any environment application.
