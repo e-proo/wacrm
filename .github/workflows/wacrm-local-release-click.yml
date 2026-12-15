@@ -171,9 +171,11 @@ jobs:
               const url=new URL(route.request().url()).origin
               return url===root||url===api.origin ? route.continue() : route.abort()
             })
-            stage='check authenticated browser session'
-            const check=await ctx.request.get(root+'/api/agent-tasks',{timeout:60000})
-            assert(check.status()===200,'BROWSER_OWNER_HTTP_'+check.status())
+            stage='verify signed-in owner sees waiting on the actual release route'
+            const check=await ctx.request.get(root+'/api/agent-tasks/outreach-suppression/release?contactId='+contact,{timeout:60000})
+            assert(check.status()===200,'RELEASE_READ_HTTP_'+check.status())
+            assert((await check.json()).state==='waiting','RELEASE_ROUTE_NOT_WAITING')
+            console.log('Signed-in release route returned waiting PASS')
             stage='open the synthetic contact card'
             const page=await ctx.newPage()
             await page.goto(root+'/contacts',{timeout:60000,waitUntil:'domcontentloaded'})
