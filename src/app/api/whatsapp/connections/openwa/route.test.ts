@@ -175,7 +175,10 @@ describe('OW-13 admin-only emergency stop visibility', () => {
         { id: 'conn-2', provider: 'openwa', display_name: null, phone_identity: null, status: 'ready', has_session: false, engine: null, gateway_base_url: null, webhook_url: null, outbound_review: { unreviewed_count: 0, reviewed_uncertain_count: 0 }, guardrail: { manual_paused: true, pilot_enabled: true } },
         { id: 'conn-3', provider: 'openwa', display_name: null, phone_identity: null, status: 'ready', has_session: false, engine: null, gateway_base_url: null, webhook_url: null, outbound_review: { unreviewed_count: 0, reviewed_uncertain_count: 0 }, guardrail: { manual_paused: true, pilot_enabled: true } },
       ],
-      gateway_settings: { rotation_allowed: process.env.NEXT_PUBLIC_SUPABASE_URL === 'https://pqirsnfupofhulmewakq.supabase.co' },
+      gateway_settings: {
+        rotation_allowed: process.env.NEXT_PUBLIC_SUPABASE_URL === 'https://pqirsnfupofhulmewakq.supabase.co',
+        custom_webhook_allowed: process.env.NEXT_PUBLIC_SUPABASE_URL === 'https://pqirsnfupofhulmewakq.supabase.co',
+      },
       pilot: { enforced: process.env.OPENWA_PILOT_MODE === 'enforce' ||
           process.env.NEXT_PUBLIC_SUPABASE_URL === 'https://pqirsnfupofhulmewakq.supabase.co',
         devMode: process.env.NEXT_PUBLIC_SUPABASE_URL === 'https://pqirsnfupofhulmewakq.supabase.co',
