@@ -4,7 +4,7 @@ import { NextResponse } from 'next/server'
 import { encrypt } from '@/lib/whatsapp/encryption'
 import { OpenWAClient, validateOpenWABaseUrl, validateOpenWAWebhookUrl } from '@/lib/whatsapp/transport/openwa/client'
 import { isOpenWATestProject } from '@/lib/whatsapp/transport/guardrails'
-import { canRotateOpenWAGateway } from '@/lib/whatsapp/transport/openwa/environment'
+import { canRotateOpenWAGateway, getTest1OpenWAWebhookUrl, isOpenWATest1Project } from '@/lib/whatsapp/transport/openwa/environment'
 import { resolveOpenWAClient } from '@/lib/whatsapp/transport/openwa/credentials'
 
 import { requireOpenWASessionAdmin } from '@/lib/whatsapp/transport/openwa/session-auth'
@@ -98,14 +98,22 @@ export async function POST(request: Request, context: Context) {
     if (body.action === 'configure_webhook') {
       stage = 'webhook_url'
       const supplied = body.webhook_url !== undefined
-      if (supplied && !isOpenWATestProject()) {
+      const isTest1 = isOpenWATest1Project()
+      const test1Url = getTest1OpenWAWebhookUrl()
+      if (isTest1 && !test1Url) {
+        throw new WhatsAppTransportError('connection_restricted', 'Configure the public WACRM TEST1 webhook URL before syncing')
+      }
+      if (supplied && !isOpenWATestProject() && !test1Url) {
         throw new WhatsAppTransportError('connection_restricted', 'Custom webhook URLs are editable on TEST only')
       }
       const requested = typeof body.webhook_url === 'string' ? body.webhook_url.trim() : ''
       if (supplied) {
         if (!requested) throw new WhatsAppTransportError('invalid_request', 'Enter a public HTTPS WACRM webhook URL')
         // The callback receives customer data; it must be a valid WACRM route.
-        validateOpenWAWebhookUrl(requested)
+        const validated = validateOpenWAWebhookUrl(requested)
+        if (test1Url && validated.href !== test1Url) {
+          throw new WhatsAppTransportError('invalid_request', 'The webhook must match the configured WACRM TEST1 URL')
+        }
       }
       stage = 'session_lookup'
       const { data: connection, error: connectionError } = await adminDb.from('whatsapp_connections')
@@ -117,9 +125,11 @@ export async function POST(request: Request, context: Context) {
 
       stage = 'credentials'
       const { credentials, client } = await resolveOpenWAClient(adminDb, accountId, connectionId)
-      const webhookUrl = requested || credentials.webhookUrl || process.env.OPENWA_WEBHOOK_URL?.trim() || ''
+      const webhookUrl = test1Url || requested || credentials.webhookUrl || process.env.OPENWA_WEBHOOK_URL?.trim() || ''
       if (!webhookUrl) throw new WhatsAppTransportError('invalid_request', 'Configure a public WACRM webhook URL first')
       validateOpenWAWebhookUrl(webhookUrl)
+      const previous = test1Url ? process.env.WACRM_TEST1_OPENWA_PREVIOUS_WEBHOOK_URL?.trim() : null
+      if (previous) validateOpenWAWebhookUrl(previous)
       const secret = credentials.webhookSecret ?? randomBytes(32).toString('hex')
       if (!credentials.webhookSecret) {
         // Persist HMAC signing key before enabling provider delivery.
@@ -131,8 +141,14 @@ export async function POST(request: Request, context: Context) {
       stage = 'gateway_registration'
       // This updates a unique existing WACRM callback IN PLACE and verifies
       // OpenWA's list after the PUT/POST; it never silently creates duplicates.
-      await client.configureWebhook(connection.session_id, webhookUrl, secret, connectionId)
-      if (supplied) {
+      if (test1Url) {
+        await client.configureWebhook(connection.session_id, webhookUrl, secret, connectionId, {
+          expectedCurrentUrl: previous || null,
+        })
+      } else {
+        await client.configureWebhook(connection.session_id, webhookUrl, secret, connectionId)
+      }
+      if (supplied || test1Url) {
         stage = 'save_verified_url'
         const { data: saved, error: saveError } = await adminDb.from('whatsapp_connection_credentials')
           .update({ webhook_url: webhookUrl })
