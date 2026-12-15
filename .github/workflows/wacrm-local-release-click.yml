@@ -120,7 +120,7 @@ jobs:
               throw Error('LOCAL_SQL_FAILED')
             }
           }
-          let stage='install reviewed candidate files', server, browser
+          let stage='install reviewed candidate files', server, browser, watchdog
           try {
             execFileSync('psql',[...args,'--single-transaction',
             '-f', 'plans/sof-104/account-outbound-cutover-candidate.sql',
@@ -258,12 +258,39 @@ jobs:
             await page.getByRole('button',{name:'Check again',exact:true}).click({timeout:20000})
             await button.waitFor({state:'visible',timeout:25000})
             console.log('Eligible release button is visible PASS')
-            stage='click the live button'
-            const [released]=await Promise.all([page.waitForResponse(r=>new URL(r.url()).pathname==='/api/agent-tasks/outreach-suppression/release' && r.request().method()==='POST',{timeout:60000}),button.click({timeout:20000})])
+            stage='dispatch the actual browser click'
+            const releasePath='/api/agent-tasks/outreach-suppression/release'
+            const isRelease=(request)=>new URL(request.url()).pathname===releasePath&&request.method()==='POST'
+            let sawPost=false, sawResponse=false, clickDone=false
+            page.on('request',request=>{
+              if(isRelease(request)){sawPost=true;console.log('Browser sent release POST')}
+            })
+            page.on('response',response=>{
+              if(isRelease(response.request())){sawResponse=true;console.log('Browser received release POST HTTP '+response.status())}
+            })
+            page.on('requestfailed',request=>{
+              if(isRelease(request))console.log('Release POST connection did not complete')
+            })
+            watchdog=setTimeout(()=>{
+              console.error('Release click watchdog: click='+clickDone+', POST='+sawPost+', response='+sawResponse)
+              if(server)try{process.kill(-server.pid,'SIGTERM')}catch{}
+              process.exit(124)
+            },35000);
+            const response=page.waitForResponse(r=>isRelease(r.request()),{timeout:26000}).catch(()=>null)
+            console.log('About to click the eligible release button')
+            await button.click({timeout:12000,noWaitAfter:true})
+            clickDone=true
+            console.log('Browser click dispatched')
+            stage='wait for the real release POST response'
+            const released=await response
+            assert(released,sawPost?'RELEASE_POST_NO_RESPONSE':'RELEASE_POST_NOT_SENT')
+            stage='read the release POST body'
             const body=await released.json()
             assert(released.status()===200&&body.released===true&&body.replayed===false,'ACTUAL_CLICK_HTTP_'+released.status())
+            stage='verify the visible new-only confirmation'
             await page.getByText('New messages only are allowed. Nothing was sent and the previous queue was not resumed.',{exact:true}).waitFor({timeout:60000})
             assert(await button.count()===0,'RELEASE_BUTTON_STILL_PRESENT')
+            clearTimeout(watchdog)
             stage='confirm database receipt and absence of any sending'
             const outcome=sql(`
               select (select count(*) from wacrm_internal.sof115_release_receipts where contact_id='${contact}')
@@ -279,6 +306,7 @@ jobs:
             console.error('Local release acceptance failed at '+stage+': '+code)
             process.exitCode=1
           }finally{
+            clearTimeout(watchdog)
             if(browser)await Promise.race([browser.close().catch(()=>{}),new Promise(resolve=>setTimeout(resolve,4000))])
             if(server)try{process.kill(-server.pid,'SIGTERM')}catch{}
           }
