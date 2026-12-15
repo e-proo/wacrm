@@ -16,7 +16,7 @@ const rpc=vi.fn()
 const db={rpc} as unknown as SupabaseClient
 beforeEach(()=>{
   vi.resetAllMocks();vi.stubEnv('WACRM_TEST_NORMAL_TASK_POLICY','true');vi.stubEnv('WACRM_W07_TEST_GATE_MODE','enforce')
-  stubs.test.mockReturnValue(true);stubs.scope.mockResolvedValue(scope)
+  vi.stubEnv('WACRM_SOF115_TASK_FINAL_FENCE_REVIEW','');stubs.test.mockReturnValue(true);stubs.scope.mockResolvedValue(scope)
 })
 afterEach(()=>vi.unstubAllEnvs())
 describe('SOF-103 versioned execution selection and final fence',()=>{
@@ -49,6 +49,23 @@ describe('SOF-103 versioned execution selection and final fence',()=>{
       ...scope,p_run:'run',p_reservation:'reservation',p_worker:'worker',p_conversation:'conversation',
     })
     expect(JSON.stringify(rpc.mock.calls)).not.toContain('@lid')
+  })
+  it.each(['suppressed','recipient_consent_unavailable','account_outbound_disabled','w07_session_not_enabled'])(
+    'keeps %s terminal and proven unsent at the review RPC',async denial=>{
+      vi.stubEnv('WACRM_SOF115_TASK_FINAL_FENCE_REVIEW','true')
+      rpc.mockResolvedValue({data:denial,error:null})
+      await expect(beginNormalTestDispatch(db,input)).rejects.toMatchObject({providerDispatchAttempted:false,denialReason:denial})
+      expect(rpc).toHaveBeenCalledExactlyOnceWith('begin_sof115_normal_agent_task_text_dispatch_v1',{
+        ...scope,p_run:'run',p_reservation:'reservation',p_worker:'worker',p_conversation:'conversation',
+      })
+    },
+  )
+  it('does not fall back from the review RPC on an unknown committed outcome',async()=>{
+    vi.stubEnv('WACRM_SOF115_TASK_FINAL_FENCE_REVIEW','true')
+    rpc.mockResolvedValue({data:null,error:Error('unknown outcome')})
+    await expect(beginNormalTestDispatch(db,input)).rejects.toThrow('normal_test_dispatch_state_unconfirmed')
+    expect(rpc).toHaveBeenCalledTimes(1)
+    expect(rpc.mock.calls[0][0]).toBe('begin_sof115_normal_agent_task_text_dispatch_v1')
   })
   it('blocks revoked or mismatched identity before provider dispatch',async()=>{
     rpc.mockResolvedValueOnce({data:'recipient_consent_revoked',error:null})

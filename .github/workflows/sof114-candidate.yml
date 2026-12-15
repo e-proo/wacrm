@@ -199,6 +199,10 @@ jobs:
           set -euo pipefail
           db='postgresql://postgres:postgres@127.0.0.1:54322/postgres'
           psql -X -v ON_ERROR_STOP=1 "$db" -f plans/sof-115/outreach-release-smoke.sql
+      - name: SOF-115 bounded Task final dispatch veto (rollback only)
+        if: hashFiles('plans/sof-115/task-final-fence-smoke.sh') != ''
+        shell: bash
+        run: bash plans/sof-115/task-final-fence-smoke.sh
       - name: Pinned SOF-103 and SOF-104 SQL integration (loopback only)
         shell: bash
         run: bash plans/sof-114/integrated-sql-verification.sh

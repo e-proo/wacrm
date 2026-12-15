@@ -32,7 +32,11 @@ export async function beginNormalTestDispatch(db:SupabaseClient,input:FrozenTask
   if(typeof scope==='string')throw new OpenWAPreDispatchDenied(scope,scope)
   // A failed/unknown response to a one-shot transaction cannot prove that the
   // marker was not committed. Keep the delivery in reconciliation, never retry.
-  const {data,error}=await db.rpc('begin_normal_test_agent_task_dispatch_v1',{
+  // The candidate adds a veto only on this already-bounded Normal TEST text
+  // callback. No fallback to the prior RPC if the new RPC is absent or fails.
+  const fence = process.env.WACRM_SOF115_TASK_FINAL_FENCE_REVIEW === 'true'
+    ? 'begin_sof115_normal_agent_task_text_dispatch_v1' : 'begin_normal_test_agent_task_dispatch_v1'
+  const {data,error}=await db.rpc(fence,{
     ...scope,p_run:input.runId,p_reservation:input.reservationId,p_worker:input.workerId,
     p_conversation:input.conversationId,
   })
