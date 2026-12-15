@@ -3,44 +3,41 @@ import { canRotateOpenWAGateway, isOpenWATestProject, testWorkerInvocationAllowe
 
 const legacy = 'https://pqirsnfupofhulmewakq.supabase.co'
 const test1 = 'https://lsfrjqeqranzicjdupxt.supabase.co'
+const additional = 'https://another-test.supabase.co'
 
-describe('TEST1 existing OpenWA gateway settings opt-in', () => {
-  it('preserves legacy TEST behavior and does not widen the legacy gate', () => {
-    expect(canRotateOpenWAGateway(legacy, 'off')).toBe(true)
-    expect(isOpenWATestProject(legacy)).toBe(true)
-    expect(isOpenWATestProject(test1, 'off')).toBe(false)
+describe('shared TEST environment', () => {
+  it('recognizes existing TEST databases with no extra setting and registers additional projects once', () => {
+    expect(isOpenWATestProject(legacy, '')).toBe(true)
+    expect(isOpenWATestProject(test1, '')).toBe(true)
+    expect(isOpenWATestProject(additional, '')).toBe(false)
+    expect(isOpenWATestProject(additional, ` https://other-test.supabase.co, ${additional}/ `)).toBe(true)
+    expect(isOpenWATestProject('https://production.supabase.co', additional)).toBe(false)
   })
-  it('admits TEST1 only by explicit opt-in', () => {
+
+  it('preserves existing legacy gateway behavior; newer tests require the generic opt-in', () => {
+    expect(canRotateOpenWAGateway(legacy, 'off')).toBe(true)
     expect(canRotateOpenWAGateway(test1, 'off')).toBe(false)
     expect(canRotateOpenWAGateway(test1, 'on')).toBe(true)
   })
+
   it.each([
     'http://lsfrjqeqranzicjdupxt.supabase.co',
     'https://lsfrjqeqranzicjdupxt.supabase.co:442',
     'https://lsfrjqeqranzicjdupxt.supabase.co.example.com',
     'https://user@lsfrjqeqranzicjdupxt.supabase.co',
-    'https://production.supabase.co',
+    'https://lsfrjqeqranzicjdupxt.supabase.co/path',
+    'https://lsfrjqeqranzicjdupxt.supabase.co/?',
+    'https://*.supabase.co',
     'not a URL',
-  ])('does not allow %s', (url) => {
+  ])('never admits malformed or ambiguous target %s', (url) => {
+    expect(isOpenWATestProject(url, url)).toBe(false)
     expect(canRotateOpenWAGateway(url, 'on')).toBe(false)
   })
-})
 
-
-describe('TEST1 runtime parity boundary', () => {
-  it('recognizes only the two verified hosts and requires the new TEST1 setting', () => {
-    expect(isOpenWATestProject(legacy, 'off')).toBe(true)
-    expect(isOpenWATestProject(test1, 'off')).toBe(false)
-    expect(isOpenWATestProject(test1, 'on')).toBe(true)
-    expect(isOpenWATestProject('https://lsfrjqeqranzicjdupxt.supabase.co.example.net', 'on')).toBe(false)
-    expect(isOpenWATestProject('https://user@lsfrjqeqranzicjdupxt.supabase.co', 'on')).toBe(false)
-    expect(isOpenWATestProject('https://production.supabase.co', 'on')).toBe(false)
-    expect(canRotateOpenWAGateway(test1, 'off')).toBe(false)
-  })
-
-  it('keeps TEST1 workers separately guarded', () => {
-    const env = {NODE_ENV:'test' as const, NEXT_PUBLIC_SUPABASE_URL:test1, WACRM_TEST1_RUNTIME:'on'}
+  it.each([test1, additional])('preserves worker acknowledgement for nonlegacy TEST %s', (url) => {
+    const env = { NEXT_PUBLIC_SUPABASE_URL: url, WACRM_TEST_SUPABASE_URLS: additional }
     expect(testWorkerInvocationAllowed(env)).toBe(false)
-    expect(testWorkerInvocationAllowed({...env, WACRM_TEST_WORKERS_ACK:'I_ACCEPT_TEST_WHATSAPP_SENDS'})).toBe(true)
+    expect(testWorkerInvocationAllowed({ ...env, WACRM_TEST_WORKERS_ACK: 'I_ACCEPT_TEST_WHATSAPP_SENDS' })).toBe(true)
+    expect(testWorkerInvocationAllowed({ ...env, NEXT_PUBLIC_SUPABASE_URL: 'https://production.supabase.co', WACRM_TEST_WORKERS_ACK: 'I_ACCEPT_TEST_WHATSAPP_SENDS' })).toBe(false)
   })
 })

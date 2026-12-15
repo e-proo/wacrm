@@ -1,7 +1,6 @@
 /** Authenticated bounded TEST-only durable broadcast worker tick. */
 import { timingSafeEqual } from 'node:crypto'
 import { NextResponse } from 'next/server'
-import { isOpenWATestProject } from '@/lib/whatsapp/transport/guardrails'
 import { processBroadcastDeliveryTick } from '@/lib/whatsapp/broadcast-worker'
 
 import { testWorkerInvocationAllowed } from '@/lib/whatsapp/transport/openwa/environment'
@@ -17,7 +16,7 @@ function authorized(value: string | null, secret: string): boolean {
 export async function POST(request: Request) {
   // Intentional fail-closed rollout gate: Production delivery needs a
   // separately approved scheduler and live-acceptance evidence.
-  if (!isOpenWATestProject() || !testWorkerInvocationAllowed()) return NextResponse.json({ error: 'TEST only' }, { status: 403, headers })
+  if (!testWorkerInvocationAllowed()) return NextResponse.json({ error: 'TEST only' }, { status: 403, headers })
   const secret = process.env.CRON_SECRET
   if (!secret) return NextResponse.json({ error: 'Worker secret not configured' }, { status: 503, headers })
   if (!authorized(request.headers.get('authorization'), secret)) {

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   requireAgentCapability: vi.fn(),
@@ -23,6 +23,7 @@ vi.mock('@/lib/rate-limit', () => ({
   RATE_LIMITS: { adminAction: {} },
 }))
 
+import { isOpenWATestProject } from '@/lib/whatsapp/transport/openwa/environment'
 import { PATCH, DELETE } from './route'
 
 const accountId = '11111111-1111-4111-8111-111111111111'
@@ -56,6 +57,8 @@ beforeEach(() => {
     },
   }))
 })
+
+afterEach(() => vi.unstubAllEnvs())
 
 describe('SCH-2 tenant-scoped, no-surprise scheduler controls', () => {
   it('pauses using account-scoped existing RPC without touching WhatsApp', async () => {
@@ -102,6 +105,21 @@ describe('SCH-2 tenant-scoped, no-surprise scheduler controls', () => {
     expect(mocks.rpc).toHaveBeenCalledWith('set_reviewed_agent_task_trigger_status',
       expect.objectContaining({ p_account_id: accountId, p_status: 'enabled' }))
     delete process.env.WACRM_AGENT_TASK_SCHEDULING_ENABLE_TEST
+  })
+
+  it.each([
+    ['https://pqirsnfupofhulmewakq.supabase.co', '1', 200],
+    ['https://lsfrjqeqranzicjdupxt.supabase.co', '1', 200],
+    ['https://another-test.supabase.co', '1', 200],
+    ['https://lsfrjqeqranzicjdupxt.supabase.co', '0', 409],
+    ['https://production.supabase.co', '1', 409],
+  ])('honors the same scheduling setting on %s with value %s', async (url, flag, expected) => {
+    vi.stubEnv('WACRM_TEST_SUPABASE_URLS', 'https://another-test.supabase.co')
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', url)
+    vi.stubEnv('WACRM_AGENT_TASK_SCHEDULING_ENABLE_TEST', flag)
+    mocks.isOpenWATestProject.mockImplementation(() => isOpenWATestProject())
+    expect((await patch({ status: 'enabled', confirmEnable: true })).status).toBe(expected)
+    expect(mocks.rpc).toHaveBeenCalledTimes(expected === 200 ? 1 : 0)
   })
 
   it('rejects a foreign trigger before any privileged RPC', async () => {

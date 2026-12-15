@@ -1,6 +1,5 @@
 import { timingSafeEqual } from 'node:crypto'
 import { NextResponse } from 'next/server'
-import { isOpenWATestProject } from '@/lib/whatsapp/transport/guardrails'
 import { processAgentTaskTriggerQueue } from '@/lib/ai/tasks/trigger-worker'
 import { processAgentTaskQueue } from '@/lib/ai/tasks/orchestrator'
 import { processAgentTaskOutboundRunQueue } from '@/lib/ai/tasks/outbound-worker'
@@ -26,7 +25,7 @@ function authorized(value: string | null, secret: string): boolean {
  * policy, recipient Pilot admission, reservations and reconciliation.
  */
 export async function POST(request: Request) {
-  if (!isOpenWATestProject() || !testWorkerInvocationAllowed()) {
+  if (!testWorkerInvocationAllowed()) {
     return NextResponse.json({error:'TEST only'}, {status:403,headers})
   }
   const secret = process.env.CRON_SECRET

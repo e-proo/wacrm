@@ -40,7 +40,7 @@ const CONNECTION = '11111111-2222-4333-8444-555555555555'
 const ACCOUNT = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 const URL = 'https://pqirsnfupofhulmewakq.supabase.co'
 const OLD_URL = process.env.NEXT_PUBLIC_SUPABASE_URL
-const OPT_IN = 'WACRM_TEST1_OPENWA_GATEWAY_EDIT'
+const OPT_IN = 'WACRM_TEST_OPENWA_GATEWAY_EDIT'
 const OLD_OPT_IN = process.env[OPT_IN]
 
 function context() { return { params: Promise.resolve({ connectionId: CONNECTION }) } }

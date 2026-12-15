@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { isPinnedTestProject, validateEnvironment, JOBS } from './selfhost-test-scheduler.mjs'
+import { validateEnvironment, JOBS } from './selfhost-test-scheduler.mjs'
+import { isTestSupabaseUrl } from './test-environment.mjs'
 import { shouldRunDevTaskWorker, shouldRunDevBroadcastWorker, shouldRunDevOpenWADeferredWorker } from './dev-agent-task-config.mjs'
 
 const testEnv = {
@@ -12,7 +13,7 @@ const testEnv = {
 }
 
 test('only exact TEST project is accepted', () => {
-  assert.equal(isPinnedTestProject(testEnv.NEXT_PUBLIC_SUPABASE_URL), true)
+  assert.equal(isTestSupabaseUrl(testEnv.NEXT_PUBLIC_SUPABASE_URL), true)
   for (const bad of [
     'http://pqirsnfupofhulmewakq.supabase.co',
     'https://pqirsnfupofhulmewakq.supabase.co.evil.test',
@@ -20,7 +21,7 @@ test('only exact TEST project is accepted', () => {
     'https://pqirsnfupofhulmewakq.supabase.co/path',
     'https://pqirsnfupofhulmewakq.supabase.co?redirect=1',
     'invalid',
-  ]) assert.equal(isPinnedTestProject(bad), false)
+  ]) assert.equal(isTestSupabaseUrl(bad), false)
 })
 
 test('requires deliberate acknowledgement and strong secrets', () => {
@@ -47,20 +48,23 @@ test('self-host TEST scheduler restarts after VPS restart without exposing a net
   assert.match(compose, /restart: unless-stopped/)
   assert.doesNotMatch(compose, /(?:^|\n)\s+ports:/)
   assert.match(compose, /\.env\.worker/)
+  assert.match(compose, /target: \/worker\/test-environment\.mjs/)
 })
 
 
-test('TEST1 profile never starts development workers by default or without acknowledgement', () => {
-  const url = 'https://lsfrjqeqranzicjdupxt.supabase.co'
-  const env = { ...testEnv, NEXT_PUBLIC_SUPABASE_URL: url, WACRM_TEST1_RUNTIME: 'on' }
-  assert.throws(() => validateEnvironment({ ...env, WACRM_TEST1_RUNTIME: '' }))
-  assert.throws(() => validateEnvironment({ ...env, WACRM_TEST_WORKERS_ACK: '' }))
-  assert.doesNotThrow(() => validateEnvironment(env))
-  const options = { nodeEnv: 'development', supabaseUrl: url, test1Runtime:'on', workerAck: testEnv.WACRM_TEST_WORKERS_ACK }
-  for (const shouldRun of [shouldRunDevTaskWorker, shouldRunDevBroadcastWorker, shouldRunDevOpenWADeferredWorker]) {
-    assert.equal(shouldRun(options), false)
-    assert.equal(shouldRun({ ...options, workerAck: '', mode: 'on' }), false)
-    assert.equal(shouldRun({ ...options, mode: 'on' }), true)
-    assert.equal(shouldRun({ ...options, mode: 'on', supabaseUrl: 'https://production.supabase.co' }), false)
+test('all development workers require the same explicit flags on any registered TEST', () => {
+  const additional = 'https://another-test.supabase.co'
+  for (const url of [testEnv.NEXT_PUBLIC_SUPABASE_URL, 'https://lsfrjqeqranzicjdupxt.supabase.co', additional]) {
+    const env = { ...testEnv, NEXT_PUBLIC_SUPABASE_URL: url, WACRM_TEST_SUPABASE_URLS: additional }
+    assert.throws(() => validateEnvironment({ ...env, WACRM_TEST_WORKERS_ACK: '' }))
+    assert.doesNotThrow(() => validateEnvironment(env))
+    const options = { nodeEnv: 'development', supabaseUrl: url, testSupabaseUrls: additional, workerAck: testEnv.WACRM_TEST_WORKERS_ACK }
+    for (const shouldRun of [shouldRunDevTaskWorker, shouldRunDevBroadcastWorker, shouldRunDevOpenWADeferredWorker]) {
+      assert.equal(shouldRun(options), false)
+      assert.equal(shouldRun({ ...options, workerAck: '', mode: 'on' }), false)
+      assert.equal(shouldRun({ ...options, mode: 'on' }), true)
+      assert.equal(shouldRun({ ...options, mode: 'on', supabaseUrl: 'https://production.supabase.co' }), false)
+    }
   }
+  assert.throws(() => validateEnvironment({ ...testEnv, NEXT_PUBLIC_SUPABASE_URL: additional }))
 })

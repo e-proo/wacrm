@@ -97,9 +97,10 @@ describe('W07-04 fail-closed outbound operational gate', () => {
     expect(x.from).not.toHaveBeenCalled()
   })
 
-  it('always verifies W07 on TEST1 instead of inheriting the legacy carve-out', async () => {
-    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://lsfrjqeqranzicjdupxt.supabase.co')
-    vi.stubEnv('WACRM_TEST1_RUNTIME', 'on')
+  it.each(['https://lsfrjqeqranzicjdupxt.supabase.co', 'https://another-test.supabase.co'])(
+    'always verifies W07 on %s instead of inheriting the legacy carve-out', async (url) => {
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', url)
+    vi.stubEnv('WACRM_TEST_SUPABASE_URLS', 'https://another-test.supabase.co')
     const x = setup({ policy: null })
     expect(openWAOperationalGateMode()).toBe('enforce_test')
     await denied(x.db, 'operational_policy_not_approved')

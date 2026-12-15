@@ -1,5 +1,5 @@
 import { isOpenWATestProject } from '@/lib/whatsapp/transport/guardrails'
-import { isOpenWATest1Project } from '@/lib/whatsapp/transport/openwa/environment'
+import { isAdditionalOpenWATestProject } from '@/lib/whatsapp/transport/openwa/environment'
 import { supabaseAdmin } from '../admin-client'
 
 /**
@@ -17,5 +17,5 @@ export async function isTestAgentTaskWorkerEnabled(
     .eq('account_id', accountId)
     .maybeSingle()
   if (error) throw error
-  return isOpenWATest1Project() ? data?.task_worker_enabled === true : data?.task_worker_enabled !== false
+  return isAdditionalOpenWATestProject() ? data?.task_worker_enabled === true : data?.task_worker_enabled !== false
 }

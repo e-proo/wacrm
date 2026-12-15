@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server'
 import { requireAgentCapability, toErrorResponse } from '@/lib/auth/account'
 import { supabaseAdmin } from '@/lib/ai/admin-client'
 import { isOpenWATestProject } from '@/lib/whatsapp/transport/guardrails'
-import { isOpenWATest1Project } from '@/lib/whatsapp/transport/openwa/environment'
+import { isAdditionalOpenWATestProject } from '@/lib/whatsapp/transport/openwa/environment'
 import { evaluateSchedulerPulse } from '@/lib/ai/tasks/scheduler-health'
 import { evaluateAccountTaskReadiness } from '@/lib/ai/tasks/task-readiness'
 import { projectScheduleObservation } from '@/lib/ai/tasks/operations-summary'
@@ -49,7 +49,7 @@ async function status(accountId: string) {
   const observed = (value: unknown) => typeof value === 'boolean' ? value : null
   return {
     // Preserve the historic control behavior; do not present it as observed policy.
-    enabled: isOpenWATest1Project() ? policy?.task_worker_enabled === true : policy?.task_worker_enabled !== false,
+    enabled: isAdditionalOpenWATestProject() ? policy?.task_worker_enabled === true : policy?.task_worker_enabled !== false,
     scheduler,
     accountReadiness: evaluateAccountTaskReadiness({
       pulse: scheduler,

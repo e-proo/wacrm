@@ -4,7 +4,7 @@ import { NextResponse } from 'next/server'
 import { encrypt } from '@/lib/whatsapp/encryption'
 import { OpenWAClient, validateOpenWABaseUrl, validateOpenWAWebhookUrl } from '@/lib/whatsapp/transport/openwa/client'
 import { isOpenWATestProject } from '@/lib/whatsapp/transport/guardrails'
-import { canEditTest1OpenWAWebhook, canRotateOpenWAGateway, getTest1OpenWAWebhookUrl, isLegacyOpenWATestProject, isOpenWATest1Project, resolveTest1OpenWAWebhookDestination } from '@/lib/whatsapp/transport/openwa/environment'
+import { canEditReviewedTestOpenWAWebhook, canRotateOpenWAGateway, getTestOpenWAWebhookUrl, isLegacyOpenWATestProject, isAdditionalOpenWATestProject, resolveTestOpenWAWebhookDestination } from '@/lib/whatsapp/transport/openwa/environment'
 import { resolveOpenWAClient } from '@/lib/whatsapp/transport/openwa/credentials'
 
 import { requireOpenWASessionAdmin } from '@/lib/whatsapp/transport/openwa/session-auth'
@@ -99,14 +99,14 @@ export async function POST(request: Request, context: Context) {
       stage = 'webhook_url'
       const inspect = body.action === 'inspect_webhook'
       const supplied = body.webhook_url !== undefined
-      const isTest1 = isOpenWATest1Project()
-      const canEditTest1 = canEditTest1OpenWAWebhook()
-      const pinnedTest1Url = getTest1OpenWAWebhookUrl()
-      const explicit = isTest1 && Object.hasOwn(body, 'expected_current_webhook_url')
-      if ((isTest1 || inspect) && !canEditTest1) {
-        throw new WhatsAppTransportError('connection_restricted', 'TEST1 webhook editing is not enabled')
+      const canEditReviewedWebhook = canEditReviewedTestOpenWAWebhook()
+      const requiresReviewedWebhook = isAdditionalOpenWATestProject() || canEditReviewedWebhook
+      const pinnedTestUrl = getTestOpenWAWebhookUrl()
+      const explicit = requiresReviewedWebhook && Object.hasOwn(body, 'expected_current_webhook_url')
+      if ((requiresReviewedWebhook || inspect) && !canEditReviewedWebhook) {
+        throw new WhatsAppTransportError('connection_restricted', 'TEST webhook editing is not enabled')
       }
-      if (supplied && !isLegacyOpenWATestProject() && !canEditTest1) {
+      if (supplied && !isLegacyOpenWATestProject() && !canEditReviewedWebhook) {
         throw new WhatsAppTransportError('connection_restricted', 'Custom webhook URLs are editable on TEST only')
       }
       const requested = typeof body.webhook_url === 'string' ? body.webhook_url.trim() : ''
@@ -124,15 +124,15 @@ export async function POST(request: Request, context: Context) {
       let selected: string | null = null
       if (inspect || explicit) {
         if (!requested) throw new WhatsAppTransportError('invalid_request', 'Enter a public HTTPS WACRM webhook URL')
-        selected = resolveTest1OpenWAWebhookDestination(requested).href
-      } else if (isTest1) {
-        if (!pinnedTest1Url) {
-          throw new WhatsAppTransportError('connection_restricted', 'Review the new TEST1 webhook address before syncing')
+        selected = resolveTestOpenWAWebhookDestination(requested).href
+      } else if (requiresReviewedWebhook) {
+        if (!pinnedTestUrl) {
+          throw new WhatsAppTransportError('connection_restricted', 'Review the new TEST webhook address before syncing')
         }
-        if (supplied && validateOpenWAWebhookUrl(requested).href !== pinnedTest1Url) {
-          throw new WhatsAppTransportError('invalid_request', 'Review the new TEST1 webhook address before syncing')
+        if (supplied && validateOpenWAWebhookUrl(requested).href !== pinnedTestUrl) {
+          throw new WhatsAppTransportError('invalid_request', 'Review the new TEST webhook address before syncing')
         }
-        selected = pinnedTest1Url
+        selected = pinnedTestUrl
       } else if (supplied) {
         validateOpenWAWebhookUrl(requested)
       }
@@ -154,7 +154,7 @@ export async function POST(request: Request, context: Context) {
       const webhookUrl = selected || requested || credentials.webhookUrl || process.env.OPENWA_WEBHOOK_URL?.trim() || ''
       if (!webhookUrl) throw new WhatsAppTransportError('invalid_request', 'Configure a public WACRM webhook URL first')
       validateOpenWAWebhookUrl(webhookUrl)
-      const previous = isTest1 && !explicit ? process.env.WACRM_TEST1_OPENWA_PREVIOUS_WEBHOOK_URL?.trim() : null
+      const previous = requiresReviewedWebhook && !explicit ? process.env.WACRM_TEST_OPENWA_PREVIOUS_WEBHOOK_URL?.trim() : null
       if (previous) validateOpenWAWebhookUrl(previous)
       const secret = credentials.webhookSecret ?? randomBytes(32).toString('hex')
       if (!credentials.webhookSecret) {
@@ -167,7 +167,7 @@ export async function POST(request: Request, context: Context) {
       stage = 'gateway_registration'
       // This updates a unique existing WACRM callback IN PLACE and verifies
       // OpenWA's list after the PUT/POST; it never silently creates duplicates.
-      if (isTest1) {
+      if (requiresReviewedWebhook) {
         await client.configureWebhook(connection.session_id, webhookUrl, secret, connectionId, {
           expectedCurrentUrl: explicit ? expected : previous || null,
           ...(explicit ? { requireExactCurrent: true } : {}),
@@ -175,7 +175,7 @@ export async function POST(request: Request, context: Context) {
       } else {
         await client.configureWebhook(connection.session_id, webhookUrl, secret, connectionId)
       }
-      if (supplied || isTest1) {
+      if (supplied || requiresReviewedWebhook) {
         stage = 'save_verified_url'
         const { data: saved, error: saveError } = await adminDb.from('whatsapp_connection_credentials')
           .update({ webhook_url: webhookUrl })

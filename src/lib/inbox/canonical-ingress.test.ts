@@ -18,6 +18,15 @@ describe('canonical test admission',()=>{
     vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL','https://pqirsnfupofhulmewakq.supabase.co'); expect(canonicalInboxTestMode()).toBe(true)
     vi.stubEnv('WACRM_INBOX_CANONICAL_INGRESS','');expect(canonicalInboxTestMode()).toBe(false)
   })
+  it.each(['https://lsfrjqeqranzicjdupxt.supabase.co','https://another-test.supabase.co'])(
+    'uses the existing ingress flag on %s', url => {
+    vi.stubEnv('WACRM_TEST_SUPABASE_URLS','https://another-test.supabase.co')
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL',url)
+    vi.stubEnv('WACRM_INBOX_CANONICAL_INGRESS','test_only')
+    expect(canonicalInboxTestMode()).toBe(true)
+    vi.stubEnv('WACRM_INBOX_CANONICAL_INGRESS','off')
+    expect(canonicalInboxTestMode()).toBe(false)
+  })
   it.each([{state:'review'},{state:'duplicate',canClaim:false}])('never claims or dispatches duplicate/review',async data=>{
     const f=setup(data);expect(await commitAndClaimCanonicalInbound(f.db,input)).toBeNull();expect(f.rpc).toHaveBeenCalledTimes(1)
   })

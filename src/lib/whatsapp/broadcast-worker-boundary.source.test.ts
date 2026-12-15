@@ -26,7 +26,8 @@ describe('durable broadcast delivery boundary', () => {
   })
   it('keeps worker secret gated and TEST-only', () => {
     const worker = source('../../app/api/internal/whatsapp-broadcast-worker/route.ts')
-    expect(worker).toContain('isOpenWATestProject()')
+    expect(worker).toContain('if (!testWorkerInvocationAllowed())')
+    expect(worker.indexOf('if (!testWorkerInvocationAllowed())')).toBeLessThan(worker.indexOf('await processBroadcastDeliveryTick'))
     expect(worker).toContain('timingSafeEqual')
     expect(worker).toContain('processBroadcastDeliveryTick')
   })

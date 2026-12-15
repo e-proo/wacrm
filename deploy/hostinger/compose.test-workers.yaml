@@ -16,6 +16,10 @@ services:
         source: ../../scripts/selfhost-test-scheduler.mjs
         target: /worker/scheduler.mjs
         read_only: true
+      - type: bind
+        source: ../../scripts/test-environment.mjs
+        target: /worker/test-environment.mjs
+        read_only: true
     command: ['node', '/worker/scheduler.mjs']
     depends_on:
       app:

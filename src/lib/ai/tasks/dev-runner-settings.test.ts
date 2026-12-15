@@ -1,13 +1,17 @@
 import { spawnSync } from 'node:child_process'
 import { describe, expect, it } from 'vitest'
 import {
-  DEV_TASK_TEST_URL, developmentPort, shouldRunDevTaskWorker, shouldRunDevBroadcastWorker,
+  developmentPort, shouldRunDevTaskWorker, shouldRunDevBroadcastWorker,
 } from '../../../../scripts/dev-agent-task-config.mjs'
 
+import { LEGACY_TEST_SUPABASE_URL as DEV_TASK_TEST_URL, TEST_WORKERS_ACK } from '../../../../scripts/test-environment.mjs'
+
 describe('local TEST dev runner safety gate and port', () => {
-  it('starts by default only on pinned TEST and fails closed elsewhere', () => {
-    const params = {nodeEnv:'development',supabaseUrl:DEV_TASK_TEST_URL}
+  it('requires explicit opt-in and acknowledgement, and fails closed elsewhere', () => {
+    const params = {nodeEnv:'development',supabaseUrl:DEV_TASK_TEST_URL,mode:'on',workerAck:TEST_WORKERS_ACK}
     expect(shouldRunDevTaskWorker(params)).toBe(true)
+    expect(shouldRunDevTaskWorker({...params,mode:undefined})).toBe(false)
+    expect(shouldRunDevTaskWorker({...params,workerAck:undefined})).toBe(false)
     expect(shouldRunDevTaskWorker({...params,mode:'off'})).toBe(false)
     expect(shouldRunDevTaskWorker({...params,mode:'unknown'})).toBe(false)
     expect(shouldRunDevTaskWorker({...params,nodeEnv:'production'})).toBe(false)
@@ -15,7 +19,7 @@ describe('local TEST dev runner safety gate and port', () => {
     expect(shouldRunDevTaskWorker({...params,supabaseUrl:DEV_TASK_TEST_URL+'.evil'})).toBe(false)
   })
   it('enables the broadcast worker only on the pinned TEST project', () => {
-    const base = { nodeEnv:'development', supabaseUrl:DEV_TASK_TEST_URL }
+    const base = { nodeEnv:'development', supabaseUrl:DEV_TASK_TEST_URL,mode:'on',workerAck:TEST_WORKERS_ACK }
     expect(shouldRunDevBroadcastWorker(base)).toBe(true)
     expect(shouldRunDevBroadcastWorker({ ...base, mode:'off' })).toBe(false)
     expect(shouldRunDevBroadcastWorker({ ...base, mode:'wrong' })).toBe(false)

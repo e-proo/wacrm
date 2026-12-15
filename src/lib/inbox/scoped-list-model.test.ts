@@ -71,16 +71,21 @@ describe('scoped inbox selection and fetch boundary',()=>{
   expect(scopedInboxEnabled({...env,WACRM_INBOX_READ_API:'off'})).toBe(false)
   expect(scopedInboxEnabled({...env,NEXT_PUBLIC_SUPABASE_URL:'https://prod.example'})).toBe(false)
  })
- it('restores the TEST1 Inbox and read API together without opening actions', () => {
-  const env: NodeJS.ProcessEnv = { NODE_ENV: 'test', NEXT_PUBLIC_SUPABASE_URL: 'https://lsfrjqeqranzicjdupxt.supabase.co', WACRM_TEST1_RUNTIME: 'on' }
+ it.each([
+  'https://pqirsnfupofhulmewakq.supabase.co',
+  'https://lsfrjqeqranzicjdupxt.supabase.co',
+  'https://another-test.supabase.co',
+ ])('uses the same explicit read/UI/write flags for %s', url => {
+  const env = {
+   NEXT_PUBLIC_SUPABASE_URL: url, WACRM_TEST_SUPABASE_URLS:'https://another-test.supabase.co',
+   WACRM_INBOX_READ_API:'test_only', WACRM_INBOX_SCOPED_UI:'test_only',
+  }
   expect(scopedInboxEnabled(env)).toBe(true)
   expect(scopedInboxReadEnabled(env)).toBe(true)
   expect(scopedInboxActionsEnabled(env)).toBe(false)
   expect(scopedInboxActionsEnabled({...env, WACRM_INBOX_ACTIONS:'test_only'})).toBe(true)
-  expect(scopedInboxEnabled({...env, WACRM_TEST1_RUNTIME:'off'})).toBe(false)
-  expect(scopedInboxEnabled({...env, WACRM_INBOX_READ_API:'off'})).toBe(false)
+  expect(scopedInboxEnabled({...env, WACRM_INBOX_READ_API:undefined})).toBe(false)
   expect(scopedInboxEnabled({...env, WACRM_INBOX_SCOPED_UI:'off'})).toBe(false)
   expect(scopedInboxEnabled({...env, NEXT_PUBLIC_SUPABASE_URL:'https://other.supabase.co'})).toBe(false)
  })
-
 })

@@ -282,9 +282,9 @@ describe('OpenWA signed webhook configuration', () => {
 
   function configureTest1(callback: string | undefined = newCallback) {
     vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', test1Project)
-    vi.stubEnv('WACRM_TEST1_OPENWA_GATEWAY_EDIT', 'on')
-    vi.stubEnv('WACRM_TEST1_OPENWA_WEBHOOK_URL', callback)
-    vi.stubEnv('WACRM_TEST1_OPENWA_PREVIOUS_WEBHOOK_URL', undefined)
+    vi.stubEnv('WACRM_TEST_OPENWA_GATEWAY_EDIT', 'on')
+    vi.stubEnv('WACRM_TEST_OPENWA_WEBHOOK_URL', callback)
+    vi.stubEnv('WACRM_TEST_OPENWA_PREVIOUS_WEBHOOK_URL', undefined)
   }
 
   it('does not fall back to legacy defaults when TEST1 is missing its own endpoint', async () => {
@@ -308,7 +308,7 @@ describe('OpenWA signed webhook configuration', () => {
 
   it('requires the configured TEST1 callback, and forwards only the explicitly expected prior address', async () => {
     configureTest1()
-    vi.stubEnv('WACRM_TEST1_OPENWA_PREVIOUS_WEBHOOK_URL', oldCallback)
+    vi.stubEnv('WACRM_TEST_OPENWA_PREVIOUS_WEBHOOK_URL', oldCallback)
     const customRequest = (url: string) => new Request('https://localhost/', {
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ action: 'configure_webhook', webhook_url: url }),
@@ -341,8 +341,11 @@ describe('OpenWA signed webhook configuration', () => {
     expect(dbFrom).not.toHaveBeenCalledWith('whatsapp_connection_credentials')
   })
 
-  it('saves a reviewed fresh Quick Tunnel without changing the configured env or using copied callback as authority', async () => {
+  it.each([test1Project, 'https://another-test.supabase.co'])(
+    'updates a reviewed Quick Tunnel on %s without using copied callback as authority', async (url) => {
     configureTest1()
+    vi.stubEnv('WACRM_TEST_SUPABASE_URLS', 'https://another-test.supabase.co')
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', url)
     const result = await POST(webhookAction({
       action: 'configure_webhook', webhook_url: quickCallback, expected_current_webhook_url: oldCallback,
     }), context())
@@ -350,7 +353,7 @@ describe('OpenWA signed webhook configuration', () => {
     expect(configure).toHaveBeenCalledWith('gateway-session-1', quickCallback, 'existing-server-only-secret',
       CONNECTION, { expectedCurrentUrl: oldCallback, requireExactCurrent: true })
     expect(savedWebhookUrls).toEqual([quickCallback])
-    expect(process.env.WACRM_TEST1_OPENWA_WEBHOOK_URL).toBe(newCallback)
+    expect(process.env.WACRM_TEST_OPENWA_WEBHOOK_URL).toBe(newCallback)
   })
 
   it('cannot inspect TEST1 live URLs from another project or before authentication', async () => {
