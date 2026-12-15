@@ -133,9 +133,35 @@ jobs:
             const login=await auth.auth.signInWithPassword({email,password})
             assert(!login.error&&login.data?.user?.id===user&&jar.size>0,'LOCAL_OWNER_SESSION_FAILED')
             console.log('Local owner session verified')
+            stage='align local read grants and refresh REST schema'
+            // On empty CI only: mirror the authenticated, RLS-protected reads
+            // already present on TEST1. Do not install write or anonymous grants.
+            sql(`
+              do $read_grants$
+              declare table_name text;
+              begin
+                foreach table_name in array array['contacts','profiles','accounts','contact_tags','tags','contact_notes','contact_custom_values','pipelines','deals','conversations'] loop
+                  if not exists(select 1 from pg_class where oid=to_regclass('public.'||table_name) and relrowsecurity)
+                  then raise exception 'local read replay requires RLS: %', table_name; end if;
+                  if not has_table_privilege('authenticated','public.'||table_name,'SELECT') then
+                    execute format('GRANT SELECT ON TABLE public.%I TO authenticated',table_name);
+                  end if;
+                end loop;
+              end $read_grants$;
+              notify pgrst, 'reload schema';
+            `)
             stage='verify owner can read the synthetic contact'
-            const visible=await auth.from('contacts').select('id').eq('id',contact).single()
-            assert(!visible.error&&visible.data?.id===contact,'LOCAL_OWNER_CONTACT_NOT_READABLE')
+            const ownerReads=createClient(api.origin,anon,{global:{headers:{Authorization:'Bearer '+login.data.session.access_token}},auth:{persistSession:false,autoRefreshToken:false}})
+            let visible
+            for(let i=0;i<12;i++){
+              visible=await ownerReads.from('contacts').select('id').eq('id',contact).single()
+              if(!visible.error&&visible.data?.id===contact)break
+              if(!['PGRST002','PGRST205'].includes(visible.error?.code??''))break
+              await new Promise(resolve=>setTimeout(resolve,1000))
+            }
+            const code=/^[A-Z0-9]+$/.test(visible?.error?.code??'')?visible.error.code:'NO_MATCH'
+            assert(!visible?.error&&visible?.data?.id===contact,'LOCAL_OWNER_CONTACT_'+code)
+            console.log('Local owner can read the synthetic contact through ordinary RLS PASS')
             stage='start Chromium with the legitimate local session'
             const {chromium}=createRequire(process.env.RUNNER_TEMP+'/wacrm-local-ui-tools/smoke.cjs')('playwright-core')
             browser=await chromium.launch({executablePath:'/usr/bin/google-chrome',headless:true,args:['--no-sandbox']})
