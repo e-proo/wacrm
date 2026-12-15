@@ -85,6 +85,15 @@ it('SCH-AC-01 and 04: wall-clock once, exactly one settled Coverage V2 task on r
     // Connection and branch guards above apply to every psql call, including DDL.
     sql('DROP EXTENSION IF EXISTS pg_cron,pg_net,http,postgres_fdw,wrappers RESTRICT;')
     expect(sql("SELECT count(*) FROM pg_extension WHERE extname IN ('pg_cron','pg_net','http','postgres_fdw','wrappers')")).toBe('0')
+    const policyAcl=(role: string)=>sql("SELECT has_column_privilege("+q(role)+",'public.ai_runtime_policies','native_tools_enabled','SELECT')::int||':'||has_any_column_privilege("+q(role)+",'public.ai_runtime_policies','UPDATE')::int||':'||has_any_column_privilege("+q(role)+",'public.ai_runtime_policies','INSERT')::int")
+    const priorUserAcl=['anon','authenticated'].map(policyAcl)
+    const priorServiceAcl=policyAcl('service_role')
+    if(priorServiceAcl.startsWith('0:')) {
+      console.info('SCH6 canonical baseline: runtime read columns missing; testing candidate only in this disposable database')
+    }
+    sql(readFileSync('_qa/plans/sof-18/SCH6_COVERAGE_SERVER_READ_CANDIDATE.sql','utf8'))
+    expect(['anon','authenticated'].map(policyAcl)).toEqual(priorUserAcl)
+    expect(policyAcl('service_role')).toBe('1:'+priorServiceAcl.split(':').slice(1).join(':'))
     sql("INSERT INTO auth.users(id,email,raw_user_meta_data) VALUES ("+distinctFixtureId+",'sch6-local@example.test','{\"full_name\":\"SCH6 local\"}');")
     acct = sql('SELECT account_id FROM public.profiles WHERE user_id='+q(own))
     expect(acct).toMatch(/^[0-9a-f-]{36}$/)
