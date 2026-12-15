@@ -1,4 +1,4 @@
-name: WACRM TEST1 browser acceptance (no send)
+name: WACRM merged TEST1 acceptance (no send)
 on:
   push:
     branches: [qa/wacrm-test1-ui-cba8da3]
@@ -17,7 +17,8 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          fetch-depth: 2
+          ref: c6ec9a7d38ca715f42dbd8af2539e1184ad55f6c
+          fetch-depth: 1
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
@@ -25,9 +26,9 @@ jobs:
       - name: Verify exact app checkout and install without secrets
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = 'cba8da3e214e2348b8a6fe973f4f78c64cc031e1'
-          test "$(git diff --name-only 'cba8da3e214e2348b8a6fe973f4f78c64cc031e1' HEAD)" = '.github/workflows/wacrm-test1-ui.yml'
+          test "$(git rev-parse HEAD)" = 'c6ec9a7d38ca715f42dbd8af2539e1184ad55f6c'
           npm ci --no-audit --no-fund
+          npm test -- src/app/api/agent-tasks/submission/route.test.ts src/app/api/agent-tasks/preflight/route.test.ts src/app/api/agent-tasks/triggers/submission/route.test.ts src/lib/ai/tasks/task-draft-workspace.test.ts src/lib/ai/tasks/normal-test-stage.test.ts src/lib/ai/tasks/normal-test-execution.test.ts
           npm install --prefix "$RUNNER_TEMP/wacrm-ui-tools" --no-audit --no-fund --ignore-scripts playwright-core@1.56.1
           command -v google-chrome >/dev/null
       - name: Verify authenticated owner task and schedule catalogs
