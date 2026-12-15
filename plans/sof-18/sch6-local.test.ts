@@ -46,7 +46,7 @@ function enable(id: string) {
 }
 function lineage(ruleId: string, request: string) {
   return JSON.parse(sql("SELECT coalesce(jsonb_agg(jsonb_build_object(" +
-    "'status', f.status,'error',f.last_error,'fire',f.scheduled_for,'ref',t.trigger_ref," +
+    "'status', f.status,'error',coalesce(f.skip_reason,f.last_error),'fire',f.scheduled_for,'ref',t.trigger_ref," +
     "'matches',coalesce(t.task_type='coverage.sourcing' AND t.task_type_version=2 AND t.agent_revision_id="+q(rev)+
     " AND t.task_context->>'coverageRequestId'="+q(request)+" AND t.account_id=f.account_id,false)" +
     ") ORDER BY f.scheduled_for),'[]') FROM public.ai_agent_task_trigger_firings f LEFT JOIN public.ai_agent_tasks t ON t.id=f.task_id WHERE f.trigger_id="+q(ruleId)+";"))
@@ -169,6 +169,7 @@ it('SCH-AC-01 and 04: wall-clock once, exactly one settled Coverage V2 task on r
     const second=new Date(first.getTime()+3600000)
     const recurrenceId=rule(recurrence,'recurring',first.toISOString())
     enable(recurrenceId)
+    vi.useFakeTimers({toFake:['Date']})
     vi.setSystemTime(new Date(first.getTime()+300))
     try {
       expect(await tick()).toMatchObject({materialized:{schedules:1,businessEvents:0},claimed:1,completed:1})
