@@ -109,7 +109,7 @@ it('Coverage V2: ordered two-recipient durable Task, role-safe data boundaries, 
     sql("INSERT INTO auth.users(id,email,raw_user_meta_data) VALUES ("+q(foreignOwner)+",'sch6-foreign@example.test','{}');"+
       "INSERT INTO public.contacts(id,user_id,account_id,phone,name) SELECT "+q(foreignContact)+","+q(foreignOwner)+",account_id,'+12025550122','Synthetic foreign contact' FROM public.profiles WHERE user_id="+q(foreignOwner)+";"+
       "INSERT INTO public.contacts(id,user_id,account_id,phone,name) VALUES ("+[q(supplierB),O,A,"'+12025550120'","'Synthetic supplier B'"].join(',')+");"+
-      "INSERT INTO public.whatsapp_connections(id,account_id,provider,status,provider_external_id) VALUES ("+[q(otherRoute),A,"'meta_cloud'","'connected'","'sch6-fake-alternate-route'"].join(',')+");")
+      "INSERT INTO public.whatsapp_connections(id,account_id,provider,status,session_id) VALUES ("+[q(otherRoute),A,"'openwa'","'ready'","'sch6-fake-alternate-route'"].join(',')+");")
     expect(sql("SELECT count(*) FROM public.coverage_offers WHERE provider_contact_id IN ("+[q(supplierB),q(supplier)].join(',')+")")).toBe('0')
     const input={accountId:acct,coverageRequestId:request,agentId:agent,actorUserId:own,
       approvedRevisionId:rev,whatsappConnectionId:wa,requestedTaskTypeVersion:2 as const,
