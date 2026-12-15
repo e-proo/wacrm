@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: wacrm-coverage-batch-local
+  group: wacrm-sch6-recovery-local
   cancel-in-progress: false
 jobs:
   local-scheduler:
@@ -75,7 +75,7 @@ jobs:
               rc=$?
             fi
             print_start_failure "$rc"
-            if [[ "$attempt" = 1 ]] && { [[ "$rc" = 124 ]] || grep -Eiq '429|timeout|temporary|unexpected EOF|TLS handshake|rate limit|unhealthy|connection reset|service unavailable|net/http' "$log"; }; then
+            if [[ "$attempt" = 1 ]] && { [[ "$rc" = 124 ]] || grep -Eiq '429|timeout|temporary|unexpected EOF|TLS handshake|rate limit|rate exceeded|unhealthy|connection reset|service unavailable|net/http' "$log"; }; then
               echo 'Retrying one transient Docker startup failure (local only)'
               test ! -e supabase/.temp/project-ref && test ! -e supabase/.temp/linked-project.json
               timeout 25s supabase stop --no-backup >/dev/null 2>&1 || true
