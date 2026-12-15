@@ -4,14 +4,19 @@ on:
   workflow_dispatch:
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
-    branches: [main, refactor/service-platform-v2]
+    branches: [main, refactor/service-platform-v2, review/ops-simple-consent-task-integration]
     paths:
+      - 'plans/sof-115/*.sql'
       - 'supabase/**'
+      - 'plans/sof-103/normal-owner-review-candidate.sql'
+      - 'plans/sof-104/**'
       - '.github/workflows/migrations.yml'
   push:
     branches: [main, refactor/service-platform-v2]
     paths:
       - 'supabase/**'
+      - 'plans/sof-103/normal-owner-review-candidate.sql'
+      - 'plans/sof-104/**'
       - '.github/workflows/migrations.yml'
 
 # OW-13 recovery: isolate new migration runs from the old
@@ -27,14 +32,39 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - name: Validate canonical Supabase migration filenames
+        run: bash supabase/ci/check-migration-filenames.sh
       - name: Install the Supabase CLI
         uses: supabase/setup-cli@v1
         with:
           version: 2.113.0
-      - name: Start Postgres
+      - name: Isolate repository link metadata from the disposable CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${GITHUB_ACTIONS:-}" = true
+          test -n "${RUNNER_TEMP:-}" && test -d "$RUNNER_TEMP"
+          if [[ -e supabase/.temp || -L supabase/.temp ]]; then
+            quarantine=$(mktemp -d "$RUNNER_TEMP/migrations-link.XXXXXXXX")
+            mv -- supabase/.temp "$quarantine/"
+          fi
+          test ! -e supabase/.temp/project-ref
+          test ! -e supabase/.temp/linked-project.json
+      - name: Start disposable Postgres
         run: supabase db start
-      - name: Replay every migration from scratch
+      - name: Replay the active baseline from scratch
         run: supabase db reset --local --no-seed
+      - name: Verify SOF-104 incremental upgrade and clean replay (local CI only)
+        if: hashFiles('plans/sof-104/account-outbound-cutover-candidate.sql') != ''
+        run: bash supabase/ci/sof104-account-outbound-cutover-rehearsal.sh
+      - name: Upload review-only SOF-104 migration rehearsal
+        if: hashFiles('sof104-cutover-review/manifest.txt') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: sof104-generated-migration-${{ github.run_id }}
+          path: sof104-cutover-review/
+          if-no-files-found: error
+          retention-days: 3
       - name: INBOX-1 channel foundation shadow schema and tenant safety
         run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/inbox-channel-foundation-smoke.sql
       - name: INBOX-1 verified enrollment and historical evidence smoke
@@ -215,3 +245,15 @@ jobs:
         run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/fx-v2-phase-7-legacy-cleanup-smoke.sql
       - name: Verify Agent Task authenticated RLS isolation
         run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/agent-task-rls-smoke.sql
+      - name: SOF-103 numbered recipient consent migration and rollback-only fixtures
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/sof103-recipient-consent-candidate-smoke.sql
+      - name: SOF-103 installed Migration 246 normal-only reserve claim and dispatch (rollback fixtures)
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/sof103-normal-test-policy-candidate-smoke.sql
+      - name: SOF-103 real two-session consent write races (local CI only)
+        run: bash supabase/ci/sof103-recipient-consent-race.sh
+      - name: SOF-103A/B real two-session W07 dispatch and claim/finalizer races
+        run: bash supabase/ci/sof103-dispatch-finalizer-races.sh
+      - name: SOF-103 owner scope review candidate (no activation, rollback only)
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/sof103-owner-review-candidate-smoke.sql
+      - name: SOF-104 real two-session account cutover and outbound ownership races (local CI only)
+        run: bash supabase/ci/sof104-account-outbound-cutover-races.sh

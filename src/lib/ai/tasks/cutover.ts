@@ -27,6 +27,7 @@ export interface AgentTaskTestCutoverReadiness {
     enabledTriggers: number
     nonterminalTriggerFirings: number
     nonterminalTasks: number
+    reservedMessages: number
     sendingMessages: number
     reconciliationMessages: number
     openWhatsappCircuits: number
@@ -109,6 +110,7 @@ function parseReadiness(value: unknown): AgentTaskTestCutoverReadiness {
         counts.nonterminal_trigger_firings,
       ),
       nonterminalTasks: integerValue(counts.nonterminal_tasks),
+      reservedMessages: integerValue(counts.reserved_messages),
       sendingMessages: integerValue(counts.sending_messages),
       reconciliationMessages: integerValue(
         counts.reconciliation_messages,

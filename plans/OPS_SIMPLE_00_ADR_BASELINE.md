@@ -47,3 +47,41 @@ SOF-102 remains In Progress: full caller/migration parity, exact worker ownershi
 
 
 Detailed owner-reported QA matrix: [`plans/OPS_SIMPLE_2026-12-09_LOCAL_UI_QA_EVIDENCE.md`](OPS_SIMPLE_2026-12-09_LOCAL_UI_QA_EVIDENCE.md).
+## SOF-109 — actual filtered Inbox RPC comparison (new CI pending)
+Recovered identical temporary-table benchmark blob b585b17891b33b4d2993455e367b6b9fdec053e3 in base bba52fe and integrated dd5a9e8: 10k threads/100k messages, 35 samples/op, baseline list p50/p95 0.019/0.032 ms and history 0.020/0.041 ms (48362172925); integrated list 0.014/0.022 ms and history 0.015/0.029 ms (49039928715). Both pass synthetic 500ms query budget; different runners, not causal evidence or actual RPC SLA. New rollback-only benchmark uses the existing canonical scoped-list fixture plus 40 two-message conversations, expected 42 threads and 83 source messages (82 associated, one unknown), actual service-role filtered RPC, exact base 218 target function vs 250 on same database/session, A/B/B/A phases, 24 warm samples per variant/operation, full JSONB and byte parity, rollback and catalog/ACL parity. Outputs aggregate p50/p95/payload bytes; no invented absolute latency gate. Synthetic SQL only; browser/API/worker throughput and representative production-sized load remain unmeasured. New CI pending.
+
+## Verified 5d9bb27 — canonical RPC and integrated migration evidence
+All exact-head workflows passed: [CI 49041934110](https://github.com/e-proo/wacrm/actions/runs/49041934110), [Migrations 49041934115](https://github.com/e-proo/wacrm/actions/runs/49041934115), [Integrated 49041934129](https://github.com/e-proo/wacrm/actions/runs/49041934129), job 150850161414. Fixed fixture-only wrong session argument (event key supplied as session) in 5d9bb27. The actual RPC comparison passed full JSONB/byte parity and rollback catalog/ACL checks; 42 threads, 83 source messages, 82 associated, one unknown, 24 samples per variant/op.
+
+| Operation | Baseline p50/p95 ms | Candidate p50/p95 ms | p95 change | Payload bytes |
+|---|---:|---:|---:|---:|
+| active_counts | 5.451/5.890 | 5.858/6.274 | +6.52% | 316 |
+| active_list | 5.260/5.367 | 5.455/5.528 | +3.00% | 27123 |
+| exact_filters | 3.973/4.174 | 3.404/3.853 | -7.69% | 916 |
+| unknown_list | 2.661/2.697 | 1.824/1.869 | -30.70% | 882 |
+
+Mixed results, one runner and small synthetic fixture; no claim of general speedup or API/browser SLA. Both small positive deltas under 0.4 ms absolute; not enough evidence to revert the candidate or claim no regression. [Benchmark artifact 16645392004](https://github.com/e-proo/wacrm/actions/runs/49041934129/artifacts/16645392004) SHA256 38575cc0e1b19667b01732b7100a577e083b8790ad37b338ba9d48fd8b39c313. [Integrated artifact 16646010594](https://github.com/e-proo/wacrm/actions/runs/49041934129/artifacts/16646010594) SHA256 78860647bd6279f63bccfa01e7a49ff8b5f8464f501776f68464b7121fef7bde. Logs and artifact metadata verified, not independently unpacked. Expire December 19 2026. New review-only benchmark repeats both ABBA and BAAB on 42 and 402 threads (83/803 messages), 48 warm samples per variant/operation/scale, phase p95 range diagnostic, exact JSON and payload parity, explicit fixture rollback, same immutable 218/250 functions. New CI adds downloaded migration artifact byte/source/hash/manifest/result verification and benchmark artifact round-trip. These are not hosted release IDs, promotion or approval. New exact-head CI pending.
+
+## 2026-12-13 — SOF-114 integrated candidate failure and correction
+
+Exact commit 6584242d94153670b382df0b49f5c686ed63c996: Application CI 49042699252 PASS and Migrations 49042699260 PASS; isolated integrated candidate 49042699259 FAILED at `Rehearse full integrated candidate migration upgrade`. Root cause confirmed in job 150852649587: malformed split tab-delimited `IFS` assignment at lines 150–152 of `plans/sof-114/integrated-migration-rehearsal.sh`, producing Bash `syntax error near unexpected token 'esac'`. The disposable DB reset and earlier SQL race/RLS tests had passed; the new downloaded-artifact verification branch was never reached. Fixed parsing using `tab=$(printf '\011'); IFS="$tab" read ...` and added an early `bash -n` gate for both modified shell scripts before database setup. No hosted database, migration, worker, provider, or application behavior changed. New exact-head CI pending.
+
+
+## 2026-12-13 — scaled RPC evidence and targeted diagnosis
+Exact HEAD 5067499d9bedcb0e211119152d645954a3f67e16 all workflows passed: CI 49043151285, Migrations 49043151271, isolated 49043151287 job 150854123141. Full candidate upgrade/replay, catalog, post-reset smokes, scaled JSON/byte parity, fixture rollback and downloaded migration/benchmark artifacts PASS. [Migration review artifact 16645789269](https://github.com/e-proo/wacrm/actions/runs/49043151287/artifacts/16645789269), SHA256 044f2b94d0bc8e81fdd1a05d6aa6902dae7c054bb27505f358dabfbeeffc3f22; [benchmark 16645854095](https://github.com/e-proo/wacrm/actions/runs/49043151287/artifacts/16645854095), SHA256 2aecb403521460cde448444f7dbad7f1335a90a68291f85e572f5f04dce96e1d; both archive round-trip verified by CI, expire 2026-12-20 UTC.
+
+| Threads | Operation | Baseline p50/p95 ms | Candidate p50/p95 ms |
+|---:|---|---:|---:|
+| 42 | active_counts | 5.943/6.924 | 5.597/6.113 |
+| 42 | active_list | 5.329/5.400 | 5.103/5.510 |
+| 42 | exact_filters | 4.268/4.331 | 3.270/3.541 |
+| 42 | unknown_list | 2.717/2.798 | 1.866/1.972 |
+| 402 | active_counts | 2719.662/2791.250 | 2689.728/2765.739 |
+| 402 | active_list | 2594.079/2670.049 | 2514.107/2568.393 |
+| 402 | exact_filters | 2492.079/2554.066 | 2471.808/2521.354 |
+| 402 | unknown_list | 76.935/79.054 | 69.234/71.542 |
+
+48 samples per variant/operation/scale; 768 total. No representative browser/API SLA. 402-thread candidate phase p95 varies substantially (exact_filters 7.238–2523.525 ms), both variants have a >2s cliff; do not declare performance accepted. The preceding fixture was loaded inside a rollback transaction without explicit ANALYZE, and plans were not captured. Statistics/plan-cache/JIT/rescans are hypotheses, not proven causes. New bounded diagnostic executes actual service-role RPC on 402-thread fixture with fresh auto/custom/generic, generic without JIT, refreshed stats auto/generic, and isolated materialized-row-source experiment (before/after statistics); per-call results and reltuples/relpages, full JSON/byte parity. Optional session-local auto_explain nested plans with buffer metrics in dedicated samples, capability noted; instrumented timings not used for benchmark. Experiment replaces only wrapper 250 within rollback, no release SQL or production settings. Separate regular 768-sample benchmark now explicitly analyzes relevant fixture tables first; previous un-analyzed evidence retained, not conflated with new results. No hosted DDL/DML, active migration, app code or ACL changes. New CI pending; acceptance remains blocked until cliff explained, representative benchmarks and approved TEST acceptance.
+
+## Verified refreshed-statistics evidence
+See [SOF-109 Inbox performance acceptance](sof-109/INBOX_PERFORMANCE_ACCEPTANCE.md) for exact artifact verification, diagnostic medians, counterbalanced p95, read-only TEST observation and remaining representative browser/API/worker acceptance. Retain 250; no extra SQL performance candidate justified. No hosted maintenance.

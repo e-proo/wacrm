@@ -114,3 +114,42 @@ describe('provider-neutral inbound normalization', () => {
 
   it('normalizes missing timestamps without leaking provider-specific shape', () => { vi.spyOn(Date, 'now').mockReturnValue(1_792_950_000_000); const normalized = normalizeOpenWAInboundMessage({ timestamp: '2026-10-26T18:00:00.000Z', eventId: 'evt-time', sessionId: 's', event: 'message.received', data: { id: 'x', from: '123', text: 'hello' } }, 'c'); expect(normalized?.message.timestamp).toBe('1792950000'); vi.restoreAllMocks() })
 })
+
+describe('original occurrence evidence (SOF-115)', () => {
+  const open = { event: 'message.received', eventId: 'event-1', timestamp: '2026-12-01T12:00:00Z', sessionId: 's' }
+  const direct = { id: 'native-1', from: '12345678901@c.us', type: 'chat', body: 'hello', timestamp: '1796110000' }
+  const parse = (extra: Record<string, unknown>) =>
+    normalizeOpenWAInboundMessage({ ...open, data: { ...direct, ...extra } }, 'c')?.message
+  const meta = (timestamp: string, type = 'text') => normalizeMetaInboundMessage(
+    { id: 'meta-native', from: '12345678901', type, timestamp },
+    { wa_id: '12345678901', profile: { name: 'Synthetic' } }, 'c',
+  ).message
+
+  it('preserves genuine Meta seconds and OpenWA seconds, milliseconds and zoned ISO', () => {
+    expect(meta('1796110000').originalInboundTimestamp).toBe('1796110000')
+    expect(parse({})?.originalInboundTimestamp).toBe('1796110000')
+    expect(parse({ timestamp: 1796110000123 })?.originalInboundTimestamp).toBe('1796110000')
+    expect(parse({ timestamp: '2026-12-01T13:00:00+01:00' })?.originalInboundTimestamp)
+      .toBe(String(Date.parse('2026-12-01T12:00:00Z') / 1000))
+  })
+
+  it.each([undefined, null, '', 'bad', '2026-02-30T10:00:00Z', '2026-12-01T10:00:00', '-4', 1796110000.01])(
+    'never promotes display, event-envelope or generic createdAt fallbacks for %s', timestamp => {
+      expect(parse({ timestamp, createdAt: '2026-12-01T12:00:00Z' })?.originalInboundTimestamp).toBeUndefined()
+    },
+  )
+
+  it('keeps normal display fallback but excludes own-sent events, reactions, group and non-native IDs', () => {
+    expect(parse({ timestamp: undefined, createdAt: '2026-12-01T12:00:00Z' })?.timestamp)
+      .toBe(String(Date.parse('2026-12-01T12:00:00Z') / 1000))
+    for (const fields of [
+      { fromMe: true }, { fromMe: 'true' }, { isGroup: true }, { isStatus: true },
+      { id: undefined }, { type: 'status' }, { ts: '1796110001' },
+      { reaction: { messageId: 'target', emoji: '👍' } }, { chatId: '123@g.us' },
+    ]) expect(parse(fields)?.originalInboundTimestamp).toBeUndefined()
+    expect(normalizeOpenWAOwnSentMessage({ ...open, event: 'message.sent', data: { ...direct, chatId: direct.from } }, 'c')
+      ?.originalInboundTimestamp).toBeUndefined()
+    expect(meta('1796110000', 'reaction').originalInboundTimestamp).toBeUndefined()
+    expect(meta('1796110000000').originalInboundTimestamp).toBeUndefined()
+  })
+})

@@ -7,7 +7,7 @@ on:
   pull_request:
     # A human moving the OW-4 verification PR out of draft can explicitly trigger CI.
     types: [opened, reopened, synchronize, ready_for_review]
-    branches: [main, refactor/service-platform-v2]
+    branches: [main, refactor/service-platform-v2, review/ops-simple-consent-task-integration]
   push:
     branches: [main, refactor/service-platform-v2]
 

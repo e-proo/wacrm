@@ -31,3 +31,26 @@ describe('OpenWA outbound adapter', () => {
     await expect(resolved.transport.send({ accountId: 'acct-1', connectionId: 'conn-1', recipient: '1', content: { kind: 'template', templateName: 'x', language: 'en' }, idempotencyKey: 'k' })).rejects.toMatchObject({ code: 'unsupported_capability' }); await expect(resolved.transport.send({ accountId: 'acct-1', connectionId: 'conn-1', recipient: '1', content: { kind: 'text', text: 'x' } })).rejects.toMatchObject({ code: 'invalid_request' })
   })
 })
+
+describe('SOF-103 final provider boundary',()=>{
+  it('does not call the Gateway when the final task fence rejects',async()=>{
+    const sendText=vi.fn(async()=>({providerMessageId:'synthetic'}))
+    vi.mocked(resolveOpenWAClient).mockResolvedValue({credentials:{} as never,client:{sendText} as never})
+    const resolved=await resolveOpenWATransport(connectionDb({id:'conn-1',account_id:'acct-1',provider:'openwa',status:'ready',session_id:'sess-1'}),'acct-1','conn-1')
+    const fence=vi.fn(async()=>{throw Error('recipient_consent_revoked')})
+    await expect(resolved.transport.send({accountId:'acct-1',connectionId:'conn-1',recipient:'15551234567',
+      content:{kind:'text',text:'synthetic'},idempotencyKey:'task-key',workload:'agent',beforeProviderDispatch:fence}))
+      .rejects.toThrow('recipient_consent_revoked')
+    expect(fence).toHaveBeenCalledTimes(1)
+    expect(sendText).not.toHaveBeenCalled()
+  })
+  it('calls the fence immediately before the one provider call',async()=>{
+    const events:string[]=[]
+    const sendText=vi.fn(async()=>{events.push('provider');return {providerMessageId:'synthetic'}})
+    vi.mocked(resolveOpenWAClient).mockResolvedValue({credentials:{} as never,client:{sendText} as never})
+    const resolved=await resolveOpenWATransport(connectionDb({id:'conn-1',account_id:'acct-1',provider:'openwa',status:'ready',session_id:'sess-1'}),'acct-1','conn-1')
+    await resolved.transport.send({accountId:'acct-1',connectionId:'conn-1',recipient:'15551234567',content:{kind:'text',text:'synthetic'},
+      idempotencyKey:'task-key',workload:'agent',beforeProviderDispatch:async()=>{events.push('fence')}})
+    expect(events).toEqual(['fence','provider'])
+  })
+})

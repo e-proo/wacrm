@@ -4,6 +4,7 @@ import { CURRENT_AGENT_TASK_PLATFORM } from '../tasks/current-platform'
 import { authorizeStoredAgentTask } from '../tasks/capability-policy'
 import type { AgentTaskTargetOutcomeObservation } from '../tasks/target-outcome-observation'
 import { runAgentLoop, type AgentLoopResult } from './agent-loop'
+import type { ClaimedRuntimeBudget } from './runtime-budget'
 import {
   assertRuntimeCircuitClosed,
   RuntimeCircuitOpenError,
@@ -197,9 +198,15 @@ export async function runClaimedAgentExecution(input: {
   trustedAdminIdentityId?: string | null
   trustedAdminCapabilities?: ReadonlyArray<string>
   contextMessages?: ReadonlyArray<ChatMessage>
+  isExecutionCurrent?: () => Promise<boolean>
+  executionClaim?: ClaimedRuntimeBudget
 }): Promise<AgentExecutionResult> {
   const db = supabaseAdmin()
   const { context, revision } = input
+  if (input.executionClaim && (input.executionClaim.mode !== context.mode ||
+      input.executionClaim.claim.accountId !== context.accountId || input.executionClaim.claim.runId !== context.runId)) {
+    return failedExecution('AGENT_RUN_CLAIM_CONTEXT_MISMATCH')
+  }
 
   const [messagesRes, agentRes] = await Promise.all([
     db
@@ -342,6 +349,8 @@ export async function runClaimedAgentExecution(input: {
         }
       : null,
     simulation: context.mode === 'simulation',
+    isExecutionCurrent: input.isExecutionCurrent,
+    executionClaim: input.executionClaim,
   })
 
   console.info(

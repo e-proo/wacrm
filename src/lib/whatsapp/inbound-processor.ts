@@ -1,4 +1,5 @@
 import { scopedInboxEnabled } from '@/lib/inbox/scoped-ui-gate'
+import { captureVerifiedOutreachInbound, outreachIngressEvidenceEnabled } from './inbound-outreach-evidence'
 import { createClient } from '@supabase/supabase-js'
 import { getMediaUrl } from '@/lib/whatsapp/meta-api'
 import { mirrorInboundMedia } from '@/lib/whatsapp/mirror-inbound-media'
@@ -439,17 +440,25 @@ export async function processNormalizedInboundMessage(
   const inboundMessageId = persistedInboundMessageId
   // Fresh signed Meta events only; never elevate historical/replayed CRM
   // rows to a trusted 24h window. The existing fanout/idempotency stays intact.
+  let verifiedSignedMeta = false
   if (signedMetaPhoneNumberId && message.provider === 'meta_cloud' && !isInboundReplay && scopedInboxEnabled()) {
     try {
-      const {error}=await supabaseAdmin().rpc('inbox_record_meta_signed_ingress',{
+      const {data,error}=await supabaseAdmin().rpc('inbox_record_meta_signed_ingress',{
         p_account:accountId,p_connection:message.connectionId,p_conversation:conversation.id,
         p_message:inboundMessageId,p_native:message.providerMessageId,p_external:signedMetaPhoneNumberId,
         p_sender:message.from,p_at:new Date(parseInt(message.timestamp)*1000).toISOString()
       })
+      verifiedSignedMeta = !error && data === true
       if(error) console.warn('[inbox] signed Meta evidence unavailable; scoped window stays closed')
     } catch { console.warn('[inbox] signed Meta evidence unavailable; scoped window stays closed') }
   }
 
+  if (outreachIngressEvidenceEnabled() && !isInboundReplay && (verifiedSignedMeta || canonicalRun)) {
+    await captureVerifiedOutreachInbound(supabaseAdmin(), {
+      accountId, conversationId: conversation.id, messageId: inboundMessageId,
+      message, verifiedSignedMeta, canonicalReceipt: canonicalRun ? canonicalReceipt : undefined,
+    })
+  }
 
   let returned = true
   const runEffect = <T>(stage: string, fn: () => Promise<T>): Promise<T> => canonicalRun

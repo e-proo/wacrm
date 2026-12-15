@@ -93,3 +93,41 @@ BEGIN
 END $test$;
 SET CONSTRAINTS ALL IMMEDIATE;
 ROLLBACK;
+
+-- SOF-109: ensure the expensive evidence predicate is behind the materialized
+-- receipt eligibility boundary, while retaining locking and service-only ACLs.
+DO $sof109$
+DECLARE
+  v_definition text;
+BEGIN
+  v_definition := lower(regexp_replace(
+    pg_get_functiondef('public.openwa_claim_signed_intake_v2(boolean)'::regprocedure),
+    '[[:space:]]+',' ','g'
+  ));
+
+  IF position('with eligible as materialized' IN v_definition)=0
+    OR position('q.intake_reason in (''processing_uncertain'',''lease_expired'')' IN v_definition)=0
+    OR position('q.processing_error is null' IN v_definition)=0
+    OR position('q.processed_at is null' IN v_definition)=0
+    OR position('q.processing_started_at is null' IN v_definition)=0
+    OR position('q.intake_claim_token is not null' IN v_definition)=0
+    OR position('q.processing_token = q.intake_claim_token' IN v_definition)=0
+    OR position('q.processing_attempts = 1' IN v_definition)=0
+    OR position('q.intake_ciphertext is not null' IN v_definition)=0
+    OR position('q.intake_recovered_at is null' IN v_definition)=0
+    OR position('public.openwa_returned_intake_evidence(e.id) is not null' IN v_definition)
+       <= position('with eligible as materialized' IN v_definition)
+    OR position('for update of q skip locked' IN v_definition)=0
+    OR position('return public.openwa_claim_signed_intake(p_canonical)' IN v_definition)=0
+  THEN
+    RAISE EXCEPTION 'SOF109_INTAKE_RECOVERY_PREFILTER_CONTRACT';
+  END IF;
+
+  IF has_function_privilege('anon','public.openwa_claim_signed_intake_v2(boolean)','EXECUTE')
+    OR has_function_privilege('authenticated','public.openwa_claim_signed_intake_v2(boolean)','EXECUTE')
+    OR NOT has_function_privilege('service_role','public.openwa_claim_signed_intake_v2(boolean)','EXECUTE')
+  THEN
+    RAISE EXCEPTION 'SOF109_INTAKE_RECOVERY_PREFILTER_ACL';
+  END IF;
+END
+$sof109$;

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 // Shared, hoisted state the module mocks close over. Reset per test.
 const h = vi.hoisted(() => ({
@@ -11,6 +11,7 @@ const h = vi.hoisted(() => ({
     // returns the row; a replayed delivery conflicts and returns [].
     messageUpsertResult: [{ id: 'msg-1' }] as { id: string }[],
     priorCustomerMsgCount: 0,
+    scopedInbox: false,
     /** Row `lookupInternalIdByMetaId` resolves for a `context.id`. */
     replyContextParent: null as { id: string } | null,
     replyLookupFilters: [] as Record<string, unknown>[],
@@ -32,6 +33,8 @@ const h = vi.hoisted(() => ({
     storageUploadError: null as { message: string } | null,
   },
 }))
+
+vi.mock('@/lib/inbox/scoped-ui-gate', () => ({ scopedInboxEnabled: () => h.state.scopedInbox }))
 
 vi.mock('next/server', () => ({
   after: (cb: () => Promise<void> | void) => {
@@ -189,7 +192,7 @@ vi.mock('@supabase/supabase-js', () => ({
     },
     rpc: (name: string, args: Record<string, unknown>) => {
       h.state.rpcCalls.push({ name, args })
-      return Promise.resolve({ data: null, error: null })
+      return Promise.resolve({ data: ['inbox_record_meta_signed_ingress', 'sof115_capture_verified_outreach_inbound'].includes(name) ? true : null, error: null })
     },
     // Service-role Storage, used by the inbound-media mirror (#466).
     storage: {
@@ -297,6 +300,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   h.state.messageUpsertResult = [{ id: 'msg-1' }]
   h.state.priorCustomerMsgCount = 0
+  h.state.scopedInbox = false
   h.state.replyContextParent = null
   h.state.replyLookupFilters = []
   h.state.conversation = { id: 'conv-1', unread_count: 0, account_id: 'acc-1' }
@@ -328,6 +332,32 @@ beforeEach(() => {
         resolve()
       }, 0)
     })
+  })
+})
+
+afterEach(() => vi.unstubAllEnvs())
+
+describe('SOF-115 Meta signed occurrence capture', () => {
+  it('records proof only from a genuine first inbound signed source with original seconds', async () => {
+    vi.stubEnv('WACRM_SOF115_CAPTURE_VERIFIED_INBOUND', 'true')
+    h.state.scopedInbox = true
+    await runWebhook()
+    const operations = h.state.rpcCalls.map(call => call.name)
+    const index = operations.indexOf('inbox_record_meta_signed_ingress')
+    expect(index).toBeGreaterThanOrEqual(0)
+    expect(operations[index + 1]).toBe('sof115_capture_verified_outreach_inbound')
+    expect(h.state.rpcCalls[index + 1].args).toEqual({
+      p_account: 'acc-1', p_conversation: 'conv-1', p_message: 'msg-1',
+      p_provider: 'meta_cloud', p_connection: 'meta-connection-1', p_native: 'wamid.TEST1',
+      p_at: new Date(1700000000 * 1000).toISOString(), p_original_event: null,
+    })
+  })
+
+  it('never promotes a signed message whose display parser consumed only a timestamp prefix', async () => {
+    vi.stubEnv('WACRM_SOF115_CAPTURE_VERIFIED_INBOUND', 'true')
+    h.state.scopedInbox = true
+    await runWebhook({ ...TEXT_MESSAGE, timestamp: '1700000000-malformed' })
+    expect(h.state.rpcCalls.map(call => call.name)).not.toContain('sof115_capture_verified_outreach_inbound')
   })
 })
 

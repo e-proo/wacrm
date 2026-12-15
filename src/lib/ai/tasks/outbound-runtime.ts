@@ -1,4 +1,7 @@
+import { sof115TaskTextBindingEnabled } from './sof115-task-text-binding'
 import { supabaseAdmin } from '../admin-client'
+import { agentRunClaimArgs, type AgentRunClaim } from '../runtime/inbound-run-claim'
+import {normalTestRunSelected,resolveNormalTestExecutionEvidence} from './normal-test-execution'
 import { resolveTaskMessageConnection, TaskMessageConnectionError } from './outbound-message-connection'
 import { recordRuntimeCircuitEvent } from '../runtime/circuit-breaker'
 import { CURRENT_AGENT_TASK_PLATFORM } from './current-platform'
@@ -50,16 +53,20 @@ export type PrepareAgentTaskOutboundResult =
 export async function prepareAndReserveCurrentTaskOutboundMessage(input: {
   runId: string
   modelCandidateText?: string | null
+  /** Worker callers must pass the generation; omitted only for legacy service callers. */
+  claim?: AgentRunClaim
 }): Promise<PrepareAgentTaskOutboundResult> {
   const db = supabaseAdmin()
 
-  const { data: run, error: runError } = await db
-    .from('ai_agent_runs')
-    .select(
-      'id, account_id, task_id, task_target_id, run_mode, status, counterparty_role',
-    )
+  if (input.claim && input.claim.runId !== input.runId) {
+    return { status: 'run_not_claimed', candidate: null, decision: null }
+  }
+  const runQuery = db.from('ai_agent_runs')
+    .select('id, account_id, task_id, task_target_id, run_mode, status, counterparty_role')
     .eq('id', input.runId)
-    .maybeSingle()
+  const { data: run, error: runError } = await (
+    input.claim ? runQuery.eq('account_id', input.claim.accountId) : runQuery
+  ).maybeSingle()
   if (runError) throw runError
   if (!run) {
     return { status: 'run_not_found', candidate: null, decision: null }
@@ -96,7 +103,7 @@ export async function prepareAndReserveCurrentTaskOutboundMessage(input: {
         .maybeSingle(),
       db
         .from('ai_agent_task_targets')
-        .select('id, account_id, task_id, counterparty_role, conversation_id')
+        .select('id, account_id, task_id, counterparty_role, conversation_id, contact_id')
         .eq('account_id', runRow.account_id)
         .eq('task_id', runRow.task_id)
         .eq('id', runRow.task_target_id)
@@ -126,6 +133,7 @@ export async function prepareAndReserveCurrentTaskOutboundMessage(input: {
     id: string
     counterparty_role: string
     conversation_id: string | null
+    contact_id: string | null
   }
 
   const manifest = CURRENT_AGENT_TASK_PLATFORM.taskTypes.get(
@@ -159,17 +167,20 @@ export async function prepareAndReserveCurrentTaskOutboundMessage(input: {
   // V1 keeps its Meta-template-only frozen behavior. V2 must know the
   // server-resolved provider before choosing the deterministic message.
   let expectedProvider: 'meta_cloud' | 'openwa' | null = null
+  let connectionId: string | null = null
   if (manifest.messagePolicy.version >= 2) {
-    if (!targetRow.conversation_id) {
+    if (!targetRow.conversation_id || !targetRow.contact_id) {
       return { status: 'denied', candidate: null, decision: null }
     }
     try {
       const binding = await resolveTaskMessageConnection(db, {
         accountId: runRow.account_id,
         conversationId: targetRow.conversation_id,
+        contactId: targetRow.contact_id,
         targetPolicy: taskRow.target_policy ?? {},
       })
       expectedProvider = binding.provider
+      connectionId = binding.connectionId
     } catch (error) {
       if (!(error instanceof TaskMessageConnectionError)) throw error
       await recordRuntimeCircuitEvent({
@@ -211,26 +222,56 @@ export async function prepareAndReserveCurrentTaskOutboundMessage(input: {
   const params =
     candidate.kind === 'template' ? [...candidate.params] : []
 
-  const { data, error } = await db.rpc(
-    expectedProvider ? 'reserve_expected_provider_agent_task_outbound_message' : 'reserve_bound_agent_task_outbound_message', {
-    p_run_id: runRow.id,
-    ...(expectedProvider ? { p_expected_provider: expectedProvider } : {}),
+  const normalSelected = expectedProvider==='openwa' && await normalTestRunSelected(db,runRow.account_id,runRow.id)
+  const normalScope = normalSelected && connectionId && targetRow.contact_id && targetRow.conversation_id
+    ? await resolveNormalTestExecutionEvidence(db,{accountId:runRow.account_id,contactId:targetRow.contact_id,
+      conversationId:targetRow.conversation_id,connectionId})
+    : 'recipient_identity_unverified'
+  if (normalSelected && (typeof normalScope==='string' || candidate.kind!=='text')) {
+    return {status:'denied',candidate,decision:{reserved:false,
+      reason:typeof normalScope==='string'?normalScope:'normal_test_stage_invalid',
+      reservationId:null,status:null,messageKind:candidate.kind,sessionWindowActive:null,idempotencyKey:null}}
+  }
+  const normalProof = normalSelected && typeof normalScope !== 'string' ? normalScope : null
+  const reservationArgs = {
     p_policy_key: policy.key,
     p_policy_version: policy.version,
     p_message_kind: candidate.kind,
     p_candidate_text: candidate.kind === 'text' ? candidate.text : null,
-    p_template_name:
-      candidate.kind === 'template' ? candidate.templateName : null,
-    p_template_language:
-      candidate.kind === 'template' ? candidate.language : null,
+    p_template_name: candidate.kind === 'template' ? candidate.templateName : null,
+    p_template_language: candidate.kind === 'template' ? candidate.language : null,
     p_template_params: params,
     p_max_followups: manifest.followupPolicy.maxFollowups,
-    p_minimum_interval_minutes:
-      manifest.followupPolicy.minimumIntervalMinutes,
-    p_maximum_interval_minutes:
-      manifest.followupPolicy.maximumIntervalMinutes,
+    p_minimum_interval_minutes: manifest.followupPolicy.minimumIntervalMinutes,
+    p_maximum_interval_minutes: manifest.followupPolicy.maximumIntervalMinutes,
     p_stop_on_reply: manifest.followupPolicy.stopOnReply,
-  })
+  }
+  const reviewTaskText = candidate.kind === 'text' && sof115TaskTextBindingEnabled()
+  // The scoped candidate requires the server's current Run lease and attempt.
+  // Never fall back to an unfenced reservation when enabled.
+  if (reviewTaskText && !input.claim) {
+    return {status:'denied',candidate,decision:{reserved:false,reason:'recipient_consent_unavailable',
+      reservationId:null,status:null,messageKind:'text',sessionWindowActive:null,idempotencyKey:null}}
+  }
+  const { data, error } = input.claim
+    ? await db.rpc(reviewTaskText ? 'reserve_sof115_agent_task_text_fenced_v1' : 'reserve_outbound_agent_run_fenced_v1', {
+        ...agentRunClaimArgs(input.claim), ...reservationArgs,
+        p_reservation_mode: normalSelected ? 'normal_test' : expectedProvider ? 'expected_provider' : 'bound',
+        p_expected_provider: normalSelected ? null : expectedProvider,
+        p_connection: normalProof?.p_connection ?? null,
+        p_channel: normalProof?.p_channel ?? null,
+        p_membership: normalProof?.p_membership ?? null,
+        p_identity_fingerprint: normalProof?.p_identity_fingerprint ?? null,
+      })
+    : await db.rpc(
+        normalSelected ? 'reserve_normal_test_agent_task_outbound_message_v1' :
+          expectedProvider ? 'reserve_expected_provider_agent_task_outbound_message' : 'reserve_bound_agent_task_outbound_message',
+        { p_run_id: runRow.id, ...reservationArgs,
+          ...(normalProof ? { p_connection: normalProof.p_connection, p_channel: normalProof.p_channel,
+            p_membership: normalProof.p_membership, p_identity_fingerprint: normalProof.p_identity_fingerprint }
+            : expectedProvider ? { p_expected_provider: expectedProvider } : {}),
+        },
+      )
   if (error) {
     const guardReason = outboundBudgetGuardReason(error) ??
       (error.message?.includes('AGENT_TASK_PROVIDER_CHANGED') ? 'provider_changed' : null)

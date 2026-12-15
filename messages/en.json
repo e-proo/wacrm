@@ -723,6 +723,20 @@
       "phoneRequired": "Phone number is required"
     },
     "detailView": {
+      "outreachRelease": {
+        "heading": "WhatsApp outreach",
+        "loading": "Checking the current outreach restriction…",
+        "eligible": "A verified customer message arrived after the last stop request. You can allow new messages only.",
+        "waiting": "Waiting for a new verified WhatsApp message from this customer after the last stop request.",
+        "not_suppressed": "There is no active customer stop request to lift. Other sending rules still apply.",
+        "admin_blocked": "An administrative block is still in place.",
+        "unavailable": "The current outreach restriction could not be confirmed.",
+        "allowNew": "Allow new messages",
+        "refresh": "Check again",
+        "released": "New messages only are allowed. Nothing was sent and the previous queue was not resumed.",
+        "stale": "The restriction changed. Check the updated status.",
+        "unconfirmed": "The outcome could not be confirmed. Check the current status before trying again."
+      },
       "tabs": {
         "details": "Details",
         "activity": "Activity",

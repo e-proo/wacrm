@@ -65,7 +65,7 @@ describe('Agent Task outbound delivery boundary', () => {
     const claim = delivery.indexOf("'claim_bound_agent_task_outbound_message'")
     expect(preclaim).toBeGreaterThanOrEqual(0)
     expect(claim).toBeGreaterThan(preclaim)
-    expect(delivery).toContain("reason: 'connection_preflight_failed'")
+    expect(delivery).toContain("finalizeKnownPreclaimDenial('connection_preflight_failed')")
   })
   it('classifies only typed, proven OpenWA pre-dispatch denials as terminal unsent', () => {
     const delivery = readFileSync(
@@ -88,4 +88,23 @@ describe('Agent Task outbound delivery boundary', () => {
     expect(worker).toContain("if (delivery.status === 'requires_reconciliation')")
   })
 
+})
+
+describe('SOF-103 preclaim denial finalization', () => {
+  it('routes known denials for sticky normal reservations through the atomic finalizer', () => {
+    const source = readFileSync(new URL('./outbound-delivery.ts', import.meta.url), 'utf8')
+    expect(source).toContain("'finalize_normal_test_agent_task_preclaim_denial_v1'")
+    expect(source).toContain("'normal_test_preclaim_state_unconfirmed'")
+    expect(source).toContain("'normal_test_claim_outcome_unknown'")
+    expect(source).toContain("reason: 'normal_test_preclaim_denied'")
+  })
+})
+
+describe('SOF-103 unknown preclaim outcomes', () => {
+  it('persists unknown claim/finalizer outcomes as reconciliation-only', () => {
+    const source = readFileSync(new URL('./outbound-delivery.ts', import.meta.url), 'utf8')
+    expect(source).toContain("'mark_normal_test_agent_task_preclaim_reconciliation_v1'")
+    expect(source).toContain("'normal_test_claim_outcome_unknown'")
+    expect(source).toContain("'normal_test_preclaim_finalizer_outcome_unknown'")
+  })
 })

@@ -102,6 +102,14 @@ BEGIN
     outbound_task_delivery_enabled=true,kill_switch=false,
     max_runs_per_minute=100,updated_by=v_user;
 
+  INSERT INTO public.ai_agent_scope_controls(
+    account_id,scope_type,scope_key,is_enabled,
+    daily_run_limit,daily_target_limit,daily_message_limit,created_by
+  ) VALUES(v_account,'channel','whatsapp',true,1000,1000,1000,v_user)
+  ON CONFLICT(account_id,scope_type,scope_key) DO UPDATE SET
+    is_enabled=true,daily_run_limit=1000,daily_target_limit=1000,
+    daily_message_limit=1000,updated_at=clock_timestamp();
+
   INSERT INTO public.ai_agent_tasks(
     id,account_id,task_type,task_type_version,agent_id,agent_revision_id,
     trigger_type,status,objective,target_policy,channel,max_targets,

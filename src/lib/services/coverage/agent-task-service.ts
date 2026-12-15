@@ -42,13 +42,21 @@ const REQUIRED_COVERAGE_SOURCING_TOOLS = new Set([
 export class CoverageSourcingTaskError extends Error {
   readonly code: string
   readonly status: number
+  readonly rejectedBeforeWrite: boolean
 
-  constructor(code: string, message: string, status = 409) {
+  constructor(code: string, message: string, status = 409, rejectedBeforeWrite = false) {
     super(message)
     this.name = 'CoverageSourcingTaskError'
     this.code = code
     this.status = status
+    this.rejectedBeforeWrite = rejectedBeforeWrite
   }
+}
+
+// Only used at explicit validation branches before the create RPC.
+// Replay conflicts and post-RPC errors are intentionally not classified.
+function rejected(code:string,message:string,status=409){
+  return new CoverageSourcingTaskError(code,message,status,true)
 }
 
 export interface StartCoverageSourcingTaskInput {
@@ -99,7 +107,7 @@ export async function startCoverageSourcingTask(
 ): Promise<StartCoverageSourcingTaskResult> {
   if (input.manualSubmissionId !== undefined &&
       (!UUID_RE.test(input.manualSubmissionId) || input.trigger)) {
-    throw new CoverageSourcingTaskError(
+    throw rejected(
       'COVERAGE_SOURCING_SUBMISSION_INVALID',
       'A manual task requires a valid unique submission ID without a trigger.',
       400,
@@ -109,7 +117,7 @@ export async function startCoverageSourcingTask(
   try {
     explicitContacts = normalizeExplicitCoverageContactIds(input)
   } catch {
-    throw new CoverageSourcingTaskError(
+    throw rejected(
       'COVERAGE_SOURCING_SELECTED_CONTACTS_INVALID',
       'Choose between 1 and 20 unique CRM contacts; do not mix single and multiple selections.',
       400,
@@ -127,7 +135,7 @@ export async function startCoverageSourcingTask(
     !runtimePolicy.proposalToolsEnabled ||
     !runtimePolicy.outboundTaskDeliveryEnabled
   ) {
-    throw new CoverageSourcingTaskError(
+    throw rejected(
       'COVERAGE_SOURCING_RUNTIME_NOT_READY',
       'The account AI runtime is not enabled for live durable proposal-based Agent Tasks.',
     )
@@ -138,15 +146,16 @@ export async function startCoverageSourcingTask(
     coverageRequestId: input.coverageRequestId,
   })
 
-  // A reused Task must still match the frozen reviewed revision.
-  if (input.trigger && input.approvedRevisionId) {
+  // A reused Task must still match the frozen reviewed revision, including
+  // an explicitly revision-bound manual submission (idempotency key includes revision).
+  if (input.approvedRevisionId) {
     const { data: pinned, error: pinError } = await db.from('ai_agents')
       .select('id,status,published_revision_id')
       .eq('account_id', input.accountId).eq('id', input.agentId).maybeSingle()
     if (pinError) throw pinError
     if (!pinned || pinned.status !== 'active' ||
       pinned.published_revision_id !== input.approvedRevisionId) {
-      throw new CoverageSourcingTaskError('COVERAGE_SOURCING_SCHEDULE_REVISION_CHANGED',
+      throw rejected('COVERAGE_SOURCING_SCHEDULE_REVISION_CHANGED',
         'The reviewed agent revision changed and requires approval.')
     }
   }
@@ -173,20 +182,19 @@ export async function startCoverageSourcingTask(
       agent_revision_id: string
       target_policy: Record<string, unknown> | null
     }
-    if (input.trigger && input.approvedRevisionId &&
-        row.agent_revision_id !== input.approvedRevisionId) {
-      throw new CoverageSourcingTaskError('COVERAGE_SOURCING_SCHEDULE_REVISION_CHANGED',
+    if (input.approvedRevisionId && row.agent_revision_id !== input.approvedRevisionId) {
+      throw rejected('COVERAGE_SOURCING_SCHEDULE_REVISION_CHANGED',
         'The active Task belongs to another approved agent revision.')
     }
     if (row.agent_id !== input.agentId) {
-      throw new CoverageSourcingTaskError(
+      throw rejected(
         'COVERAGE_SOURCING_ALREADY_ACTIVE',
         'This Coverage Request already has an active sourcing task assigned to another agent.',
       )
     }
     if (input.whatsappConnectionId &&
         row.target_policy?.whatsappConnectionId !== input.whatsappConnectionId) {
-      throw new CoverageSourcingTaskError(
+      throw rejected(
         'COVERAGE_SOURCING_CONNECTION_CHANGE_REQUIRES_TASK_EDIT',
         'This request already has an active Task on a different connection. Edit its pending configuration or wait for it to finish.',
       )
@@ -196,7 +204,7 @@ export async function startCoverageSourcingTask(
           explicitContacts,
           parseExplicitCoverageContactIds(row.target_policy ?? {}),
         )) {
-      throw new CoverageSourcingTaskError(
+      throw rejected(
         'COVERAGE_SOURCING_TARGET_CHANGE_REQUIRES_PENDING_EDIT',
         'An active Task already targets another contact. Only a pending Task can be edited.',
       )
@@ -217,7 +225,7 @@ export async function startCoverageSourcingTask(
     .maybeSingle()
   if (agentError) throw agentError
   if (!agent) {
-    throw new CoverageSourcingTaskError(
+    throw rejected(
       'COVERAGE_SOURCING_AGENT_NOT_FOUND',
       'Agent not found in this account.',
       404,
@@ -230,7 +238,7 @@ export async function startCoverageSourcingTask(
     published_revision_id: string | null
   }
   if (agentRow.status !== 'active' || !agentRow.published_revision_id) {
-    throw new CoverageSourcingTaskError(
+    throw rejected(
       'COVERAGE_SOURCING_AGENT_NOT_ACTIVE',
       'Coverage sourcing requires an active agent with a published revision.',
     )
@@ -238,7 +246,7 @@ export async function startCoverageSourcingTask(
 
   const revisionId = agentRow.published_revision_id
   if (input.approvedRevisionId && input.approvedRevisionId !== revisionId) {
-    throw new CoverageSourcingTaskError(
+    throw rejected(
       'COVERAGE_SOURCING_SCHEDULE_REVISION_CHANGED',
       'The published agent revision changed after the scheduled policy was reviewed.',
     )
@@ -254,13 +262,13 @@ export async function startCoverageSourcingTask(
     .maybeSingle()
   if (revisionError) throw revisionError
   if (!revision || revision.status !== 'published') {
-    throw new CoverageSourcingTaskError(
+    throw rejected(
       'COVERAGE_SOURCING_REVISION_NOT_PUBLISHED',
       'The selected agent does not have an executable published revision.',
     )
   }
   if (Number(revision.max_tool_rounds ?? 0) < 1) {
-    throw new CoverageSourcingTaskError(
+    throw rejected(
       'COVERAGE_SOURCING_TOOL_ROUNDS_DISABLED',
       'The selected agent must allow at least one tool round for supplier replies.',
     )
@@ -277,7 +285,7 @@ export async function startCoverageSourcingTask(
     bindings: rawPolicy.bindings,
   }
   if (!isAgentBuilderV2Configuration(configCandidate)) {
-    throw new CoverageSourcingTaskError(
+    throw rejected(
       'COVERAGE_SOURCING_BUILDER_INVALID',
       'The published agent revision does not contain a valid Builder V2 configuration.',
     )
@@ -303,7 +311,7 @@ export async function startCoverageSourcingTask(
     revisionToolGrants,
   })
   if (!builderValidation.ok) {
-    throw new CoverageSourcingTaskError(
+    throw rejected(
       'COVERAGE_SOURCING_BUILDER_INVALID',
       builderValidation.issues.map((issue) => issue.message).join('; '),
     )
@@ -311,7 +319,7 @@ export async function startCoverageSourcingTask(
 
   const binding = findCoverageBinding(configCandidate.bindings, input.requestedTaskTypeVersion)
   if (!binding) {
-    throw new CoverageSourcingTaskError(
+    throw rejected(
       'COVERAGE_SOURCING_BINDING_MISSING',
       'The selected published agent revision is not configured for Coverage sourcing.',
     )
@@ -321,14 +329,14 @@ export async function startCoverageSourcingTask(
     binding.targetScope.serviceIds.length > 0 &&
     !binding.targetScope.serviceIds.includes(requestContext.request.serviceId)
   ) {
-    throw new CoverageSourcingTaskError(
+    throw rejected(
       'COVERAGE_SOURCING_SERVICE_SCOPE_DENIED',
       'The Coverage Request service is outside the agent Builder service scope.',
     )
   }
 
   if (binding.targetScope.domainSelector !== null) {
-    throw new CoverageSourcingTaskError(
+    throw rejected(
       'COVERAGE_SOURCING_SELECTOR_UNSUPPORTED',
       'This Coverage sourcing Task Type does not support an additional domain selector yet.',
     )
@@ -339,7 +347,7 @@ export async function startCoverageSourcingTask(
     binding.taskTypeVersion,
   )
   if (!manifest) {
-    throw new CoverageSourcingTaskError(
+    throw rejected(
       'COVERAGE_SOURCING_TASK_TYPE_NOT_REGISTERED',
       'Coverage sourcing is not registered in the current Agent Task Platform.',
       500,
@@ -352,7 +360,7 @@ export async function startCoverageSourcingTask(
     revisionToolGrants,
   })
   if (!authorization.ok) {
-    throw new CoverageSourcingTaskError(
+    throw rejected(
       authorization.code,
       authorization.message,
     )
@@ -367,7 +375,7 @@ export async function startCoverageSourcingTask(
     (toolId) => !effectiveToolIds.has(toolId),
   )
   if (missingRequiredTools.length > 0) {
-    throw new CoverageSourcingTaskError(
+    throw rejected(
       'COVERAGE_SOURCING_REQUIRED_TOOLS_MISSING',
       'The published revision is missing required Coverage sourcing tool grants: ' +
         missingRequiredTools.join(', '),
@@ -380,7 +388,7 @@ export async function startCoverageSourcingTask(
   let connectionId: string | null = null
   if (input.whatsappConnectionId != null) {
     if (!UUID_RE.test(input.whatsappConnectionId)) {
-      throw new CoverageSourcingTaskError(
+      throw rejected(
         'COVERAGE_SOURCING_CONNECTION_ID_INVALID',
         'Select a valid WhatsApp connection.',
         400,
@@ -396,14 +404,14 @@ export async function startCoverageSourcingTask(
           : wa.provider === 'openwa' &&
             (wa.status === 'ready' || wa.status === 'connected') &&
             wa.session_id)) {
-      throw new CoverageSourcingTaskError(
+      throw rejected(
         'COVERAGE_SOURCING_CONNECTION_UNAVAILABLE',
         'The selected WhatsApp connection is not ready and authorized in this account.',
         409,
       )
     }
     if (manifest.messagePolicy.version === 1 && wa.provider !== 'meta_cloud') {
-      throw new CoverageSourcingTaskError(
+      throw rejected(
         'COVERAGE_SOURCING_V2_REQUIRED_FOR_OPENWA',
         'The published Agent Task binding must use Coverage sourcing V2 for OpenWA.',
         409,
@@ -421,7 +429,7 @@ export async function startCoverageSourcingTask(
     if (chosenError) throw chosenError
     if (chosen?.provider === 'openwa' &&
         !explicitContacts) {
-      throw new CoverageSourcingTaskError(
+      throw rejected(
         'COVERAGE_SOURCING_EXPLICIT_CONTACT_REQUIRED',
         'Select verified CRM contacts for this manual OpenWA Task.', 400,
       )
@@ -430,7 +438,7 @@ export async function startCoverageSourcingTask(
   if (explicitContacts) {
     if (input.maxTargets !== undefined &&
         input.maxTargets !== explicitContacts.length) {
-      throw new CoverageSourcingTaskError(
+      throw rejected(
         'COVERAGE_SOURCING_SELECTED_COUNT_MISMATCH',
         'maxTargets must equal the number of explicitly selected contacts.',
         400,
@@ -448,7 +456,7 @@ export async function startCoverageSourcingTask(
         coverageRegionIds: binding.targetScope.regionIds,
       })
       if (!eligibility.eligible && eligibility.reason !== 'not_eligible_supplier') {
-        throw new CoverageSourcingTaskError(
+        throw rejected(
           'COVERAGE_SOURCING_CONTACT_NOT_ELIGIBLE',
           eligibility.reason === 'contact_not_found'
             ? 'A selected contact does not belong to this account.'
@@ -466,7 +474,7 @@ export async function startCoverageSourcingTask(
       desiredMaxTargets > binding.maxTargets ||
       !Number.isInteger(desiredAttempts) || desiredAttempts < 1 ||
       desiredAttempts > binding.maxAttemptsPerTarget) {
-    throw new CoverageSourcingTaskError(
+    throw rejected(
       'COVERAGE_SOURCING_TASK_CAPS_INVALID',
       'Task caps must remain within the published agent Builder limits.',
       400,

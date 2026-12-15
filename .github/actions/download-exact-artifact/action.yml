@@ -1,0 +1,65 @@
+name: Download exact CI artifact
+description: Download one artifact from its upload step, with one bounded retry for publication lag.
+inputs:
+  artifact-id:
+    description: Numeric artifact ID output by this attempt's upload step.
+    required: true
+  path:
+    description: Fresh destination under the runner temp directory.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Validate artifact ID and prepare a fresh download directory
+      id: stage
+      shell: bash
+      env:
+        ARTIFACT_ID: ${{ inputs.artifact-id }}
+        DESTINATION: ${{ inputs.path }}
+      run: |
+        set -euo pipefail
+        [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
+        [[ -n "${RUNNER_TEMP:-}" && "$DESTINATION" == "$RUNNER_TEMP/"* ]]
+        [[ ! -e "$DESTINATION" && ! -L "$DESTINATION" ]]
+        stage="$(mktemp -d "$RUNNER_TEMP/exact-artifact.XXXXXXXX")"
+        printf 'first=%s/first\nretry=%s/retry\n' "$stage" "$stage" >> "$GITHUB_OUTPUT"
+    - name: Download exact artifact ID
+      id: first
+      uses: actions/download-artifact@v4
+      continue-on-error: true
+      with:
+        artifact-ids: ${{ inputs.artifact-id }}
+        path: ${{ steps.stage.outputs.first }}
+        merge-multiple: true
+    - name: Allow time for artifact publication
+      if: steps.first.outcome == 'failure'
+      shell: bash
+      run: sleep 8
+    - name: Retry the same artifact ID
+      id: retry
+      if: steps.first.outcome == 'failure'
+      uses: actions/download-artifact@v4
+      with:
+        artifact-ids: ${{ inputs.artifact-id }}
+        path: ${{ steps.stage.outputs.retry }}
+        merge-multiple: true
+    - name: Publish only the successful download for verification
+      shell: bash
+      env:
+        FIRST_OUTCOME: ${{ steps.first.outcome }}
+        RETRY_OUTCOME: ${{ steps.retry.outcome }}
+        FIRST_PATH: ${{ steps.stage.outputs.first }}
+        RETRY_PATH: ${{ steps.stage.outputs.retry }}
+        DESTINATION: ${{ inputs.path }}
+      run: |
+        set -euo pipefail
+        if [[ "$FIRST_OUTCOME" == success ]]; then
+          source_path="$FIRST_PATH"
+        elif [[ "$RETRY_OUTCOME" == success ]]; then
+          source_path="$RETRY_PATH"
+        else
+          exit 1
+        fi
+        test -d "$source_path"
+        [[ ! -e "$DESTINATION" && ! -L "$DESTINATION" ]]
+        mv -T -- "$source_path" "$DESTINATION"

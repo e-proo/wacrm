@@ -114,6 +114,9 @@ async function processDeferredJob(db: SupabaseClient, job: DeferredJob): Promise
     .select('owner_user_id').eq('id', job.account_id).maybeSingle()
   if (ownerError || !account?.owner_user_id) return retry('account_owner_unavailable')
 
+  // A historical compact recovery record did not carry authoritative provider
+  // timestamp provenance. Only restore this field from the exact signed intake.
+  delete inbound.message.originalInboundTimestamp
   const pinned=typeof job.intake_canonical_mode==='boolean'
   let signedInlineMedia:string|undefined
   const canonical=canonicalInboxTestMode()
@@ -127,6 +130,10 @@ async function processDeferredJob(db: SupabaseClient, job: DeferredJob): Promise
       if(!claim||claim.account_id!==job.account_id||claim.connection_id!==job.connection_id||claim.session_id!==job.session_id||claim.instance_id!==job.instance_id||claim.token!==job.lease_token||claim.canonical!==canonical)throw Error('Deferred evidence mismatch')
       const envelope=openIntake(claim),original=normalizeOpenWAInboundMessage(envelope,job.connection_id)
       if(!original||original.message.providerMessageId!==job.provider_message_id||original.message.providerChatId!==job.native_chat_id||envelope.eventId!==inbound.message.providerEventId)throw Error('Deferred source mismatch')
+      if (original.message.originalInboundTimestamp !== undefined &&
+          original.message.timestamp === inbound.message.timestamp) {
+        inbound.message.originalInboundTimestamp = original.message.originalInboundTimestamp
+      }
       signedInlineMedia=extractOpenWASignedInlineMedia(envelope)
     }catch{return review('durable_payload_unavailable')}
   }

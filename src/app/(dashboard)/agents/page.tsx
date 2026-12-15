@@ -1,6 +1,7 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { createTaskDraftWorkspace, type ScheduleSeed } from '@/lib/ai/tasks/task-draft-workspace';
 import { useTranslations } from 'next-intl';
 import {
   Bot,
@@ -54,7 +55,7 @@ type Tab =
   | 'intents';
 
 export default function AgentsPage() {
-  const { accountId, accountRole } = useAuth();
+  const { accountId, accountRole, user } = useAuth();
   const t = useTranslations('Agents');
   const canViewUsage = accountRole ? canEditSettings(accountRole) : false;
   const [tab, setTab] = useState<Tab>('playground');
@@ -83,6 +84,9 @@ export default function AgentsPage() {
   }, []);
 
   const canSeeMultiAgent = accountRole ? canEditSettings(accountRole) : false;
+  const taskWorkspace = useMemo(() => createTaskDraftWorkspace(), [accountId, user?.id, accountRole]);
+  const [scheduleHandoff,setScheduleHandoff] = useState<{workspace:typeof taskWorkspace;seed:ScheduleSeed;key:number}|null>(null);
+  const handoff = scheduleHandoff?.workspace===taskWorkspace ? scheduleHandoff : null;
 
   return (
     <div>
@@ -214,13 +218,13 @@ export default function AgentsPage() {
 
           {canSeeMultiAgent && (
             <TabsContent value="tasks" className="mt-4">
-              <AgentTasksPanel />
+              {accountId && user ? <AgentTasksPanel key={accountId + ':' + user.id + ':' + accountRole} workspace={taskWorkspace} onOpenSchedules={(seed) => { if(seed)setScheduleHandoff(old=>({workspace:taskWorkspace,seed,key:(old?.key??0)+1})); else setScheduleHandoff(null); setTab('schedules') }} /> : null}
             </TabsContent>
           )}
 
           {canSeeMultiAgent && (
             <TabsContent value="schedules" className="mt-4">
-              <AgentTaskSchedulesPanel onOpenTasks={() => setTab('tasks')} />
+              {accountId && user ? <AgentTaskSchedulesPanel key={accountId+':'+user.id+':'+accountRole+':'+(handoff?.key??0)} seed={handoff?.seed} workspace={taskWorkspace} onOpenTasks={() => { setScheduleHandoff(null); setTab('tasks') }} /> : null}
             </TabsContent>
           )}
 

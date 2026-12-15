@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server'
 import { requireRole, toErrorResponse } from '@/lib/auth/account'
 import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit'
 import { loadAccountRuntimePolicy } from '@/lib/ai/runtime/runtime-policy'
+import { parseRuntimePolicyPatch } from '@/lib/ai/runtime/runtime-policy-patch'
+import { supabaseAdmin } from '@/lib/ai/admin-client'
 
 export async function GET() {
   try {
@@ -15,88 +17,33 @@ export async function GET() {
   }
 }
 
-interface UpdateBody {
-  multiAgentEnabled?: boolean
-  adminPlaneEnabled?: boolean
-  nativeToolsEnabled?: boolean
-  proposalToolsEnabled?: boolean
-  recoveryWorkerEnabled?: boolean
-  killSwitch?: boolean
-  maxRunsPerMinute?: number
-  dailyInputTokenBudget?: number | null
-  dailyOutputTokenBudget?: number | null
-}
-
 export async function PUT(request: Request) {
   try {
     const ctx = await requireRole('admin')
     const limit = checkRateLimit(`admin:aiRuntimePolicyWrite:${ctx.userId}`, RATE_LIMITS.adminAction)
     if (!limit.success) return rateLimitResponse(limit)
+    let body: unknown
+    try { body = await request.json() }
+    catch { return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 }) }
+    const parsed = parseRuntimePolicyPatch(body)
+    if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 })
 
-    let body: UpdateBody
-    try {
-      body = (await request.json()) as UpdateBody
-    } catch {
-      return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 })
+    // Actor/account come only from the authenticated server context. The RPC
+    // rechecks current membership and applies a partial update atomically.
+    // It cannot change execution controls or overwrite a concurrent STOP.
+    const { data, error } = await supabaseAdmin().rpc('update_account_runtime_settings_v1', {
+      p_account_id: ctx.accountId,
+      p_actor_id: ctx.userId,
+      p_patch: parsed.patch,
+      p_initial_multi_agent_enabled: process.env.MULTI_AGENT_ENABLED === 'true',
+    })
+    if (error) {
+      if (error.code === '42501') return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+      if (error.code === '22023') return NextResponse.json({ error: 'Invalid runtime settings' }, { status: 400 })
+      // Never log raw RPC payload/errors here.
+      return NextResponse.json({ error: 'Runtime settings update failed' }, { status: 500 })
     }
-
-    const boolKeys: Array<keyof UpdateBody> = [
-      'multiAgentEnabled',
-      'adminPlaneEnabled',
-      'nativeToolsEnabled',
-      'proposalToolsEnabled',
-      'recoveryWorkerEnabled',
-      'killSwitch',
-    ]
-    for (const key of boolKeys) {
-      if (body[key] !== undefined && typeof body[key] !== 'boolean') {
-        return NextResponse.json({ error: `${key} must be boolean` }, { status: 400 })
-      }
-    }
-    if (
-      body.maxRunsPerMinute !== undefined &&
-      (!Number.isInteger(body.maxRunsPerMinute) || body.maxRunsPerMinute < 1 || body.maxRunsPerMinute > 1000)
-    ) {
-      return NextResponse.json({ error: 'maxRunsPerMinute must be an integer from 1 to 1000' }, { status: 400 })
-    }
-    for (const [name, value] of [
-      ['dailyInputTokenBudget', body.dailyInputTokenBudget],
-      ['dailyOutputTokenBudget', body.dailyOutputTokenBudget],
-    ] as const) {
-      if (value !== undefined && value !== null && (!Number.isSafeInteger(value) || value < 0)) {
-        return NextResponse.json({ error: `${name} must be null or a non-negative safe integer` }, { status: 400 })
-      }
-    }
-
-    // Read current row so PUT can be partial without accidentally enabling
-    // dangerous features. Missing rows start with every dangerous switch off.
-    const current = await loadAccountRuntimePolicy(ctx.supabase, ctx.accountId)
-    const { error } = await ctx.supabase
-      .from('ai_runtime_policies')
-      .upsert(
-        {
-          account_id: ctx.accountId,
-          multi_agent_enabled: body.multiAgentEnabled ?? current.multiAgentEnabled,
-          admin_plane_enabled: body.adminPlaneEnabled ?? current.adminPlaneEnabled,
-          native_tools_enabled: body.nativeToolsEnabled ?? current.nativeToolsEnabled,
-          proposal_tools_enabled: body.proposalToolsEnabled ?? current.proposalToolsEnabled,
-          recovery_worker_enabled: body.recoveryWorkerEnabled ?? current.recoveryWorkerEnabled,
-          kill_switch: body.killSwitch ?? current.killSwitch,
-          max_runs_per_minute: body.maxRunsPerMinute ?? current.maxRunsPerMinute,
-          daily_input_token_budget:
-            body.dailyInputTokenBudget === undefined
-              ? current.dailyInputTokenBudget
-              : body.dailyInputTokenBudget,
-          daily_output_token_budget:
-            body.dailyOutputTokenBudget === undefined
-              ? current.dailyOutputTokenBudget
-              : body.dailyOutputTokenBudget,
-          updated_by: ctx.userId,
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: 'account_id' },
-      )
-    if (error) throw error
+    if (data !== true) return NextResponse.json({ error: 'Runtime settings update unconfirmed' }, { status: 500 })
     const policy = await loadAccountRuntimePolicy(ctx.supabase, ctx.accountId)
     return NextResponse.json({ policy })
   } catch (err) {

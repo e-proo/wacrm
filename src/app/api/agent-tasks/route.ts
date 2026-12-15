@@ -1,3 +1,4 @@
+import {submissionRejection} from '@/lib/ai/tasks/submission-outcome'
 import { NextResponse } from 'next/server'
 import { requireAgentCapability, toErrorResponse } from '@/lib/auth/account'
 import { supabaseAdmin } from '@/lib/ai/admin-client'
@@ -120,6 +121,7 @@ export async function GET() {
       agents: (agents ?? []).map((row) => ({
         id: row.id, name: row.name, slug: row.slug,
         status: row.status, published: Boolean(row.published_revision_id),
+        publishedRevisionId: row.published_revision_id ?? null,
         coverageVersions: row.published_revision_id
           ? versionsByRevision.get(row.published_revision_id) ?? [] : [],
         maxManualTargets: row.published_revision_id
@@ -166,12 +168,15 @@ export async function GET() {
  * snapshot and cutover gates before writing through create_ai_agent_task.
  */
 export async function POST(request: Request) {
+  let submissionId:unknown
   try {
     const ctx = await requireAgentCapability('agents.manage_tasks')
     const body: unknown = await request.json().catch(() => null)
+    submissionId=record(body)?body.submissionId:undefined
     if (!record(body) || !isUUID(body.agentId) ||
         !isUUID(body.coverageRequestId) ||
         !(body.submissionId === undefined || isUUID(body.submissionId)) ||
+        !(body.expectedRevisionId === undefined || (isUUID(body.expectedRevisionId) && isUUID(body.submissionId))) ||
         !(body.whatsappConnectionId === null || isUUID(body.whatsappConnectionId)) ||
         !validSelectedContacts(body) ||
         (Array.isArray(body.selectedContactIds) &&
@@ -179,7 +184,7 @@ export async function POST(request: Request) {
         (typeof body.selectedContactId === 'string' && body.maxTargets !== 1) ||
         !intInRange(body.maxTargets, 100) ||
         !intInRange(body.maxAttemptsPerTarget, 20)) {
-      return NextResponse.json({ error: 'بيانات المهمة أو الاتصال غير صالحة.', code: 'INVALID_TASK_INPUT' }, { status: 400 })
+      return NextResponse.json({ error: 'بيانات المهمة أو الاتصال غير صالحة.', code: 'INVALID_TASK_INPUT', ...submissionRejection(submissionId) }, { status: 400,headers:noStore })
     }
     const result = await startCoverageSourcingTask({
       accountId: ctx.accountId,
@@ -188,6 +193,7 @@ export async function POST(request: Request) {
       actorUserId: ctx.userId,
       ...(typeof body.submissionId === 'string'
         ? { manualSubmissionId: body.submissionId } : {}),
+      ...(typeof body.expectedRevisionId === 'string' ? { approvedRevisionId: body.expectedRevisionId } : {}),
       whatsappConnectionId: body.whatsappConnectionId,
       ...(body.selectedContactId ? { selectedContactId: body.selectedContactId as string } : {}),
       ...(Array.isArray(body.selectedContactIds)
@@ -200,7 +206,7 @@ export async function POST(request: Request) {
     })
   } catch (error) {
     if (error instanceof CoverageSourcingTaskError) {
-      return NextResponse.json({ error: error.message, code: error.code }, { status: error.status })
+      return NextResponse.json({ error: error.message, code: error.code, ...(error.rejectedBeforeWrite ? submissionRejection(submissionId):{}) }, { status: error.status,headers:noStore })
     }
     return toErrorResponse(error)
   }

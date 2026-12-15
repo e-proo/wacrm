@@ -17,7 +17,7 @@ import {
   recordRuntimeCircuitEvent,
   RuntimeCircuitOpenError,
 } from './circuit-breaker'
-import { reserveRuntimeBudget, releaseRuntimeBudget, RuntimeBudgetError } from './runtime-budget'
+import { reserveRuntimeBudget, releaseRuntimeBudget, RuntimeBudgetError, type ClaimedRuntimeBudget } from './runtime-budget'
 import { CURRENT_PLATFORM_REGISTRY, getCurrentPlatformTool } from '../tools/platform/current-domain-registry'
 import {
   coverageRegionIdsFromArgs,
@@ -67,6 +67,9 @@ export interface AgentLoopInput {
     data: Readonly<Record<string, unknown>>
   } | null
   simulation?: boolean
+  /** Optional inbound generation checkpoint, not an atomic effect fence. */
+  isExecutionCurrent?: () => Promise<boolean>
+  executionClaim?: ClaimedRuntimeBudget
 }
 
 export interface AgentLoopResult {
@@ -104,8 +107,16 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<AgentLoopResu
   const auditCalls: AgentLoopResult['toolCalls'] = []
   let inputTokens = 0
   let outputTokens = 0
+  let budgetReserved = false
+  const assertExecutionCurrent = async () => {
+    if (input.isExecutionCurrent && !await input.isExecutionCurrent()) throw new Error('AGENT_RUN_CLAIM_LOST')
+  }
 
   try {
+    if (input.executionClaim && (input.executionClaim.claim.accountId !== accountId || input.executionClaim.claim.runId !== runId)) {
+      return failed('AGENT_RUN_CLAIM_CONTEXT_MISMATCH')
+    }
+    await assertExecutionCurrent()
     const policy = await loadAccountRuntimePolicy(db, accountId)
     if (policy.killSwitch || !policy.multiAgentEnabled) return failed('runtime_disabled')
     if (input.plane === 'admin' && !policy.adminPlaneEnabled) return failed('admin_plane_disabled')
@@ -130,6 +141,7 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<AgentLoopResu
     const generateProviderTurn = async (
       ...args: Parameters<typeof generateNativeAgentTurn>
     ) => {
+      await assertExecutionCurrent()
       try {
         const result = await generateNativeAgentTurn(...args)
         await recordRuntimeCircuitEvent({
@@ -158,6 +170,7 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<AgentLoopResu
     // legacy account-global chat config is absent or disabled.
     const embeddings = await loadEmbeddingsKey(db, accountId)
     const latestCustomerText = latestUserMessage(input.messages)
+    await assertExecutionCurrent()
     const knowledgeExcerpts = await retrieveKnowledgeV2(
       db,
       {
@@ -359,17 +372,20 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<AgentLoopResu
     // Reserve a conservative envelope before the first provider call. The
     // reservation is account-locked in SQL so concurrent webhook workers
     // cannot all pass the same budget check.
+    await assertExecutionCurrent()
     try {
       await reserveRuntimeBudget({
         db,
         accountId,
         runId,
+        executionClaim: input.executionClaim,
         estimatedInputTokens: Math.ceil(
           (systemPrompt.length + input.messages.reduce((n, m) => n + m.content.length, 0)) / 4,
         ),
         estimatedOutputTokens:
           (revision.maxOutputTokens ?? MAX_OUTPUT_TOKENS) * Math.max(1, maxRounds + 1),
       })
+      budgetReserved = true
     } catch (err) {
       if (err instanceof RuntimeBudgetError && err.code.endsWith(':handoff')) {
         return {
@@ -644,6 +660,7 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<AgentLoopResu
           continue
         }
 
+        await assertExecutionCurrent()
         const outcome = await executeTool(
           {
             accountId,
@@ -753,7 +770,11 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<AgentLoopResu
     console.error('[agent loop] failed:', err)
     return failed(err instanceof Error ? err.message : 'unknown')
   } finally {
-    await releaseRuntimeBudget(db, runId)
+    // Never release an unconfirmed or denied generation-aware reservation.
+    // An uncertain result is retained until its existing expiry.
+    if (!input.executionClaim || budgetReserved) {
+      await releaseRuntimeBudget(db, runId, input.executionClaim)
+    }
   }
 
   function failed(error: string): AgentLoopResult {

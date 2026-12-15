@@ -35,11 +35,13 @@ BEGIN
  INSERT INTO public.contact_tags(contact_id,tag_id) VALUES(p,tg);
  EXECUTE 'SET LOCAL ROLE service_role';
  v=public.inbox_read_filtered_page(a,u,'threads','active',ch,NULL,'body',true,'mine',ARRAY[tg],'Fixture Company',NULL,1,NULL,NULL);
- IF jsonb_array_length(v->'rows')<>1 OR v->'rows'->0->'payload'->>'id'<>t::text OR v->'rows'->0->'payload'->>'assigned_to_me'<>'true' THEN RAISE EXCEPTION 'exact channel + all filters %',v; END IF;
+ IF jsonb_array_length(v->'rows')<>1 OR v->'rows'->0->'payload'->>'id'<>t::text OR v->'rows'->0->'payload'->>'assigned_to_me'<>'true' OR v->'rows'->0->'payload'->>'channel_name' IS NULL OR v->'rows'->0->'payload'->>'own_phone' IS NULL THEN RAISE EXCEPTION 'exact channel + all filters + channel projection %',v; END IF;
  v=public.inbox_read_filtered_page(a,u,'counts','active',ch,NULL,'body',true,'mine',ARRAY[tg],'Fixture Company',NULL,30,NULL,NULL);
  IF v->'counts'->>'threads'<>'1' OR v->'counts'->>'known_unread'<>'1' OR v->'counts'->>'lane_messages'<>'1' THEN RAISE EXCEPTION 'filtered counts %',v; END IF;
  v=public.inbox_read_filtered_page(a,u,'threads','active',ch,NULL,'unknown',false,'all',NULL,NULL,NULL,30,NULL,NULL);
  IF jsonb_array_length(v->'rows')<>0 THEN RAISE EXCEPTION 'cross-lane preview'; END IF;
+ v=public.inbox_read_filtered_page(a,u,'threads','unknown',NULL,NULL,NULL,false,'all',NULL,NULL,NULL,30,NULL,NULL);
+ IF jsonb_array_length(v->'rows')<>1 OR NOT (v->'rows'->0->'payload' ? 'channel_name') OR v->'rows'->0->'payload'->'channel_name' IS DISTINCT FROM 'null'::jsonb OR NOT (v->'rows'->0->'payload' ? 'own_phone') OR v->'rows'->0->'payload'->'own_phone' IS DISTINCT FROM 'null'::jsonb THEN RAISE EXCEPTION 'unknown lane null channel projection %',v; END IF;
  v=public.inbox_read_filtered_page(a,u,'threads','active',NULL,NULL,NULL,false,'unassigned',NULL,NULL,NULL,30,NULL,NULL);
  IF jsonb_array_length(v->'rows')<>0 THEN RAISE EXCEPTION 'assignment filter'; END IF;
  v=public.inbox_read_filtered_page(a,u,'threads','active',NULL,NULL,NULL,false,'all',ARRAY[fg],NULL,NULL,30,NULL,NULL);
@@ -89,3 +91,28 @@ END $test$;
 
 SET CONSTRAINTS ALL IMMEDIATE;
 ROLLBACK;
+
+-- SOF-109: filtered rows must reuse the thread payload's verified directory
+-- projection, preserving active and unknown JSON shape without a second lookup.
+DO $sof109$
+DECLARE
+  v_definition text;
+BEGIN
+  v_definition := lower(regexp_replace(
+    pg_get_functiondef('public.inbox_read_filtered_rows(uuid,uuid,text,uuid,text,text,boolean,text,uuid[],text,uuid)'::regprocedure),
+    '[[:space:]]+',' ','g'
+  ));
+  IF position('left join public.inbox_read_channel_directory(p_account)' IN v_definition)>0
+    OR position('r.payload->>''channel_name''' IN v_definition)=0
+    OR position('r.payload->>''own_phone''' IN v_definition)=0
+  THEN
+    RAISE EXCEPTION 'SOF109_FILTERED_DIRECTORY_REUSE_CONTRACT';
+  END IF;
+  IF has_function_privilege('anon','public.inbox_read_filtered_rows(uuid,uuid,text,uuid,text,text,boolean,text,uuid[],text,uuid)','EXECUTE')
+    OR has_function_privilege('authenticated','public.inbox_read_filtered_rows(uuid,uuid,text,uuid,text,text,boolean,text,uuid[],text,uuid)','EXECUTE')
+    OR NOT has_function_privilege('service_role','public.inbox_read_filtered_rows(uuid,uuid,text,uuid,text,text,boolean,text,uuid[],text,uuid)','EXECUTE')
+  THEN
+    RAISE EXCEPTION 'SOF109_FILTERED_DIRECTORY_REUSE_ACL';
+  END IF;
+END
+$sof109$;

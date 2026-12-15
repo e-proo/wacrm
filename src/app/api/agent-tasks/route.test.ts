@@ -25,6 +25,7 @@ vi.mock('@/lib/services/coverage/agent-task-service', () => ({
   CoverageSourcingTaskError: class CoverageSourcingTaskError extends Error {
     code = 'TEST'
     status = 409
+    rejectedBeforeWrite = false
   },
 }))
 
@@ -33,6 +34,7 @@ vi.mock('@/lib/services/coverage/selected-contact', () => ({
 }))
 
 import { POST, PATCH } from './route'
+import {CoverageSourcingTaskError} from '@/lib/services/coverage/agent-task-service'
 
 const accountId = '11111111-1111-4111-8111-111111111111'
 const agentId = '22222222-2222-4222-8222-222222222222'
@@ -82,6 +84,29 @@ describe('per-Task WhatsApp configuration API (SOF-64)', () => {
       manualSubmissionId: submissionId, selectedContactIds: [contactId],
     }))
     expect(response.headers.get('Cache-Control')).toContain('no-store')
+  })
+
+  it('marks only explicit validation rejection with the original submission ID',async()=>{
+    const submissionId='99999999-9999-4999-8999-999999999999'
+    const payload={agentId,coverageRequestId:requestId,whatsappConnectionId:connectionId,
+      selectedContactIds:[contactId],maxTargets:1,maxAttemptsPerTarget:1,submissionId}
+    const invalid=await POST(jsonRequest('POST',{...payload,maxTargets:0}))
+    expect(await invalid.json()).toMatchObject({submissionId,submissionOutcome:'rejected_before_write'})
+    stubs.startCoverageSourcingTask.mockRejectedValueOnce(Object.assign(new CoverageSourcingTaskError('TEST','Denied'),{rejectedBeforeWrite:true}))
+    expect(await (await POST(jsonRequest('POST',payload))).json()).toMatchObject({submissionId,submissionOutcome:'rejected_before_write'})
+    stubs.startCoverageSourcingTask.mockRejectedValueOnce(new CoverageSourcingTaskError('TEST','Unknown'))
+    expect(await (await POST(jsonRequest('POST',payload))).json()).not.toHaveProperty('submissionOutcome')
+  })
+
+  it('binds a reviewed manual submission to its exact revision', async () => {
+    const submissionId = '99999999-9999-4999-8999-999999999999'
+    const payload = {agentId,coverageRequestId:requestId,whatsappConnectionId:connectionId,
+      selectedContactIds:[contactId],maxTargets:1,maxAttemptsPerTarget:1}
+    expect((await POST(jsonRequest('POST',{...payload,submissionId,expectedRevisionId:agentId}))).status).toBe(201)
+    expect(stubs.startCoverageSourcingTask).toHaveBeenCalledWith(expect.objectContaining({manualSubmissionId:submissionId,approvedRevisionId:agentId}))
+    stubs.startCoverageSourcingTask.mockClear()
+    expect((await POST(jsonRequest('POST',{...payload,expectedRevisionId:agentId}))).status).toBe(400)
+    expect(stubs.startCoverageSourcingTask).not.toHaveBeenCalled()
   })
 
   it('rejects malformed manual submission identifiers before invoking the creator', async () => {
