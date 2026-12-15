@@ -1,0 +1,9 @@
+# Coverage V2 — durable incomplete quote (CV-03)
+
+**PASS in disposable, no-transport CI.** Exact application `c6ec9a7d38ca715f42dbd8af2539e1184ad55f6c`, [fixture](https://github.com/e-proo/wacrm/blob/633bf326faf79132b4b920da35512f92f5fc5765/plans/sof-18/coverage-partial-local.test.ts), [completed CI job](https://github.com/e-proo/wacrm/actions/runs/49479511920/job/152319271147), 2026-12-15 06:30 UTC.
+
+The actual task creator, correlation logic, single inbound-claim RPC and supplier reply handler processed a synthetic in-thread 20,000 SAR partial quote with commission omitted. The actual negotiation row recorded the amount and exact inbound message, left commission unset, and remained in the commission stage with no change request. Replaying the same message left the same row/version and did not create a duplicate. No Coverage offer was created or activated; reserved/fulfilled amount stayed zero. No outgoing task messages, outbound runs, sender or provider calls. Two local message rows were fabricated fixtures, not transmitted. CI teardown succeeded.
+
+## Additional read-only candidate for the distinct reply path
+
+[First run](https://github.com/e-proo/wacrm/actions/runs/49479160613/job/152318086580) hit HTTP 403 / SQLSTATE 42501 at `coverage_regions`: unlike schedule startup, the verified supplier handler queries the `status` column to filter active regions. The rerun added only `GRANT SELECT(status) ON public.coverage_regions TO service_role` on its empty disposable stack in addition to the independently verified 47-column scheduling candidate, and asserted unchanged anon/authenticated access. No hosted application or migration was performed. Review this one-column reply requirement separately; do not interpret it as evidence that the 47-column schedule startup candidate was wrong. This test is not a full explicit approval, executed Coverage offer, or provider receipt.
