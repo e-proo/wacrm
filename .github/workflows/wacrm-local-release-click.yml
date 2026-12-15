@@ -57,6 +57,7 @@ jobs:
           import { randomBytes } from 'node:crypto'
           import { spawn, execFileSync } from 'node:child_process'
           import { createClient } from '@supabase/supabase-js'
+          import { createServerClient } from '@supabase/ssr'
           const cfg=JSON.parse(readFileSync(process.env.RUNNER_TEMP+'/wacrm-local-status.json','utf8'))
           const assert=(value,label)=>{if(!value)throw Error(label)}
           const api=new URL(cfg.API_URL)
@@ -123,20 +124,33 @@ jobs:
               if(!ready)await new Promise(resolve=>setTimeout(resolve,1000))
             }
             assert(ready,'LOCAL_APP_UNAVAILABLE')
-            stage='login and locate contact card'
+            stage='authenticate the local owner'
+            const jar=new Map()
+            const auth=createServerClient(api.origin,anon,{cookies:{
+              getAll:()=>Array.from(jar,([name,value])=>({name,value})),
+              setAll:cookies=>cookies.forEach(({name,value})=>jar.set(name,value))
+            }})
+            const login=await auth.auth.signInWithPassword({email,password})
+            assert(!login.error&&login.data?.user?.id===user&&jar.size>0,'LOCAL_OWNER_SESSION_FAILED')
+            console.log('Local owner session verified')
+            stage='verify owner can read the synthetic contact'
+            const visible=await auth.from('contacts').select('id').eq('id',contact).single()
+            assert(!visible.error&&visible.data?.id===contact,'LOCAL_OWNER_CONTACT_NOT_READABLE')
+            stage='start Chromium with the legitimate local session'
             const {chromium}=createRequire(process.env.RUNNER_TEMP+'/wacrm-local-ui-tools/smoke.cjs')('playwright-core')
             browser=await chromium.launch({executablePath:'/usr/bin/google-chrome',headless:true,args:['--no-sandbox']})
             const ctx=await browser.newContext({locale:'en-US'})
+            await ctx.addCookies(Array.from(jar,([name,value])=>({name,value,url:root,httpOnly:false,sameSite:'Lax'})))
             await ctx.route('**/*',route=>{
-              const url=new URL(route.request().url())
-              return url.origin===root||url.origin===api.origin ? route.continue() : route.abort()
+              const url=new URL(route.request().url()).origin
+              return url===root||url===api.origin ? route.continue() : route.abort()
             })
+            stage='check authenticated browser session'
+            const check=await ctx.request.get(root+'/api/agent-tasks',{timeout:60000})
+            assert(check.status()===200,'BROWSER_OWNER_HTTP_'+check.status())
+            stage='open the synthetic contact card'
             const page=await ctx.newPage()
-            await page.goto(root+'/login',{timeout:60000})
-            await page.locator('#email').fill(email)
-            await page.locator('#password').fill(password)
-            await Promise.all([page.waitForURL('**/dashboard',{timeout:60000}),page.locator('button[type=submit]').click()])
-            await page.goto(root+'/contacts',{timeout:60000})
+            await page.goto(root+'/contacts',{timeout:60000,waitUntil:'domcontentloaded'})
             await page.getByText('Local QA Outreach',{exact:true}).first().click({timeout:60000})
             const button=page.getByRole('button',{name:'Allow new messages',exact:true})
             stage='verify release is unavailable before a verified message'
