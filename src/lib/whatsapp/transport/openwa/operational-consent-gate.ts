@@ -1,6 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
-import { isOpenWATest1Project, isOpenWATestProject } from './environment'
+import { isAdditionalOpenWATestProject, isOpenWATestProject } from './environment'
 import { OpenWAPreDispatchDenied } from './pre-dispatch-denied'
 
 /**
@@ -40,7 +40,7 @@ function deny(reason: OpenWAOperationalDenialReason): never {
 export function openWAOperationalGateMode(): OpenWAOperationalGateMode {
   if (isOpenWATestProject()) {
     const mode = process.env.WACRM_W07_TEST_GATE_MODE
-    if (isOpenWATest1Project()) {
+    if (isAdditionalOpenWATestProject()) {
       if (mode === undefined || mode === '' || mode === 'enforce') return 'enforce_test'
       return deny('operational_test_configuration_invalid')
     }

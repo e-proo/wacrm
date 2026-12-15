@@ -6,8 +6,9 @@ SOF-18's fixed-UTC/elapsed-minute scheduler; no calendar/DST semantics.
 
 ## Execution / opt-in
 
-- Local `npm run dev` already starts one 15-second TEST-only loop
-  (unless `WACRM_DEV_AGENT_TASK_WORKER=off`), using `CRON_SECRET`.
+- Local `npm run dev` starts a 15-second TEST-only loop only with
+  `WACRM_DEV_AGENT_TASK_WORKER=on` and explicit `WACRM_TEST_WORKERS_ACK`,
+  using `CRON_SECRET`. Otherwise no local polling starts.
 - The optional GitHub Actions `SCH-4 TEST Agent Task Scheduler` calls that
   **same** endpoint every 5 minutes, and is **disabled by default**:
   repository variable `WACRM_SCH4_TEST_SCHEDULER_ENABLED` must be exactly

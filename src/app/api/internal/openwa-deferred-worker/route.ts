@@ -1,7 +1,6 @@
 /** TEST-only, authenticated signed-OpenWA deferred identity/ACK recovery tick. */
 import { timingSafeEqual } from 'node:crypto'
 import { NextResponse } from 'next/server'
-import { isOpenWATestProject } from '@/lib/whatsapp/transport/guardrails'
 import { processOpenWADeferredTick } from '@/lib/whatsapp/transport/openwa/deferred-worker'
 
 import { testWorkerInvocationAllowed } from '@/lib/whatsapp/transport/openwa/environment'
@@ -15,7 +14,7 @@ function authorized(auth: string | null, secret: string): boolean {
   return actual.length === expected.length && timingSafeEqual(actual, expected)
 }
 export async function POST(request: Request) {
-  if (!isOpenWATestProject() || !testWorkerInvocationAllowed()) {
+  if (!testWorkerInvocationAllowed()) {
     return NextResponse.json({ error: 'TEST only' }, { status: 403, headers })
   }
   const secret = process.env.CRON_SECRET

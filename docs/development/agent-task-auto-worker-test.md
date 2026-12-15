@@ -12,11 +12,14 @@ creating the durable task is not the same as running it.
 
 `npm run dev` launches the normal Next.js development server **and** an
 independent local Node timer which requests the dedicated, secret-protected
-`POST /api/internal/ai-agent-task-worker`. The timer is enabled only if
-`NEXT_PUBLIC_SUPABASE_URL=https://pqirsnfupofhulmewakq.supabase.co`
-and `WACRM_DEV_AGENT_TASK_WORKER` is unset or `on`.
-Use `WACRM_DEV_AGENT_TASK_WORKER=off` in `.env.local` to opt out and
-restart. Unknown values fail closed.
+`POST /api/internal/ai-agent-task-worker`. The timer is enabled only on a recognized Supabase TEST deployment,
+with both `WACRM_DEV_AGENT_TASK_WORKER=on` and
+`WACRM_TEST_WORKERS_ACK=I_ACCEPT_TEST_WHATSAPP_SENDS`. Missing or
+unknown values leave local polling off. TEST and TEST1 are recognized
+without extra configuration. Register any additional dedicated TEST
+project once using the exact HTTPS project URL in the server-only,
+comma-separated `WACRM_TEST_SUPABASE_URLS` list. Do not add Production.
+The same worker and Inbox flags apply to all registered TEST projects.
 
 The runner loads `.env.local` through Next's env loader, inherits
 or generates a **process-local random** `CRON_SECRET` for Next and the

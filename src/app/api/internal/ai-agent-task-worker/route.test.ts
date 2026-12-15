@@ -1,11 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const stubs = vi.hoisted(() => ({
-  isTest: vi.fn(), triggers: vi.fn(), tasks: vi.fn(), outbound: vi.fn(),
+  triggers: vi.fn(), tasks: vi.fn(), outbound: vi.fn(),
   rpc: vi.fn(),
-}))
-vi.mock('@/lib/whatsapp/transport/guardrails', () => ({
-  isOpenWATestProject: stubs.isTest,
 }))
 vi.mock('@/lib/ai/tasks/trigger-worker', () => ({
   processAgentTaskTriggerQueue: stubs.triggers,
@@ -31,7 +28,9 @@ function request(secret = 'test-secret') {
 beforeEach(() => {
   vi.stubEnv('CRON_SECRET','test-secret')
   vi.clearAllMocks()
-  stubs.isTest.mockReturnValue(true)
+  vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL','https://pqirsnfupofhulmewakq.supabase.co')
+  vi.stubEnv('WACRM_TEST_SUPABASE_URLS','')
+  vi.stubEnv('WACRM_TEST_WORKERS_ACK','')
   stubs.rpc.mockImplementation(async (name: string) => ({
     data: name === 'begin_agent_task_scheduler_tick' ||
           name === 'finish_agent_task_scheduler_tick', error: null,
@@ -44,9 +43,21 @@ afterEach(() => vi.unstubAllEnvs())
 
 describe('TEST-only automatic Agent Task worker endpoint', () => {
   it('rejects production before accessing any queue or credential', async () => {
-    stubs.isTest.mockReturnValue(false)
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL','https://production.supabase.co')
+    vi.stubEnv('WACRM_TEST_WORKERS_ACK','I_ACCEPT_TEST_WHATSAPP_SENDS')
     expect((await POST(request())).status).toBe(403)
     expect(stubs.tasks).not.toHaveBeenCalled()
+  })
+  it.each(['https://lsfrjqeqranzicjdupxt.supabase.co','https://another-test.supabase.co'])(
+    'requires acknowledgement on %s before touching a queue', async url => {
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL',url)
+    vi.stubEnv('WACRM_TEST_SUPABASE_URLS','https://another-test.supabase.co')
+    expect((await POST(request())).status).toBe(403)
+    expect(stubs.tasks).not.toHaveBeenCalled()
+    vi.stubEnv('WACRM_TEST_WORKERS_ACK','I_ACCEPT_TEST_WHATSAPP_SENDS')
+    expect((await POST(request('wrong'))).status).toBe(401)
+    expect((await POST(request())).status).toBe(200)
+    expect(stubs.tasks).toHaveBeenCalledOnce()
   })
   it('fails closed without a configured secret or on invalid authorization', async () => {
     vi.stubEnv('CRON_SECRET','')

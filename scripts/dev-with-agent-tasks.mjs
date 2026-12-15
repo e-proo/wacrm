@@ -14,7 +14,7 @@ const port = developmentPort(args)
 const target = {
   nodeEnv: 'development',
   supabaseUrl: process.env.NEXT_PUBLIC_SUPABASE_URL,
-  test1Runtime: process.env.WACRM_TEST1_RUNTIME,
+  testSupabaseUrls: process.env.WACRM_TEST_SUPABASE_URLS,
   workerAck: process.env.WACRM_TEST_WORKERS_ACK,
 }
 const enabled = shouldRunDevTaskWorker({ ...target, mode: process.env.WACRM_DEV_AGENT_TASK_WORKER })

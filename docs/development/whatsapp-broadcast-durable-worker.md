@@ -29,14 +29,14 @@ Dashboard wizard / Public API / Resume button
 3. A campaign is frozen to one account/provider/connection. Enqueue validates every recipient row. Its actual destination number is snapshotted once, so editing the CRM contact cannot redirect a queued send.
 4. One recipient is processed per tick; next attempt is deferred 15 seconds for Meta or 30 seconds for OpenWA. This is a safe TEST throughput bound, *not* a production throughput SLA.
 5. Unknown outcomes, token loss, missing provider configuration, and invalid plans pause the job for human review. Proven OpenWA pre-dispatch denials are the only `failed` category that can be intentionally requeued by the **Retry failed** action.
-6. The worker cannot be invoked by browser users or public API keys; its endpoint requires `CRON_SECRET` and the pinned TEST project URL. Queue tables and RPCs are service-role only; a separate authorized read-only API projects status to the dashboard.
+6. The worker cannot be invoked by browser users or public API keys; its endpoint requires `CRON_SECRET` and a registered TEST project URL. Queue tables and RPCs are service-role only; a separate authorized read-only API projects status to the dashboard.
 7. The legacy `/api/whatsapp/broadcast` batch-send route now fails closed with HTTP 410. Existing clients must use the durable enqueue endpoint, not bypass the queue.
 8. New campaigns are drafted first; partial audience persistence never triggers a send. After all recipient rows are stored, the caller enqueues exactly one durable job. A process interruption **before enqueue** leaves a draft needing operator resume.
 
 ## TEST development operation
 
-- Run the app with the existing `npm run dev` wrapper and `NEXT_PUBLIC_SUPABASE_URL` set to the pinned TEST project. Do not run production API credentials against TEST.
-- `WACRM_DEV_BROADCAST_WORKER=on` (default on pinned TEST) processes queued campaigns automatically while the process is running. Set `WACRM_DEV_BROADCAST_WORKER=off` in `.env.local` and restart to disable. This does **not** disable the Agent Task worker; its independent switch is `WACRM_DEV_AGENT_TASK_WORKER`.
+- Run the app with the existing `npm run dev` wrapper and `NEXT_PUBLIC_SUPABASE_URL` set to a registered TEST project. Do not run production API credentials against TEST.
+- `WACRM_DEV_BROADCAST_WORKER=on` and explicit `WACRM_TEST_WORKERS_ACK` opt in; the worker processes queued campaigns automatically while the process is running. Set `WACRM_DEV_BROADCAST_WORKER=off` in `.env.local` and restart to disable. This does **not** disable the Agent Task worker; its independent switch is `WACRM_DEV_AGENT_TASK_WORKER`.
 - The internal endpoint is `POST /api/internal/whatsapp-broadcast-worker`, protected by `Authorization: Bearer $CRON_SECRET`. Never expose the secret in client or logs.
 - A worker crash is safe: unfinished queue jobs remain leased until expiry, then are reclaimed. Previously reserved recipients are quarantined for reconciliation; untouched pending recipients remain pending.
 - An operator can view queue status and paused reason from each campaign's details page. Normal resume handles untouched pending recipients; retry failed accepts **only** verified pre-dispatch denials. Never use either to bypass an unsettled recipient.

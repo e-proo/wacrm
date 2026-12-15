@@ -19,7 +19,7 @@ $previous=@{}
 try {
  foreach($flag in $flags){$previous[$flag]=[Environment]::GetEnvironmentVariable($flag,'Process');[Environment]::SetEnvironmentVariable($flag,'off','Process')}
  foreach($flag in $reviewFlags){$previous[$flag]=[Environment]::GetEnvironmentVariable($flag,'Process');[Environment]::SetEnvironmentVariable($flag,'false','Process')}
- node --input-type=module -e "import nextEnv from '@next/env';nextEnv.loadEnvConfig(process.cwd(),true);if(!['https://pqirsnfupofhulmewakq.supabase.co','https://lsfrjqeqranzicjdupxt.supabase.co'].includes(process.env.NEXT_PUBLIC_SUPABASE_URL)){console.error('Not pinned TEST; refusing UI QA');process.exit(1)} console.log('Pinned TEST; all development workers explicitly OFF')"
+ node --input-type=module -e "import nextEnv from '@next/env';import {isTestSupabaseUrl} from './scripts/test-environment.mjs';nextEnv.loadEnvConfig(process.cwd(),true);if(!isTestSupabaseUrl(process.env.NEXT_PUBLIC_SUPABASE_URL,process.env.WACRM_TEST_SUPABASE_URLS)){console.error('Unrecognized TEST target; refusing UI QA');process.exit(1)} console.log('TEST target verified; all development workers explicitly OFF')"
  if($LASTEXITCODE -ne 0){throw 'TEST preflight failed'}
  Write-Host "Open http://localhost:$Port/agents and use responsive developer tools. No automatic dispatch."
  npm run dev:next -- --port $Port

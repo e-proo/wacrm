@@ -1,14 +1,23 @@
-import {beforeEach,describe,expect,it,vi} from 'vitest'
+import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest'
 vi.mock('@/lib/whatsapp/encryption',()=>({encrypt:(value:string)=>'iv:'+Buffer.from(value).toString('hex')+':tag',decrypt:(value:string)=>Buffer.from(value.split(':')[1],'hex').toString('utf8')}))
 import {durableOpenWAIntakeEnabled,enqueueVerifiedIntake,intakeDigest,sealIntake,openIntake,readDurableWebhookBody,MAX_DURABLE_BODY_BYTES,readIntakeClaim,type IntakeClaim} from './durable-intake'
 const account='11111111-1111-4111-8111-111111111111',connection='22222222-2222-4222-8222-222222222222',id='33333333-3333-4333-8333-333333333333',token='44444444-4444-4444-8444-444444444444'
 const binding={accountId:account,connectionId:connection}
 const envelope={eventId:'evt',sessionId:'fixture',timestamp:'2026-11-26T14:00:00Z',event:'message',data:{text:'private fixture',media:{data:'aGVsbG8='}}}
 beforeEach(()=>{vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL','https://pqirsnfupofhulmewakq.supabase.co');vi.stubEnv('WACRM_OPENWA_DURABLE_INTAKE','test_only')})
+afterEach(()=>vi.unstubAllEnvs())
 describe('durable intake evidence',()=>{
  it('accepts only exact pinned TEST gate',()=>{
   expect(durableOpenWAIntakeEnabled()).toBe(true)
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL','https://pqirsnfupofhulmewakq.supabase.co.evil.example')
+  expect(durableOpenWAIntakeEnabled()).toBe(false)
+ })
+ it.each(['https://lsfrjqeqranzicjdupxt.supabase.co','https://another-test.supabase.co'])(
+  'uses the existing durable intake flag on %s', url => {
+  vi.stubEnv('WACRM_TEST_SUPABASE_URLS','https://another-test.supabase.co')
+  vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL',url)
+  expect(durableOpenWAIntakeEnabled()).toBe(true)
+  vi.stubEnv('WACRM_OPENWA_DURABLE_INTAKE','off')
   expect(durableOpenWAIntakeEnabled()).toBe(false)
  })
  it('deduplicates delivery timestamps and property ordering, not changed payload',()=>{
