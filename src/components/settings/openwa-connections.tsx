@@ -48,7 +48,7 @@ interface OpenWAApiPayload extends Record<string, unknown> {
   reconciliation_required?: boolean
   connections?: OpenWAConnection[]
   pilot?: { enforced: boolean; devMode: boolean; automaticallyEnforced?: boolean }
-  gateway_settings?: { rotation_allowed: boolean; custom_webhook_allowed: boolean }
+  gateway_settings?: { rotation_allowed: boolean; custom_webhook_allowed: boolean; test1_webhook_url?: string }
   connection?: { id: string }
   qr?: string
   expires_at?: string
@@ -72,6 +72,7 @@ export function OpenWAConnections({
   const [pilotDevMode, setPilotDevMode] = useState(false)
   const [gatewayRotationAllowed, setGatewayRotationAllowed] = useState(false)
   const [customWebhookAllowed, setCustomWebhookAllowed] = useState(false)
+  const [test1WebhookUrl, setTest1WebhookUrl] = useState<string | null>(null)
   const [selectedPilotId, setSelectedPilotId] = useState(requestedConnectionId ?? '')
   const pilotSectionRef = useRef<HTMLDivElement>(null)
   const reviewSectionRef = useRef<HTMLDivElement>(null)
@@ -114,6 +115,7 @@ export function OpenWAConnections({
       setPilotDevMode(data.pilot?.devMode === true)
       setGatewayRotationAllowed(data.gateway_settings?.rotation_allowed === true)
       setCustomWebhookAllowed(data.gateway_settings?.custom_webhook_allowed === true)
+      setTest1WebhookUrl(data.gateway_settings?.test1_webhook_url ?? null)
       setLoadError(null)
     } catch (error) {
       const reason = error instanceof Error ? error.message : w('loadOpenwa')
@@ -122,6 +124,7 @@ export function OpenWAConnections({
       setPilotDevMode(false)
       setGatewayRotationAllowed(false)
       setCustomWebhookAllowed(false)
+      setTest1WebhookUrl(null)
       toast.error(reason)
     } finally {
       setLoading(false)
@@ -186,7 +189,7 @@ export function OpenWAConnections({
     const nameChanged = name !== (editingConnection.display_name || 'WhatsApp Web')
     const gatewayChanged = url !== (editingConnection.gateway_base_url || '') || editApiKey.trim().length > 0
     const webhookChanged = editWebhookUrl.trim() !== (editingConnection.webhook_url || '')
-    const syncWebhook = customWebhookAllowed && (webhookChanged || (gatewayChanged && editWebhookUrl.trim().length > 0))
+    const syncWebhook = customWebhookAllowed && (webhookChanged || (!test1WebhookUrl && gatewayChanged && editWebhookUrl.trim().length > 0))
     if (!name || name.length > 120) return toast.error(w('sessionNameRequired'))
     if (!nameChanged && !gatewayChanged && !syncWebhook) { setEditingConnection(null); setEditApiKey(''); return }
     if (webhookChanged && (!customWebhookAllowed || !editWebhookUrl.trim())) {
@@ -607,10 +610,12 @@ export function OpenWAConnections({
           <div className="space-y-2">
             <Label htmlFor="openwa-edit-webhook">{w('sessionWebhookUrl')}</Label>
             <Input id="openwa-edit-webhook" type="url"
-              placeholder="https://wacrm.example.com/api/whatsapp/openwa/webhook"
+              placeholder={test1WebhookUrl ?? "https://wacrm.example.com/api/whatsapp/openwa/webhook"}
               value={editWebhookUrl} onChange={(event) => setEditWebhookUrl(event.target.value)}
               disabled={busy !== null || !customWebhookAllowed} />
-            <p className="text-xs text-muted-foreground">{w('sessionWebhookHint')}</p>
+            <p className="text-xs text-muted-foreground">{test1WebhookUrl
+              ? (ar ? 'استخدم عنوان TEST1 العام المضبوط على الخادم. لا يتغيّر عنوان الاستقبال المشترك تلقائيًا.' : 'Use the public TEST1 address configured on the server. The shared callback is not moved automatically.')
+              : w('sessionWebhookHint')}</p>
           </div>
           {editBaseUrl.toLowerCase().includes('.trycloudflare.com') && <Alert>
             <AlertDescription>{w('quickTunnelWarning')}</AlertDescription>

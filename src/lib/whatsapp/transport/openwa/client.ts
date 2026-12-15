@@ -240,7 +240,9 @@ export class OpenWAClient {
     }
     return { qr }
   }
-  async configureWebhook(sessionId: string, url: string, secret: string, correlationId?: string): Promise<void> {
+  async configureWebhook(sessionId: string, url: string, secret: string, correlationId?: string,
+    replacement?: { expectedCurrentUrl: string | null },
+  ): Promise<void> {
     if (!secret || secret.length < 16) throw new WhatsAppTransportError('invalid_request', 'OpenWA webhook signing secret is too short')
     validateOpenWAWebhookUrl(url)
     const prefix = `/api/sessions/${encodeURIComponent(sessionId)}/webhooks`
@@ -258,6 +260,11 @@ export class OpenWAClient {
       if (owned.length > 1) {
         throw new WhatsAppTransportError('connection_restricted',
           'Multiple WACRM webhook registrations exist. Resolve duplicates in the OpenWA dashboard first')
+      }
+      if (replacement && owned.length === 1 &&
+        owned[0].url !== url && owned[0].url !== replacement.expectedCurrentUrl) {
+        throw new WhatsAppTransportError('connection_restricted',
+          'This OpenWA session points to another WACRM webhook. No registration was changed')
       }
       const payload = {
         url, secret, events: ['message.received', 'message.sent', 'message.ack', 'message.failed', 'message.receipt',

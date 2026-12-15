@@ -186,6 +186,7 @@ describe('OpenWA signed webhook configuration', () => {
   })
 
   afterEach(() => {
+    vi.unstubAllEnvs()
     if (previousUrl === undefined) delete process.env.OPENWA_WEBHOOK_URL
     else process.env.OPENWA_WEBHOOK_URL = previousUrl
     if (previousProject === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL
@@ -273,6 +274,51 @@ describe('OpenWA signed webhook configuration', () => {
     expect(configure).not.toHaveBeenCalled()
     expect(dbFrom).not.toHaveBeenCalled()
     expect(savedWebhookUrls).toHaveLength(0)
+  })
+
+  const test1Project = 'https://lsfrjqeqranzicjdupxt.supabase.co'
+  const newCallback = 'https://test1.example.com/api/whatsapp/openwa/webhook'
+  const oldCallback = 'https://test.example.com/api/whatsapp/openwa/webhook'
+
+  function configureTest1(callback: string | undefined = newCallback) {
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', test1Project)
+    vi.stubEnv('WACRM_TEST1_OPENWA_GATEWAY_EDIT', 'on')
+    vi.stubEnv('WACRM_TEST1_OPENWA_WEBHOOK_URL', callback)
+    vi.stubEnv('WACRM_TEST1_OPENWA_PREVIOUS_WEBHOOK_URL', undefined)
+  }
+
+  it('does not fall back to legacy defaults when TEST1 is missing its own endpoint', async () => {
+    configureTest1('')
+    expect((await POST(request('configure_webhook'), context())).status).toBe(409)
+    expect(dbFrom).not.toHaveBeenCalled()
+    expect(configure).not.toHaveBeenCalled()
+  })
+
+  it('syncs only the configured TEST1 URL, not copied credentials or the legacy fallback', async () => {
+    configureTest1()
+    h.credentials.mockResolvedValueOnce({
+      credentials: { webhookSecret: 'existing-server-only-secret', webhookUrl: oldCallback },
+      client: { configureWebhook: configure },
+    })
+    expect((await POST(request('configure_webhook'), context())).status).toBe(200)
+    expect(configure).toHaveBeenCalledWith('gateway-session-1', newCallback, 'existing-server-only-secret',
+      CONNECTION, { expectedCurrentUrl: null })
+    expect(savedWebhookUrls).toEqual([newCallback])
+  })
+
+  it('requires the configured TEST1 callback, and forwards only the explicitly expected prior address', async () => {
+    configureTest1()
+    vi.stubEnv('WACRM_TEST1_OPENWA_PREVIOUS_WEBHOOK_URL', oldCallback)
+    const customRequest = (url: string) => new Request('https://localhost/', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'configure_webhook', webhook_url: url }),
+    })
+    expect((await POST(customRequest(oldCallback), context())).status).toBe(400)
+    expect(dbFrom).not.toHaveBeenCalled()
+    expect((await POST(customRequest(newCallback), context())).status).toBe(200)
+    expect(configure).toHaveBeenCalledWith('gateway-session-1', newCallback, 'existing-server-only-secret',
+      CONNECTION, { expectedCurrentUrl: oldCallback })
+    expect(savedWebhookUrls).toEqual([newCallback])
   })
 
   it('does not store a webhook URL if OpenWA rejects the update', async () => {

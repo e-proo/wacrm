@@ -4,7 +4,7 @@ import { NextResponse } from 'next/server'
 import { encrypt } from '@/lib/whatsapp/encryption'
 import { validateOpenWABaseUrl } from '@/lib/whatsapp/transport/openwa/client'
 import { isOpenWATestProject, openWAPilotEnforcementEnabled } from '@/lib/whatsapp/transport/guardrails'
-import { canRotateOpenWAGateway } from '@/lib/whatsapp/transport/openwa/environment'
+import { canRotateOpenWAGateway, getTest1OpenWAWebhookUrl } from '@/lib/whatsapp/transport/openwa/environment'
 import { requireOpenWASessionAdmin } from '@/lib/whatsapp/transport/openwa/session-auth'
 import { resolveOpenWAClient } from '@/lib/whatsapp/transport/openwa/credentials'
 import { normalizeOpenWAConnectionState } from '@/lib/whatsapp/transport/openwa/session-lifecycle'
@@ -111,7 +111,12 @@ export async function GET() {
       }
     })
     const devMode = isOpenWATestProject()
-    return NextResponse.json({ connections, gateway_settings: { rotation_allowed: canRotateOpenWAGateway(), custom_webhook_allowed: devMode }, pilot: {
+    const test1WebhookUrl = getTest1OpenWAWebhookUrl()
+    return NextResponse.json({ connections, gateway_settings: {
+      rotation_allowed: canRotateOpenWAGateway(),
+      custom_webhook_allowed: devMode || test1WebhookUrl !== null,
+      ...(test1WebhookUrl ? { test1_webhook_url: test1WebhookUrl } : {}),
+    }, pilot: {
       enforced: openWAPilotEnforcementEnabled(),
       devMode,
       automaticallyEnforced: devMode,
