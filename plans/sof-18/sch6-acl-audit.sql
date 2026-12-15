@@ -6,7 +6,7 @@ SELECT c.oid,c.relname,c.relacl,c.relrowsecurity,c.relforcerowsecurity
 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
 WHERE n.nspname='public' AND c.relkind IN ('r','p');
 CREATE TEMP TABLE sch6_column_before AS
-SELECT a.attrelid,a.attnum,a.attname,a.attacl
+SELECT a.attrelid,a.attnum,a.attname,a.attacl,has_column_privilege('service_role',a.attrelid,a.attnum,'SELECT') AS prior_effective_read
 FROM pg_attribute a JOIN sch6_table_before b ON b.oid=a.attrelid
 WHERE a.attnum>0 AND NOT a.attisdropped;
 CREATE TEMP TABLE sch6_policy_before AS
@@ -18,7 +18,7 @@ FROM pg_policy p JOIN sch6_table_before b ON b.oid=p.polrelid;
 
 CREATE TEMP TABLE sch6_acl_diff AS
 SELECT b.relname AS table_name,a.attname AS column_name, after_acl.grantor, after_acl.grantee,
-       after_acl.privilege_type,after_acl.is_grantable
+       after_acl.privilege_type,after_acl.is_grantable,ac.prior_effective_read
 FROM pg_attribute a JOIN sch6_column_before ac ON ac.attrelid=a.attrelid AND ac.attnum=a.attnum
 JOIN sch6_table_before b ON b.oid=a.attrelid
 CROSS JOIN LATERAL aclexplode(a.attacl) after_acl
@@ -48,6 +48,8 @@ END
 $audit$;
 
 SELECT 'SCH6 ACL AUDIT: column SELECT only, service_role only, no grant option; table ACLs and all RLS unchanged' AS result;
-SELECT table_name,count(*) AS direct_grants_added,string_agg(column_name,', ' ORDER BY column_name) AS columns
+SELECT table_name,count(*) AS direct_grants_added,
+       count(*) FILTER(WHERE NOT prior_effective_read) AS newly_readable,
+       string_agg(column_name,', ' ORDER BY column_name) FILTER(WHERE NOT prior_effective_read) AS newly_readable_columns
 FROM sch6_acl_diff GROUP BY table_name ORDER BY table_name;
 ROLLBACK;
