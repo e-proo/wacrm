@@ -6,6 +6,8 @@ import { processAgentTaskQueue } from '@/lib/ai/tasks/orchestrator'
 import { processAgentTaskOutboundRunQueue } from '@/lib/ai/tasks/outbound-worker'
 import { supabaseAdmin } from '@/lib/ai/admin-client'
 
+import { testWorkerInvocationAllowed } from '@/lib/whatsapp/transport/openwa/environment'
+
 export const runtime = 'nodejs'
 export const maxDuration = 60
 const headers = { 'Cache-Control': 'private, no-store' }
@@ -24,7 +26,7 @@ function authorized(value: string | null, secret: string): boolean {
  * policy, recipient Pilot admission, reservations and reconciliation.
  */
 export async function POST(request: Request) {
-  if (!isOpenWATestProject()) {
+  if (!isOpenWATestProject() || !testWorkerInvocationAllowed()) {
     return NextResponse.json({error:'TEST only'}, {status:403,headers})
   }
   const secret = process.env.CRON_SECRET

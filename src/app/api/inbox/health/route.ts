@@ -2,7 +2,7 @@ import {NextResponse} from 'next/server'
 import {requireRole,UnauthorizedError,ForbiddenError} from '@/lib/auth/account'
 import {supabaseAdmin} from '@/lib/automations/admin-client'
 import {checkRateLimit,rateLimitResponse} from '@/lib/rate-limit'
-import {isOpenWATestProject} from '@/lib/whatsapp/transport/openwa/environment'
+import {scopedInboxReadEnabled} from '@/lib/inbox/scoped-ui-gate'
 import {normalizeInboxHealth} from '@/lib/inbox/health-model'
 export const dynamic='force-dynamic'
 const headers={'Cache-Control':'private, no-store, max-age=0','Vary':'Cookie'}
@@ -12,7 +12,7 @@ export async function GET(request:Request){
   const ctx=await requireRole('admin')
   // The observability endpoint is a TEST-only and server-side administrator
   // read. Neither a browser account header nor a query param may override it.
-  if(!isOpenWATestProject()||process.env.WACRM_INBOX_READ_API!=='test_only')return failure('health_disabled',403)
+  if(!scopedInboxReadEnabled())return failure('health_disabled',403)
   if(request.headers.get('x-wacrm-inbox-account')!==ctx.accountId||request.headers.get('x-wacrm-inbox-actor')!==ctx.userId)return failure('context_changed',403)
   if(new URL(request.url).searchParams.size!==0)return failure('invalid_query',400)
   const limit=checkRateLimit('inbox-health:'+ctx.userId,{limit:12,windowMs:60000})

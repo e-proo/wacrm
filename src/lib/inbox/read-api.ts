@@ -2,9 +2,8 @@ import { createHmac, timingSafeEqual } from 'node:crypto'
 import { NextResponse } from 'next/server'
 import { requireRole, UnauthorizedError, ForbiddenError } from '@/lib/auth/account'
 import { supabaseAdmin } from '@/lib/automations/admin-client'
-import { isOpenWATestProject } from '@/lib/whatsapp/transport/openwa/environment'
 import { hasMinRole } from '@/lib/auth/roles'
-import { scopedInboxEnabled } from './scoped-ui-gate'
+import { scopedInboxEnabled, scopedInboxReadEnabled } from './scoped-ui-gate'
 import { signReadSnapshot,validWatermark } from './read-snapshot'
 
 type Op = 'channels'|'connections'|'threads'|'history'|'resolve'|'counts'|'observations'|'tags'
@@ -76,7 +75,7 @@ export async function inboxRead(request:Request,op:Op,ids:{thread?:string;parent
   // Optional expected context is a mismatch fence, not an account override.
   const expectedAccount=request.headers.get('x-wacrm-inbox-account'), expectedActor=request.headers.get('x-wacrm-inbox-actor')
   if((expectedAccount!==null||expectedActor!==null)&&(expectedAccount!==ctx.accountId||expectedActor!==ctx.userId)) return NextResponse.json({error:'Account context changed'},{status:403,headers})
-  if(!isOpenWATestProject()||process.env.WACRM_INBOX_READ_API!=='test_only') return NextResponse.json({error:'Inbox read API disabled'},{status:403,headers})
+  if(!scopedInboxReadEnabled()) return NextResponse.json({error:'Inbox read API disabled'},{status:403,headers})
   const {input,cursor}=parseInboxRead(request,op,ids)
   const key=process.env.SUPABASE_SERVICE_ROLE_KEY
   if(!key)throw new Error('Server configuration')

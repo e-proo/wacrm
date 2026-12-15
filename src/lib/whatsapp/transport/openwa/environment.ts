@@ -1,8 +1,8 @@
 import { validateOpenWAWebhookUrl } from './client'
 import { WhatsAppTransportError } from '../types'
 
-/** TEST is pinned to exactly one Supabase project; never substring match hostnames. */
-export function isOpenWATestProject(url = process.env.NEXT_PUBLIC_SUPABASE_URL): boolean {
+/** Legacy TEST. Keep this distinct from the TEST1 runtime profile. */
+export function isLegacyOpenWATestProject(url = process.env.NEXT_PUBLIC_SUPABASE_URL): boolean {
   try {
     const parsed = new URL(url ?? '')
     return parsed.protocol === 'https:' &&
@@ -18,7 +18,7 @@ export function canRotateOpenWAGateway(
   url = process.env.NEXT_PUBLIC_SUPABASE_URL,
   optIn = process.env.WACRM_TEST1_OPENWA_GATEWAY_EDIT,
 ): boolean {
-  if (isOpenWATestProject(url)) return true
+  if (isLegacyOpenWATestProject(url)) return true
   return optIn === 'on' && isOpenWATest1Project(url)
 }
 
@@ -30,6 +30,20 @@ export function isOpenWATest1Project(url = process.env.NEXT_PUBLIC_SUPABASE_URL)
   } catch {
     return false
   }
+}
+
+// The standard test features keep their individual flags. TEST1 never makes
+// an unknown project or a tunnel hostname count as a test database.
+export function isOpenWATestProject(
+  url = process.env.NEXT_PUBLIC_SUPABASE_URL,
+  test1Runtime = process.env.WACRM_TEST1_RUNTIME,
+): boolean {
+  return isLegacyOpenWATestProject(url) || (test1Runtime === 'on' && isOpenWATest1Project(url))
+}
+
+export function testWorkerInvocationAllowed(env = process.env): boolean {
+  return !isOpenWATest1Project(env.NEXT_PUBLIC_SUPABASE_URL) ||
+    env.WACRM_TEST_WORKERS_ACK === 'I_ACCEPT_TEST_WHATSAPP_SENDS'
 }
 
 // TEST1 must never fall back to the copied TEST callback.

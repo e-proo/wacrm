@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { NextResponse } from 'next/server'
 import { requireRole,UnauthorizedError,ForbiddenError } from '@/lib/auth/account'
 import { supabaseAdmin } from '@/lib/automations/admin-client'
-import { isOpenWATestProject } from '@/lib/whatsapp/transport/openwa/environment'
+import { scopedInboxEnabled } from '@/lib/inbox/scoped-ui-gate'
 import { checkRateLimit,rateLimitResponse } from '@/lib/rate-limit'
 import { validId } from '@/lib/inbox/scoped-list-model'
 import { normalizeReadinessPage,normalizeReadinessRow,type ReadinessGates } from '@/lib/inbox/channel-readiness-model'
@@ -11,7 +11,7 @@ const headers={'Cache-Control':'private, no-store, max-age=0','Vary':'Cookie'}
 const fail=(code:string,status:number)=>NextResponse.json({error:code},{status,headers})
 function gates():ReadinessGates{return {shadow:process.env.WACRM_INBOX_SHADOW_ENROLLMENT==='true',
  canonical:process.env.WACRM_INBOX_CANONICAL_INGRESS==='test_only',actions:process.env.WACRM_INBOX_ACTIONS==='test_only',durable:process.env.WACRM_OPENWA_DURABLE_INTAKE==='test_only'}}
-function enabled(){return isOpenWATestProject()&&process.env.WACRM_INBOX_READ_API==='test_only'&&process.env.WACRM_INBOX_SCOPED_UI==='test_only'}
+function enabled(){return scopedInboxEnabled()}
 function matches(request:Request,ctx:{accountId:string;userId:string}){return request.headers.get('x-wacrm-inbox-account')===ctx.accountId&&request.headers.get('x-wacrm-inbox-actor')===ctx.userId}
 function errorResponse(e:unknown){return e instanceof UnauthorizedError?fail('unauthorized',401):e instanceof ForbiddenError?fail('forbidden',403):fail('readiness_unavailable',503)}
 export async function GET(request:Request){

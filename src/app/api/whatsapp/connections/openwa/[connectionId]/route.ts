@@ -4,7 +4,7 @@ import { NextResponse } from 'next/server'
 import { encrypt } from '@/lib/whatsapp/encryption'
 import { OpenWAClient, validateOpenWABaseUrl, validateOpenWAWebhookUrl } from '@/lib/whatsapp/transport/openwa/client'
 import { isOpenWATestProject } from '@/lib/whatsapp/transport/guardrails'
-import { canEditTest1OpenWAWebhook, canRotateOpenWAGateway, getTest1OpenWAWebhookUrl, isOpenWATest1Project, resolveTest1OpenWAWebhookDestination } from '@/lib/whatsapp/transport/openwa/environment'
+import { canEditTest1OpenWAWebhook, canRotateOpenWAGateway, getTest1OpenWAWebhookUrl, isLegacyOpenWATestProject, isOpenWATest1Project, resolveTest1OpenWAWebhookDestination } from '@/lib/whatsapp/transport/openwa/environment'
 import { resolveOpenWAClient } from '@/lib/whatsapp/transport/openwa/credentials'
 
 import { requireOpenWASessionAdmin } from '@/lib/whatsapp/transport/openwa/session-auth'
@@ -106,7 +106,7 @@ export async function POST(request: Request, context: Context) {
       if ((isTest1 || inspect) && !canEditTest1) {
         throw new WhatsAppTransportError('connection_restricted', 'TEST1 webhook editing is not enabled')
       }
-      if (supplied && !isOpenWATestProject() && !canEditTest1) {
+      if (supplied && !isLegacyOpenWATestProject() && !canEditTest1) {
         throw new WhatsAppTransportError('connection_restricted', 'Custom webhook URLs are editable on TEST only')
       }
       const requested = typeof body.webhook_url === 'string' ? body.webhook_url.trim() : ''

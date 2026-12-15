@@ -1,6 +1,6 @@
 import { describe,it,expect,vi,afterEach } from 'vitest'
 import { defaultFilters,fetchInbox,listQuery,parseLocation,preferenceKey,readPreference,sameScope,selectExact,selectionHref,mergePage,pagePath,type ScopedRow,type InboxContext } from './scoped-list-model'
-import { scopedInboxEnabled } from './scoped-ui-gate'
+import { scopedInboxActionsEnabled, scopedInboxEnabled, scopedInboxReadEnabled } from './scoped-ui-gate'
 const a='11111111-1111-4111-8111-111111111111',b='22222222-2222-4222-8222-222222222222',c='33333333-3333-4333-8333-333333333333',d='44444444-4444-4444-8444-444444444444'
 const ctx:InboxContext={accountId:a,userId:b}
 const row=(id:string,channel:string|null,scope:ScopedRow['scope']='active'):ScopedRow=>({id,conversation_id:d,channel_id:channel,provider:channel?'openwa':null,scope,read_only:true,route_ready:scope==='active',status:'open',preview:'fixture',last_message_at:null,unread_count_known:1,contact:{id:a,name:'Fixture',phone:'15551234567',company:null}})
@@ -71,4 +71,16 @@ describe('scoped inbox selection and fetch boundary',()=>{
   expect(scopedInboxEnabled({...env,WACRM_INBOX_READ_API:'off'})).toBe(false)
   expect(scopedInboxEnabled({...env,NEXT_PUBLIC_SUPABASE_URL:'https://prod.example'})).toBe(false)
  })
+ it('restores the TEST1 Inbox and read API together without opening actions', () => {
+  const env: NodeJS.ProcessEnv = { NODE_ENV: 'test', NEXT_PUBLIC_SUPABASE_URL: 'https://lsfrjqeqranzicjdupxt.supabase.co', WACRM_TEST1_RUNTIME: 'on' }
+  expect(scopedInboxEnabled(env)).toBe(true)
+  expect(scopedInboxReadEnabled(env)).toBe(true)
+  expect(scopedInboxActionsEnabled(env)).toBe(false)
+  expect(scopedInboxActionsEnabled({...env, WACRM_INBOX_ACTIONS:'test_only'})).toBe(true)
+  expect(scopedInboxEnabled({...env, WACRM_TEST1_RUNTIME:'off'})).toBe(false)
+  expect(scopedInboxEnabled({...env, WACRM_INBOX_READ_API:'off'})).toBe(false)
+  expect(scopedInboxEnabled({...env, WACRM_INBOX_SCOPED_UI:'off'})).toBe(false)
+  expect(scopedInboxEnabled({...env, NEXT_PUBLIC_SUPABASE_URL:'https://other.supabase.co'})).toBe(false)
+ })
+
 })

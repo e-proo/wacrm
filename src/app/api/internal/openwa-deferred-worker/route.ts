@@ -4,6 +4,8 @@ import { NextResponse } from 'next/server'
 import { isOpenWATestProject } from '@/lib/whatsapp/transport/guardrails'
 import { processOpenWADeferredTick } from '@/lib/whatsapp/transport/openwa/deferred-worker'
 
+import { testWorkerInvocationAllowed } from '@/lib/whatsapp/transport/openwa/environment'
+
 export const runtime = 'nodejs'
 export const maxDuration = 120
 const headers = { 'Cache-Control': 'private, no-store' }
@@ -13,7 +15,7 @@ function authorized(auth: string | null, secret: string): boolean {
   return actual.length === expected.length && timingSafeEqual(actual, expected)
 }
 export async function POST(request: Request) {
-  if (!isOpenWATestProject()) {
+  if (!isOpenWATestProject() || !testWorkerInvocationAllowed()) {
     return NextResponse.json({ error: 'TEST only' }, { status: 403, headers })
   }
   const secret = process.env.CRON_SECRET
