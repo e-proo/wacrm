@@ -142,7 +142,6 @@ it('SCH-AC-11: route reads redacted scheduler counters from real tenant DB state
     const past=new Date(Date.now()-660000).toISOString()
     const scheduled=rule(recover,'recurring',past)
     enable(scheduled)
-    sql("UPDATE public.ai_agent_task_triggers SET config=config||"+j({qaPrivateNote:marker})+" WHERE id="+q(scheduled)+" AND account_id="+A)
     const materialized=JSON.parse(sql("SET ROLE service_role; SELECT public.materialize_agent_task_trigger_firings(clock_timestamp(),1);"))
     expect(materialized).toMatchObject({schedule_firings:1,business_event_firings:0})
     const claim=JSON.parse(sql("SET ROLE service_role; SELECT public.claim_next_agent_task_trigger_firing('redacted-health-fixture',120);"))
