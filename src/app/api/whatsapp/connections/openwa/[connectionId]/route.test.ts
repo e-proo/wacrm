@@ -321,6 +321,63 @@ describe('OpenWA signed webhook configuration', () => {
     expect(savedWebhookUrls).toEqual([newCallback])
   })
 
+  const quickCallback = 'https://new-wacrm-tunnel.trycloudflare.com/api/whatsapp/openwa/webhook'
+  const webhookAction = (body: Record<string, unknown>) => new Request('https://localhost/', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  })
+
+  it('inspects the live shared callback without modifying provider or DB settings', async () => {
+    configureTest1('')
+    const inspect = vi.fn().mockResolvedValue(oldCallback)
+    h.credentials.mockResolvedValueOnce({
+      credentials: { webhookUrl: newCallback }, // deliberately different from the provider
+      client: { configureWebhook: configure, getRegisteredWACRMWebhookUrl: inspect },
+    })
+    const response = await POST(webhookAction({ action: 'inspect_webhook', webhook_url: quickCallback }), context())
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ current_webhook_url: oldCallback, requested_webhook_url: quickCallback })
+    expect(inspect).toHaveBeenCalledWith('gateway-session-1', CONNECTION)
+    expect(configure).not.toHaveBeenCalled()
+    expect(dbFrom).not.toHaveBeenCalledWith('whatsapp_connection_credentials')
+  })
+
+  it('saves a reviewed fresh Quick Tunnel without changing the configured env or using copied callback as authority', async () => {
+    configureTest1()
+    const result = await POST(webhookAction({
+      action: 'configure_webhook', webhook_url: quickCallback, expected_current_webhook_url: oldCallback,
+    }), context())
+    expect(result.status).toBe(200)
+    expect(configure).toHaveBeenCalledWith('gateway-session-1', quickCallback, 'existing-server-only-secret',
+      CONNECTION, { expectedCurrentUrl: oldCallback, requireExactCurrent: true })
+    expect(savedWebhookUrls).toEqual([quickCallback])
+    expect(process.env.WACRM_TEST1_OPENWA_WEBHOOK_URL).toBe(newCallback)
+  })
+
+  it('cannot inspect TEST1 live URLs from another project or before authentication', async () => {
+    configureTest1()
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://other.supabase.co'
+    const inspect = { action: 'inspect_webhook', webhook_url: quickCallback }
+    expect((await POST(webhookAction(inspect), context())).status).toBe(409)
+    process.env.NEXT_PUBLIC_SUPABASE_URL = test1Project
+    h.auth.mockRejectedValueOnce(new WhatsAppTransportError('authentication_or_configuration', 'not admin'))
+    expect((await POST(webhookAction(inspect), context())).status).toBe(403)
+    expect(dbFrom).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    'https://new-wacrm-tunnel.trycloudflare.com.example.com/api/whatsapp/openwa/webhook',
+    'https://new-wacrm-tunnel.trycloudflare.com:444/api/whatsapp/openwa/webhook',
+    'https://new-wacrm-tunnel.trycloudflare.com/api/whatsapp/openwa/webhook?shared=1',
+  ])('rejects an unapproved new destination before OPENWA access (%s)', async (url) => {
+    configureTest1('')
+    const response = await POST(webhookAction({
+      action: 'configure_webhook', webhook_url: url, expected_current_webhook_url: oldCallback,
+    }), context())
+    expect(response.status).toBe(400)
+    expect(dbFrom).not.toHaveBeenCalled()
+    expect(configure).not.toHaveBeenCalled()
+  })
+
   it('does not store a webhook URL if OpenWA rejects the update', async () => {
     process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://pqirsnfupofhulmewakq.supabase.co'
     configure.mockRejectedValue(new WhatsAppTransportError('connection_restricted', 'duplicate callbacks'))

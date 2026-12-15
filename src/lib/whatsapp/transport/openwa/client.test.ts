@@ -369,7 +369,7 @@ describe('OpenWA upstream REST contract', () => {
       throw new Error('must not create a duplicate webhook')
     }) as unknown as typeof fetch
     const client = new OpenWAClient({ baseUrl: 'https://gateway.example.com', apiKey: 'key', fetchImpl })
-    await client.configureWebhook('session-1', next, '1234567890123456', undefined, { expectedCurrentUrl: old })
+    await client.configureWebhook('session-1', next, '1234567890123456', undefined, { expectedCurrentUrl: old, requireExactCurrent: true })
     expect(calls.map(({ method }) => method)).toEqual(['GET', 'PUT', 'GET'])
     expect(calls[1].path).toBe('/api/sessions/session-1/webhooks/owned-webhook')
   })
@@ -385,6 +385,19 @@ describe('OpenWA upstream REST contract', () => {
       expect(fetchImpl).toHaveBeenCalledTimes(1)
     },
   )
+
+  it.each([
+    [],
+    [{ id: 'h1', url: 'https://someone-else.example.com/api/whatsapp/openwa/webhook' }],
+  ])('does not write after the reviewed provider state changes: %j', async (...webhooks) => {
+    const fetchImpl = vi.fn(async () => response(200, webhooks))
+    const client = new OpenWAClient({ baseUrl: 'https://gateway.example.com', apiKey: 'key', fetchImpl })
+    await expect(client.configureWebhook('s1',
+      'https://new-tunnel.trycloudflare.com/api/whatsapp/openwa/webhook', '1234567890123456', undefined, {
+        expectedCurrentUrl: 'https://reviewed.example.com/api/whatsapp/openwa/webhook', requireExactCurrent: true,
+      })).rejects.toMatchObject({ code: 'connection_restricted' })
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+  })
 
   it('refuses to guess which WACRM webhook owns a session when duplicates exist', async () => {
     const fetchImpl = vi.fn(async () => response(200, [
