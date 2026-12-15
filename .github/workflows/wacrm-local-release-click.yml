@@ -1,0 +1,195 @@
+name: WACRM local-only release button
+on:
+  push:
+    branches: [qa/wacrm-local-release-click-cba8da3]
+    paths: [.github/workflows/wacrm-local-release-click.yml]
+permissions:
+  contents: read
+concurrency:
+  group: wacrm-local-release-click
+  cancel-in-progress: false
+jobs:
+  local-browser:
+    if: github.repository == 'e-proo/wacrm' && github.ref == 'refs/heads/qa/wacrm-local-release-click-cba8da3'
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: cba8da3e214e2348b8a6fe973f4f78c64cc031e1
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 2.113.0
+      - name: Install and start only a disposable local Supabase stack
+        shell: bash
+        env:
+          SUPABASE_ACCESS_TOKEN: ""
+          SUPABASE_DB_PASSWORD: ""
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 'cba8da3e214e2348b8a6fe973f4f78c64cc031e1'
+          if [[ -e supabase/.temp || -L supabase/.temp ]]; then
+            quarantine=$(mktemp -d "$RUNNER_TEMP/wacrm-link.XXXXXXXX")
+            mv -- supabase/.temp "$quarantine/"
+          fi
+          test ! -e supabase/.temp/project-ref
+          test ! -e supabase/.temp/linked-project.json
+          npm ci --no-audit --no-fund
+          npm install --prefix "$RUNNER_TEMP/wacrm-local-ui-tools" --no-audit --no-fund --ignore-scripts playwright-core@1.56.1
+          command -v google-chrome >/dev/null
+          supabase start --help >/dev/null
+          supabase start --exclude studio,edge-runtime,logflare,vector,supavisor,realtime,imgproxy >"$RUNNER_TEMP/wacrm-local-start.log" 2>&1 || { echo "Disposable Supabase startup failed"; exit 1; }
+          supabase db reset --local --no-seed
+          test ! -e supabase/.temp/project-ref
+          test ! -e supabase/.temp/linked-project.json
+          umask 077
+          supabase status --output json >"$RUNNER_TEMP/wacrm-local-status.json"
+      - name: Click the release button and verify one receipt with no delivery
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          import { readFileSync } from 'node:fs'
+          import { createRequire } from 'node:module'
+          import { randomBytes } from 'node:crypto'
+          import { spawn, execFileSync } from 'node:child_process'
+          import { createClient } from '@supabase/supabase-js'
+          const cfg=JSON.parse(readFileSync(process.env.RUNNER_TEMP+'/wacrm-local-status.json','utf8'))
+          const assert=(value,label)=>{if(!value)throw Error(label)}
+          const api=new URL(cfg.API_URL)
+          const db=new URL(cfg.DB_URL)
+          const root='http://127.0.0.1:3131'
+          assert(api.href==='http://127.0.0.1:54321/'&&db.hostname==='127.0.0.1'&&db.port==='54322','REFUSE_NON_LOOPBACK')
+          const anon=cfg.ANON_KEY??cfg.PUBLISHABLE_KEY
+          const key=cfg.SERVICE_ROLE_KEY??cfg.SECRET_KEY
+          assert(anon&&key,'LOCAL_KEYS_UNAVAILABLE')
+          const pgEnv={PATH:process.env.PATH,HOME:process.env.HOME,PGPASSWORD:decodeURIComponent(db.password)}
+          const args=['-X','-qAt','-v','ON_ERROR_STOP=1','-h','127.0.0.1','-p','54322','-U','postgres','-d','postgres']
+          const sql=(source)=>execFileSync('psql',[...args,'-f','-'],{input:source,env:pgEnv,encoding:'utf8',stdio:['pipe','pipe','pipe']}).trim()
+          let stage='install reviewed candidate files', server, browser
+          try {
+            execFileSync('psql',[...args,'--single-transaction',
+            '-f', 'plans/sof-104/account-outbound-cutover-candidate.sql',
+            '-f', 'plans/sof-114/runtime-settings-candidate.sql',
+            '-f', 'plans/sof-114/task-run-control-candidate.sql',
+            '-f', 'plans/sof-114/task-target-control-candidate.sql',
+            '-f', 'plans/sof-114/outreach-suppression-candidate.sql',
+            '-f', 'plans/sof-115/ingress-evidence-candidate.sql',
+            '-f', 'plans/sof-115/outreach-release-candidate.sql',
+            '-f', 'plans/sof-115/task-origin-candidate.sql',
+            '-f', 'plans/sof-115/task-reserve-claim-candidate.sql',
+            '-f', 'plans/sof-115/task-final-fence-candidate.sql'
+            ],{env:pgEnv,stdio:['ignore','ignore','pipe']})
+            const admin=createClient(api.origin,key,{auth:{persistSession:false,autoRefreshToken:false}})
+            const email='wacrm-local-release@example.test'
+            const password=randomBytes(26).toString('base64url')
+            const contact='00000000-0000-4000-8000-000000001152'
+            stage='create isolated owner and opt-out fixture'
+            const owner=await admin.auth.admin.createUser({email,password,email_confirm:true,user_metadata:{full_name:'WACRM Local QA'}})
+            const user=owner.data?.user?.id
+            assert(!owner.error&&/^[a-f0-9-]{36}$/.test(user??''),'LOCAL_OWNER_UNAVAILABLE')
+            sql(`
+            do $a$
+            declare a uuid; c uuid; meta uuid; d timestamptz; cv timestamptz;
+            begin
+              select account_id into strict a from public.profiles where user_id='${user}';
+              insert into public.whatsapp_config(user_id,account_id,phone_number_id,access_token,status)
+              values('${user}',a,'15555550115','fixture-only','connected') returning updated_at into cv;
+              insert into public.whatsapp_connections(account_id,provider,status,provider_external_id)
+              values(a,'meta_cloud','connected','15555550115') returning id,updated_at into meta,d;
+              perform public.inbox_enroll_verified_channel(a,'${user}',meta,'meta_cloud','15555550115',null,null,d,cv,clock_timestamp(),'local-ui-fixture',true);
+              insert into public.contacts(id,user_id,account_id,phone,name) values('${contact}','${user}',a,'+15555550215','Local QA Outreach');
+              insert into public.conversations(user_id,account_id,contact_id,status,unread_count)
+              values('${user}',a,'${contact}','pending',0) returning id into c;
+              execute 'SET LOCAL ROLE service_role';
+              perform public.record_agent_outreach_suppression_v1(a,'${user}','${contact}',gen_random_uuid(),'opted_out',null);
+              if public.inspect_whatsapp_outreach_release_v1(a,'${user}','${contact}')->>'state' <> 'waiting' then
+                raise exception 'synthetic waiting prerequisite missing';
+              end if;
+              execute 'RESET ROLE';
+            end $a$;
+            `)
+            stage='start loopback application'
+            const env={PATH:process.env.PATH,HOME:process.env.HOME,NEXT_TELEMETRY_DISABLED:'1',NEXT_PUBLIC_SUPABASE_URL:api.origin,
+            NEXT_PUBLIC_SUPABASE_ANON_KEY:anon,SUPABASE_SERVICE_ROLE_KEY:key,WACRM_DEV_AGENT_TASK_WORKER_ACTIVE:'0',
+            WACRM_OUTREACH_RELEASE_REVIEW:'true',NEXT_PUBLIC_WACRM_OUTREACH_RELEASE_REVIEW:'true'}
+            server=spawn('node',['node_modules/next/dist/bin/next','dev','--webpack','--hostname','127.0.0.1','--port','3131'],{env,stdio:'ignore',detached:true})
+            let ready=false
+            for(let i=0;i<55&&!ready;i++){
+              try{ready=(await fetch(root+'/login',{signal:AbortSignal.timeout(9000)})).ok}catch{}
+              if(!ready)await new Promise(resolve=>setTimeout(resolve,1000))
+            }
+            assert(ready,'LOCAL_APP_UNAVAILABLE')
+            stage='login and locate contact card'
+            const {chromium}=createRequire(process.env.RUNNER_TEMP+'/wacrm-local-ui-tools/smoke.cjs')('playwright-core')
+            browser=await chromium.launch({executablePath:'/usr/bin/google-chrome',headless:true,args:['--no-sandbox']})
+            const ctx=await browser.newContext({locale:'en-US'})
+            await ctx.route('**/*',route=>{
+              const url=new URL(route.request().url())
+              return url.origin===root||url.origin===api.origin ? route.continue() : route.abort()
+            })
+            const page=await ctx.newPage()
+            await page.goto(root+'/login',{timeout:60000})
+            await page.locator('#email').fill(email)
+            await page.locator('#password').fill(password)
+            await Promise.all([page.waitForURL('**/dashboard',{timeout:60000}),page.locator('button[type=submit]').click()])
+            await page.goto(root+'/contacts',{timeout:60000})
+            await page.getByText('Local QA Outreach',{exact:true}).first().click({timeout:60000})
+            const button=page.getByRole('button',{name:'Allow new messages',exact:true})
+            stage='verify release is unavailable before a verified message'
+            await page.getByText('Waiting for a new verified WhatsApp message from this customer after the last stop request.',{exact:true}).waitFor({timeout:60000})
+            assert(await button.count()===0,'BUTTON_BEFORE_VERIFIED_INBOUND')
+            console.log('Button absent before a verified message PASS')
+            stage='add synthetic verified evidence to local fixture'
+            sql(`
+            do $b$
+            declare a uuid; c uuid; meta uuid; m uuid; t timestamptz:=clock_timestamp();
+            begin
+              select account_id into strict a from public.profiles where user_id='${user}';
+              select id into strict c from public.conversations where account_id=a and contact_id='${contact}';
+              select id into strict meta from public.whatsapp_connections where account_id=a and provider_external_id='15555550115';
+              insert into public.messages(conversation_id,sender_type,content_type,content_text,status,provider,connection_id,provider_message_id,created_at)
+              values(c,'customer','text','synthetic only','delivered','meta_cloud',meta,'local-qa-inbound',t) returning id into m;
+              execute 'SET LOCAL ROLE service_role';
+              if not public.inbox_record_meta_signed_ingress(a,meta,c,m,'local-qa-inbound','15555550115','15555550215',t)
+                 or not public.sof115_capture_verified_outreach_inbound(a,c,m,'meta_cloud',meta,'local-qa-inbound',t,null)
+              then raise exception 'synthetic verification fixture failed'; end if;
+              execute 'RESET ROLE';
+            end $b$;
+            `)
+            await page.getByRole('button',{name:'Check again',exact:true}).click()
+            await button.waitFor({state:'visible',timeout:60000})
+            stage='click the live button'
+            const [released]=await Promise.all([page.waitForResponse(r=>new URL(r.url()).pathname==='/api/agent-tasks/outreach-suppression/release' && r.request().method()==='POST',{timeout:60000}),button.click()])
+            const body=await released.json()
+            assert(released.status()===200&&body.released===true&&body.replayed===false,'ACTUAL_CLICK_HTTP_'+released.status())
+            await page.getByText('New messages only are allowed. Nothing was sent and the previous queue was not resumed.',{exact:true}).waitFor({timeout:60000})
+            assert(await button.count()===0,'RELEASE_BUTTON_STILL_PRESENT')
+            stage='confirm database receipt and absence of any sending'
+            const outcome=sql(`
+              select (select count(*) from wacrm_internal.sof115_release_receipts where contact_id='${contact}')
+               || ':' || (select count(*) from public.ai_agent_task_outbound_messages)
+               || ':' || (select count(*) from public.ai_agent_runs)
+               || ':' || (select count(*) from public.ai_runtime_policies where task_worker_enabled or outbound_task_delivery_enabled)
+               || ':' || (select count(*) from public.ai_outreach_contact_controls where contact_id='${contact}' and state='opted_out' and channel='whatsapp');
+            `)
+            assert(outcome==='1:0:0:0:1','RECEIPT_NO_SEND_OR_SHARED_SUPPRESSION_CHECK_FAILED')
+            console.log('Real click: HTTP 200, one scoped receipt, shared opt-out unchanged, zero runs/outbound/workers PASS')
+          }catch(e){
+            const code=/^[A-Z0-9_]+$/.test(e?.message??'')?e.message:'check timed out or fixture/client operation failed'
+            console.error('Local release acceptance failed at '+stage+': '+code)
+            process.exitCode=1
+          }finally{
+            if(browser)await browser.close().catch(()=>{})
+            if(server)try{process.kill(-server.pid,'SIGTERM')}catch{}
+          }
+          NODE
+      - name: Destroy disposable local stack
+        if: always()
+        run: |
+          test ! -e supabase/.temp/project-ref
+          supabase stop --no-backup >/dev/null 2>&1 || true
+          rm -f "$RUNNER_TEMP/wacrm-local-status.json"
