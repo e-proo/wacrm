@@ -179,6 +179,20 @@ describe('W07-04 actual guarded adapter entry and last-chance provider-bound adm
     expect(t.rpc).not.toHaveBeenCalled()
   })
 
+  it.each([false, true])('an existing task-trial flag=%s never authorizes an agent send under the manual-only policy', async (enabled) => {
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://lsfrjqeqranzicjdupxt.supabase.co')
+    vi.stubEnv('WACRM_TEST_NORMAL_TASK_POLICY', String(enabled))
+    vi.stubEnv('WACRM_W07_TEST_GATE_MODE', 'enforce')
+    vi.stubEnv('WACRM_SOF115_TASK_FINAL_FENCE_REVIEW', 'true')
+    const t = setup({ v2: true, pilotEnabled: false })
+    const raw = await resolveOpenWATransport(t.db, ACCOUNT, CONNECTION)
+    const check = { denialReason: 'operational_test_policy_manual_only', providerDispatchAttempted: false }
+    await expect(new GuardedOpenWATransport(t.db, raw.transport).send(request('agent'))).rejects.toMatchObject(check)
+    await expect(raw.transport.send(request('agent'))).rejects.toMatchObject(check)
+    expect(t.rpc).not.toHaveBeenCalled()
+    expect(t.sendText).not.toHaveBeenCalled()
+  })
+
   it('preserves media send through identical guarded provider admission', async () => {
     const t = setup()
     const raw = await resolveOpenWATransport(t.db, ACCOUNT, CONNECTION)

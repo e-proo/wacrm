@@ -63,3 +63,19 @@ this draft, change an owner decision, activate a session or toggle a worker.
    versioned wording/digest to the supported build, use the dedicated TEST
    project only and let the owner review/approve the fresh task in the app.
    Do not use an unscoped polling worker as a substitute.
+
+## Temporary TEST control (not an authorization)
+
+Reuse the server-side project-agnostic `WACRM_TEST_NORMAL_TASK_POLICY` switch.
+Leave it unset/false on the user's current installation. Enabling this switch
+only opts into Normal TEST prerequisites; the published V2 is manual-only
+and it still denies agent workloads at both provider boundaries. The included
+fake-provider regression checks both switch states with Pilot off, with the
+final-fence review requested, and checks that not even a reservation occurs.
+
+Do not substitute this switch for the reviewed policy, exact owner approval,
+recipient eligibility, mandatory send-time suppression, or an idempotent
+exact-run entry point. When these work together under isolated tests, use the
+control on TEST only for the authorized newly created task, with the background
+queue disabled. Outside the trial, keep the permanent account/channel controls
+and hard stops, and remove the temporary dependency only after acceptance.
