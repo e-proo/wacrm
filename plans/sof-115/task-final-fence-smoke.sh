@@ -134,7 +134,14 @@ if (bounded/'task-text-final-dispatch-candidate.sql').is_file():
     WHERE x.account_id=a AND x.task_id=task AND x.reservation_id=reservation)<>1
     THEN RAISE EXCEPTION 'one reviewed dispatch marker required'; END IF;
  IF (SELECT count(*) FROM wacrm_internal.agent_task_normal_test_reservations''')
+    fresh=bounded/'fresh-task-lifecycle-fixture.py'
+    if fresh.is_file():
+        import runpy
+        smoke=runpy.run_path(str(fresh))['fresh_task_lifecycle'](smoke,receipt_seed,positive)
 (scratch/'sof115-task-final-fence-smoke.sql').write_text(smoke)
 PY
 psql -X -v ON_ERROR_STOP=1 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -f "$dir/sof115-task-final-fence-smoke.sql"
 echo 'SOF-115 bounded text veto, rolled-back marker, unchanged W07 and one-shot regression: PASS'
+if [[ -f plans/outbound-policy/fresh-task-lifecycle-fixture.py ]]; then
+  echo 'Fresh task creation, exact owner confirmation, scoped claim, one simulated provider receipt, unrelated task untouched: PASS'
+fi
