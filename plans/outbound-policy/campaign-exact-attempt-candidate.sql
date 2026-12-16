@@ -113,7 +113,7 @@ DECLARE
  v_consent wacrm_internal.reviewed_campaign_recipient_consent_v1%ROWTYPE;
  v_attempt wacrm_internal.reviewed_campaign_attempts_v1%ROWTYPE;
  b public.broadcasts%ROWTYPE; r public.broadcast_recipients%ROWTYPE;
- m public.message_templates%ROWTYPE; v_now timestamptz;
+ m public.message_templates%ROWTYPE; v_now timestamptz; v_pilot boolean;
 BEGIN
  IF NOT COALESCE(p_begin IS NOT NULL AND p_path IN ('broadcast','campaign')
     AND p_provider IN ('meta_cloud','openwa') AND p_approval_id IS NOT NULL
@@ -196,13 +196,28 @@ BEGIN
    JOIN public.whatsapp_openwa_activation_audit aa ON aa.account_id=act.account_id AND aa.connection_id=act.connection_id
      AND aa.revision=act.revision AND aa.new_status='enabled' AND aa.consent_event_id=ca.id
    WHERE cs.account_id=p_account_id AND cs.status='accepted' AND pv.digest=v_policy.w07_policy_digest AND pv.version='openwa-internal-test-v4-all-path-review'
-     AND pv.version NOT LIKE 'openwa-internal-test-%' FOR SHARE OF pv,cs,act NOWAIT;
+     AND b.created_at>=pv.approved_at FOR SHARE OF pv,cs,act NOWAIT;
    IF NOT FOUND THEN RETURN false; END IF;
+   SELECT g.pilot_enabled INTO v_pilot FROM public.whatsapp_connection_guardrails g
+     WHERE g.account_id=p_account_id AND g.connection_id=p_connection_id
+       AND NOT g.manual_paused AND (g.circuit_open_until IS NULL OR g.circuit_open_until<=pg_catalog.clock_timestamp())
+     FOR SHARE NOWAIT;
+   IF NOT FOUND THEN RETURN false; END IF;
+   IF v_pilot THEN
+     PERFORM 1 FROM public.whatsapp_openwa_pilot_allowlist a
+       WHERE a.account_id=p_account_id AND a.connection_id=p_connection_id AND a.workload='broadcast'
+         AND a.active AND a.approved_at<=pg_catalog.clock_timestamp() AND a.expires_at>pg_catalog.clock_timestamp()
+         AND a.recipient_hash=pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
+          'openwa-pilot:v1:'||p_account_id::text||':'||p_connection_id::text||':'||p_recipient||'@c.us','UTF8')),'hex')
+       FOR SHARE NOWAIT;
+     IF NOT FOUND THEN RETURN false; END IF;
+   END IF;
  END IF;
  IF public.check_whatsapp_outreach_dispatch_v1(p_account_id,r.contact_id,v_grant.original_work_created_at) IS DISTINCT FROM true
     THEN RETURN false; END IF;
  v_now:=pg_catalog.clock_timestamp();
- IF v_policy.accepted_at>v_grant.confirmed_at OR v_consent.granted_at>v_grant.confirmed_at
+ IF v_policy.accepted_at>b.created_at OR v_consent.granted_at>b.created_at
+   OR v_grant.confirmed_at>b.created_at+interval '10 minutes'
    OR v_grant.confirmed_at>v_now OR least(v_policy.expires_at,v_consent.expires_at,v_grant.expires_at)<=v_now
    THEN RETURN false; END IF;
 

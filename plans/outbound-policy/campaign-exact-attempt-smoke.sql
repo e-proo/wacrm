@@ -124,4 +124,87 @@ BEGIN
  IF EXISTS (SELECT 1 FROM wacrm_internal.reviewed_campaign_attempts_v1 WHERE grant_id=permit_id AND consumed_at IS NOT NULL)
    THEN RAISE EXCEPTION 'denied attempt stored a consumption'; END IF;
 END $smoke$;
+
+-- Separate OpenWA run: one exact synthetic broadcast, no provider. Start
+-- with matching manual-only W07, then install a distinct synthetic V4 event.
+\ir ../../supabase/ci/sof103-recipient-consent-fixture.sql
+DO $openwa$
+DECLARE
+ a uuid:=current_setting('sof103.a')::uuid; own uuid:=current_setting('sof103.owner_a')::uuid;
+ conn uuid:=current_setting('sof103.conn_a')::uuid; ch uuid:=current_setting('sof103.channel_a')::uuid;
+ mb uuid:=current_setting('sof103.member_a')::uuid; contact uuid:=current_setting('sof103.contact_a')::uuid;
+ wire text:='12025550101'; v2 text:='openwa-internal-test-v2'; v4 text:='openwa-internal-test-v4-all-path-review';
+ policy2 text:=repeat('2',64); policy4 text:=repeat('4',64); scope_hash text:=repeat('5',64); payload_hash text:=repeat('6',64);
+ accepted2 uuid:=pg_catalog.gen_random_uuid(); accepted4 uuid:=pg_catalog.gen_random_uuid();
+ ts timestamptz:=pg_catalog.clock_timestamp(); approved uuid; proof uuid; permit uuid; k text;
+ b public.broadcasts%ROWTYPE; r public.broadcast_recipients%ROWTYPE; m public.message_templates%ROWTYPE;
+BEGIN
+ UPDATE public.whatsapp_openwa_policy_versions SET is_current=false WHERE is_current;
+ INSERT INTO public.whatsapp_openwa_policy_versions(version,digest,approved_at,approval_ref,is_current)
+   VALUES(v2,policy2,ts,'campaign-disposable-v2',true),(v4,policy4,ts,'campaign-disposable-v4',false);
+ INSERT INTO public.whatsapp_openwa_consent_audit(id,account_id,actor_id,request_id,action,policy_version,policy_digest,prior_revision,revision,recorded_at)
+   VALUES(accepted2,a,own,gen_random_uuid(),'accept',v2,policy2,0,1,ts);
+ INSERT INTO public.whatsapp_openwa_consent_state(account_id,status,policy_version,policy_digest,accepted_event_id,revision,updated_by)
+   VALUES(a,'accepted',v2,policy2,accepted2,1,own);
+ INSERT INTO public.whatsapp_openwa_activation_state(account_id,connection_id,status,consent_event_id,revision,updated_by)
+   VALUES(a,conn,'enabled',accepted2,1,own);
+ INSERT INTO public.whatsapp_openwa_activation_audit(account_id,connection_id,actor_id,request_id,previous_status,new_status,consent_event_id,prior_revision,revision,recorded_at)
+   VALUES(a,conn,own,gen_random_uuid(),'disabled','enabled',accepted2,0,1,ts);
+ INSERT INTO public.whatsapp_connection_guardrails(account_id,connection_id,pilot_enabled)
+   VALUES(a,conn,false) ON CONFLICT(connection_id) DO UPDATE SET pilot_enabled=false;
+ INSERT INTO public.message_templates(user_id,account_id,name,language,body_text,status)
+   VALUES(own,a,'campaign_ci_openwa','en_US','Synthetic OpenWA test greeting','DRAFT') RETURNING * INTO m;
+ INSERT INTO wacrm_internal.reviewed_campaign_policy_v1(account_id,connection_id,provider,path,owner_id,digest,w07_policy_digest,accepted_at,expires_at)
+   VALUES(a,conn,'openwa','broadcast',own,scope_hash,policy2,ts,ts+interval '10 minutes') RETURNING id INTO approved;
+ INSERT INTO wacrm_internal.reviewed_campaign_recipient_consent_v1
+   (account_id,contact_id,provider,connection_id,channel_id,membership_id,purpose,revision,source_message_id,challenge_id,recipient_identity_digest,granted_at,expires_at)
+   VALUES(a,contact,'openwa',conn,ch,mb,'campaign_explicit',1,gen_random_uuid(),gen_random_uuid(),
+     wacrm_internal.reviewed_campaign_identity_digest_v1(a,contact,'openwa',conn,mb,wire),ts,ts+interval '10 minutes') RETURNING id INTO proof;
+ INSERT INTO public.broadcasts(user_id,account_id,name,template_name,template_language,total_recipients,status,created_at)
+   VALUES(own,a,'isolated OpenWA draft',m.name,m.language,1,'draft',pg_catalog.clock_timestamp()) RETURNING * INTO b;
+ INSERT INTO public.broadcast_recipients(broadcast_id,contact_id,provider,connection_id,recipient_phone_snapshot)
+   VALUES(b.id,contact,'openwa',conn,wire) RETURNING * INTO r;
+ k:='broadcast:'||b.id||':'||r.id;
+ INSERT INTO wacrm_internal.reviewed_campaign_grants_v1
+   (account_id,path,broadcast_id,recipient_id,actor_id,policy_id,policy_digest,consent_id,template_id,finalized_revision_digest,payload_digest,
+     original_work_created_at,confirmed_at,expires_at)
+   VALUES(a,'broadcast',b.id,r.id,own,approved,scope_hash,proof,m.id,
+     wacrm_internal.reviewed_campaign_revision_digest_v1(b,r,m),payload_hash,b.created_at,pg_catalog.clock_timestamp(),ts+interval '10 minutes')
+   RETURNING id INTO permit;
+ SET LOCAL ROLE service_role;
+ IF public.reserve_reviewed_campaign_outbound_attempt_v1('broadcast',permit,a,conn,'openwa',wire,k,payload_hash)
+   THEN RAISE EXCEPTION 'Manual-only policy permitted OpenWA broadcast with Pilot disabled'; END IF;
+ RESET ROLE;
+ UPDATE public.whatsapp_openwa_policy_versions SET is_current=false WHERE version=v2;
+ UPDATE public.whatsapp_openwa_policy_versions SET is_current=true WHERE version=v4;
+ INSERT INTO public.whatsapp_openwa_consent_audit(id,account_id,actor_id,request_id,action,policy_version,policy_digest,prior_revision,revision,recorded_at)
+   VALUES(accepted4,a,own,gen_random_uuid(),'accept',v4,policy4,1,2,ts);
+ UPDATE public.whatsapp_openwa_consent_state SET policy_version=v4,policy_digest=policy4,accepted_event_id=accepted4,revision=2 WHERE account_id=a;
+ UPDATE public.whatsapp_openwa_activation_state SET consent_event_id=accepted4,revision=2 WHERE account_id=a AND connection_id=conn;
+ INSERT INTO public.whatsapp_openwa_activation_audit(account_id,connection_id,actor_id,request_id,previous_status,new_status,consent_event_id,prior_revision,revision,recorded_at)
+   VALUES(a,conn,own,gen_random_uuid(),'enabled','enabled',accepted4,1,2,ts);
+ UPDATE wacrm_internal.reviewed_campaign_policy_v1 SET w07_policy_digest=policy4 WHERE id=approved;
+ SET LOCAL ROLE service_role;
+ IF NOT public.reserve_reviewed_campaign_outbound_attempt_v1('broadcast',permit,a,conn,'openwa',wire,k,payload_hash)
+   THEN RAISE EXCEPTION 'Exact OpenWA fixture did not reserve under matching V4'; END IF;
+ RESET ROLE;
+ UPDATE public.whatsapp_connection_guardrails SET pilot_enabled=true WHERE connection_id=conn;
+ SET LOCAL ROLE service_role;
+ IF public.begin_reviewed_campaign_outbound_attempt_v1('broadcast',permit,a,conn,'openwa',wire,k,payload_hash)
+   THEN RAISE EXCEPTION 'Pilot re-enabled after reservation did not block without allowlist'; END IF;
+ RESET ROLE;
+ UPDATE public.whatsapp_connection_guardrails SET pilot_enabled=false,manual_paused=true WHERE connection_id=conn;
+ SET LOCAL ROLE service_role;
+ IF public.begin_reviewed_campaign_outbound_attempt_v1('broadcast',permit,a,conn,'openwa',wire,k,payload_hash)
+   THEN RAISE EXCEPTION 'Connection paused after reservation did not block'; END IF;
+ RESET ROLE;
+ UPDATE public.whatsapp_connection_guardrails SET manual_paused=false WHERE connection_id=conn;
+ SET LOCAL ROLE service_role;
+ IF NOT public.begin_reviewed_campaign_outbound_attempt_v1('broadcast',permit,a,conn,'openwa',wire,k,payload_hash)
+   OR public.begin_reviewed_campaign_outbound_attempt_v1('broadcast',permit,a,conn,'openwa',wire,k,payload_hash)
+   THEN RAISE EXCEPTION 'Exact OpenWA reservation was not consumed exactly once'; END IF;
+ RESET ROLE;
+ IF EXISTS(SELECT 1 FROM public.broadcast_delivery_jobs j WHERE j.broadcast_id=b.id) THEN
+   RAISE EXCEPTION 'Isolated OpenWA test created a general delivery job'; END IF;
+END $openwa$;
 ROLLBACK;
