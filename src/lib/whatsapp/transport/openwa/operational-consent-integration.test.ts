@@ -111,6 +111,38 @@ beforeEach(() => {
 })
 afterEach(() => vi.unstubAllEnvs())
 
+const allWorkloads = {
+  manual: 'manual', automation: 'automation', broadcast: 'broadcast', agent: 'agent', api: 'api',
+} satisfies { [K in WhatsAppSendWorkload]: K }
+
+describe('All-paths policy review: existing outbound safety baseline (no live sending)', () => {
+  // Broad synthetic fixture: this is NOT the deployed TEST V2 policy and must
+  // never be used to infer that a workload is enabled on a real account.
+  const scenarios = [
+    { name: 'owner consent revoked', options: { revokeAfterPreflight: true }, denialReason: 'operational_consent_required' },
+    { name: 'session activation suspended', options: { suspendAfterPreflight: true }, denialReason: 'operational_activation_suspended' },
+    { name: 'session rotated', options: { rotateAfterPreflight: true }, denialReason: 'operational_connection_not_ready' },
+    { name: 'emergency stop', options: { pausedAtGuard: true }, denialReason: undefined },
+    { name: 'daily cap reached', options: { capReached: true }, denialReason: undefined },
+  ] satisfies Array<{ name: string; options: SetupOpts; denialReason?: string }>
+
+  it.each(Object.values(allWorkloads).flatMap(workload => scenarios.map(s => ({ workload, ...s }))))(
+    '$workload cannot send after $name with Pilot off',
+    async ({ workload, options, denialReason }) => {
+      const t = setup({ ...options, pilotEnabled: false })
+      const raw = await resolveOpenWATransport(t.db, ACCOUNT, CONNECTION)
+      await expect(new GuardedOpenWATransport(t.db, raw.transport).send(request(workload)))
+        .rejects.toMatchObject({
+          code: 'connection_restricted', providerDispatchAttempted: false,
+          ...(denialReason ? { denialReason } : {}),
+        })
+      expect(t.sendText).not.toHaveBeenCalled()
+      expect(t.sendMedia).not.toHaveBeenCalled()
+      expect(t.rpc.mock.calls.map(([name]) => name)).toEqual(['reserve_openwa_guardrail_send'])
+    },
+  )
+})
+
 describe('W07-04 actual guarded adapter entry and last-chance provider-bound admission', () => {
   it.each(['manual','automation','broadcast','agent','api'] as WhatsAppSendWorkload[])(
     'checks %s workload before reservation and again before sending, without changing idempotency',
