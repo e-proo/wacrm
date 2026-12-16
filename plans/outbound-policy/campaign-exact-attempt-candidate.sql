@@ -162,7 +162,7 @@ BEGIN
  SELECT * INTO m FROM public.message_templates
    WHERE id=v_grant.template_id AND account_id=p_account_id AND name=b.template_name AND language=b.template_language
    AND (header_type IS NULL OR header_type='text')
-   AND (p_provider<>'meta_cloud' OR status='Approved') FOR SHARE NOWAIT;
+   AND (p_provider<>'meta_cloud' OR status='APPROVED') FOR SHARE NOWAIT;
  IF NOT FOUND OR wacrm_internal.reviewed_campaign_revision_digest_v1(b,r,m) IS DISTINCT FROM v_grant.finalized_revision_digest
    THEN RETURN false; END IF;
  PERFORM 1 FROM public.contacts ct

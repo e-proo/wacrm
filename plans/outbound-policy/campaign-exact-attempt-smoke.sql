@@ -44,7 +44,7 @@ BEGIN
  ch:=(enrolled->>'channel_id')::uuid;
  membership:=(enrolled->>'membership_id')::uuid;
  INSERT INTO public.message_templates(user_id,account_id,name,language,body_text,status)
- VALUES(owner_id,a,'campaign_ci_greeting','en_US','Synthetic test greeting','Approved') RETURNING * INTO m;
+ VALUES(owner_id,a,'campaign_ci_greeting','en_US','Synthetic test greeting','APPROVED') RETURNING * INTO m;
  INSERT INTO public.broadcasts(user_id,account_id,name,template_name,template_language,total_recipients,status,created_at)
  VALUES(owner_id,a,'sentinel older draft',m.name,m.language,1,'draft',pg_catalog.clock_timestamp()-interval '1 day')
  RETURNING id INTO control_b;
