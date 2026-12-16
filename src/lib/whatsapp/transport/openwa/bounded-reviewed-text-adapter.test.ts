@@ -73,6 +73,19 @@ describe('isolated OpenWA adapter path with real reviewed text fence and fake RP
     expect(h.wire.mock.calls[0][0]).toMatchObject({ text, to: '15550000001@c.us' })
   })
 
+  it('keeps unregistered task callbacks closed in all-path review mode', async () => {
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://isolated-project.supabase.co')
+    vi.stubEnv('WACRM_TEST_SUPABASE_URLS', 'https://isolated-project.supabase.co')
+    vi.stubEnv('WACRM_OUTBOUND_POLICY_REVIEW', 'true')
+    const client = db()
+    const { transport } = await resolveOpenWATransport(client, scope.accountId, scope.connectionId)
+    await expect(transport.send(input(client))).rejects.toMatchObject({
+      denialReason: 'outbound_policy_review_unverified_route',
+    })
+    expect(h.db).not.toHaveBeenCalled()
+    expect(h.wire).not.toHaveBeenCalled()
+  })
+
   it('does not fallback when the atomic database outcome is unknown', async () => {
     const client = db()
     const request = input(client)

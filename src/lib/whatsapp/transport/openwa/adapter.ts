@@ -22,6 +22,9 @@ class OpenWAWhatsAppTransport implements WhatsAppTransport {
     if (!request.idempotencyKey) throw new WhatsAppTransportError('invalid_request', 'OpenWA outbound requires a stable WACRM idempotency key')
     if (request.content.kind === 'template' || request.content.kind === 'interactive') throw new WhatsAppTransportError('unsupported_capability', 'OpenWA transport does not implement Meta templates or interactive payloads')
 
+    // Check the object's review binding before freezing its wire payload.
+    // Retain the checks after W07 and the receipt fence to catch later mutation.
+    assertOutboundPolicyReviewProviderScope('openwa', request)
     // Pin the primitive wire fields before the fence awaits the DB. The
     // verifier and provider must never see different text or route values.
     const textPayload = request.content.kind === 'text' ? Object.freeze({
