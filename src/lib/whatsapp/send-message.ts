@@ -57,12 +57,22 @@ function mapTransportError(error: unknown): SendMessageError { if(error instance
 export async function sendMessageToConversation(db: SupabaseClient, accountId: string, params: SendMessageParams): Promise<SendMessageResult> {
  const {conversationId,messageType,contentText,mediaUrl,filename,templateName,templateLanguage,templateParams,templateMessageParams,interactivePayload,replyToMessageId,connectionId,idempotencyKey,workload='manual',senderType='agent',expectedContactId,aiAgentRunId,engineIdempotencyKey,aiGenerated=false,preservePreDispatchError=false,pauseActiveFlows,scopedInbox,manualActorId,beforeOpenWATaskDispatch,beforeScopedTaskTextDispatch,expectedTaskTextProvider}=params; if(!conversationId)throw new SendMessageError('bad_request','conversation_id is required',400); validateSendMessageParams({messageType,contentText,mediaUrl,templateName,interactivePayload}); const isMediaKind=(MEDIA_KINDS as readonly string[]).includes(messageType);
  if(scopedInbox&&(!scopedInboxActionsEnabled()||!connectionId||workload!=='manual'||senderType!=='agent'||idempotencyKey!=='inbox-action:'+scopedInbox.intentId||aiAgentRunId||engineIdempotencyKey))throw new SendMessageError('invalid_request','Scoped send requires a reserved explicit sender',400);
+ // Both legacy Flow and the newer automation engine reach this core.
+ // Reject unbound review traffic before opening a conversation route or
+ // reserving an outbound identity. W07 and the last-boundary fence still run
+ // for a properly scoped manual action.
+ const manualActor = scopedInbox?.userId ?? manualActorId;
+ const reviewEnabled = isOutboundPolicyReviewEnabled();
+ const manualPolicy = reviewEnabled && workload === 'manual' && senderType === 'agent' && Boolean(manualActor);
+ if (reviewEnabled && !manualPolicy) {
+   const code = 'outbound_policy_review_unverified_route';
+   if (preservePreDispatchError) throw new OpenWAPreDispatchDenied('Outbound review requires a verified send route', code);
+   throw new SendMessageError(code, 'Outbound review requires a verified send route', 409);
+ }
  const {data:conversation,error:convError}=await db.from('conversations').select('*, contact:contacts(*)').eq('id',conversationId).eq('account_id',accountId).single(); if(convError||!conversation)throw new SendMessageError('not_found','Conversation not found',404); const contact=conversation.contact;if(expectedContactId&&contact?.id!==expectedContactId)throw new SendMessageError('invalid_request','Conversation contact does not match the requested outbound target',400);if(!contact?.phone)throw new SendMessageError('bad_request','Contact phone number not found',400); const sanitizedPhone=sanitizePhoneForMeta(contact.phone);
  let resolved;try{resolved=await resolveConversationTransport(db,accountId,conversationId,connectionId)}catch(error){throw mapTransportError(error)} if(resolved.transport.provider==='meta_cloud'&&!isValidE164(sanitizedPhone))throw new SendMessageError('bad_request','Invalid phone number format',400); const recipient=resolved.transport.provider==='openwa'?await resolveOpenWARecipientForDispatch(db,accountId,conversationId,resolved.connectionId,sanitizedPhone,scopedInbox).catch(error=>{throw mapTransportError(error)}):sanitizedPhone; let contextMessageId:string|undefined;
  if(beforeScopedTaskTextDispatch&&(beforeOpenWATaskDispatch||scopedInbox||workload!=='agent'||senderType!=='bot'||messageType!=='text'||!engineIdempotencyKey||!expectedContactId||!connectionId||resolved.connectionId!==connectionId||!expectedTaskTextProvider||resolved.transport.provider!==expectedTaskTextProvider))throw new SendMessageError('forbidden','Task text boundary requires an exact frozen route',403);
  if(beforeOpenWATaskDispatch&&(scopedInbox||workload!=='agent'||senderType!=='bot'||messageType!=='text'||!engineIdempotencyKey||!expectedContactId||!connectionId||resolved.connectionId!==connectionId||resolved.transport.provider!=='openwa'))throw new OpenWAPreDispatchDenied('normal_test_dispatch_scope_invalid','normal_test_dispatch_scope_invalid');
- const manualActor = scopedInbox?.userId ?? manualActorId;
- const manualPolicy = workload==='manual' && senderType==='agent' && Boolean(manualActor) && isOutboundPolicyReviewEnabled();
  const actor=scopedInbox?{accountId,userId:scopedInbox.userId}:null;
  const scope=scopedInbox&&connectionId?{threadId:scopedInbox.threadId,channelId:scopedInbox.channelId,connectionId,membershipId:scopedInbox.membershipId,provider:scopedInbox.provider}:null;
  if(scopedInbox)assertScopedInboxDispatchMatchesPolicy({requestedConnectionId:connectionId,resolvedConnectionId:resolved.connectionId,resolvedProvider:resolved.transport.provider,resolvedRecipient:recipient,scopedInbox});
