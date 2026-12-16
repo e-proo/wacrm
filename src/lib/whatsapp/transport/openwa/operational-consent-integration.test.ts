@@ -1,6 +1,8 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { OPENWA_TEST_POLICY_V2 } from './test-operational-policy'
+import { openWAPolicyTextDigest } from './approved-policy-catalog'
 import { resolveOpenWATransport } from './adapter'
 import { resolveOpenWAClient } from './credentials'
 import { GuardedOpenWATransport, OpenWAPreDispatchDenied } from '../guardrails'
@@ -23,8 +25,13 @@ type SetupOpts = {
   /** The first admission succeeds but requested connection activation is suspended. */
   suspendAfterPreflight?: boolean
   pausedAtGuard?: boolean
+  v2?: boolean
+  pilotEnabled?: boolean
+  capReached?: boolean
 }
 function setup(options: SetupOpts = {}) {
+  const version = options.v2 ? OPENWA_TEST_POLICY_V2.version : VERSION
+  const digest = options.v2 ? openWAPolicyTextDigest(OPENWA_TEST_POLICY_V2) : DIGEST
   const sendText = vi.fn(async () => ({ providerMessageId: 'native-123', raw: { accepted: true } }))
   const sendMedia = vi.fn(async () => ({ providerMessageId: 'native-image', raw: { accepted: true } }))
   vi.mocked(resolveOpenWAClient).mockResolvedValue({
@@ -35,8 +42,9 @@ function setup(options: SetupOpts = {}) {
   const lookups: Array<{ table: string; filters: Record<string, unknown> }> = []
   const db = {
     rpc: vi.fn(async (name: string, _args?: Record<string, unknown>) => {
+      if (name === 'check_openwa_pilot_admission') return { data: { allowed: false, reason: 'not_allowlisted' }, error: null }
       if (name === 'reserve_openwa_guardrail_send') {
-        return { data: { allowed: true, wait_ms: 0 }, error: null }
+        return { data: { allowed: !options.capReached, reason: options.capReached ? 'daily_cap' : null, wait_ms: 0 }, error: null }
       }
       if (name === 'record_openwa_guardrail_outcome') {
         return { data: null, error: null }
@@ -52,7 +60,7 @@ function setup(options: SetupOpts = {}) {
         maybeSingle: vi.fn(async () => {
           lookups.push({ table, filters: { ...filters } })
           if (table === 'whatsapp_connection_guardrails') {
-            return { data: { manual_paused: options.pausedAtGuard ?? false, circuit_open_until: null }, error: null }
+            return { data: { manual_paused: options.pausedAtGuard ?? false, pilot_enabled: options.pilotEnabled, circuit_open_until: null }, error: null }
           }
           if (table === 'whatsapp_connections') {
             return { data: {
@@ -62,13 +70,13 @@ function setup(options: SetupOpts = {}) {
             }, error: null }
           }
           if (table === 'whatsapp_openwa_policy_versions') {
-            return { data: { version: VERSION, digest: DIGEST }, error: null }
+            return { data: { version, digest }, error: null }
           }
           if (table === 'whatsapp_openwa_consent_state') {
             consentReads++
             return { data: options.revokeAfterPreflight && consentReads > 1
-              ? { status: 'revoked', policy_version: VERSION, policy_digest: DIGEST, accepted_event_id: EVENT }
-              : { status: 'accepted', policy_version: VERSION, policy_digest: DIGEST, accepted_event_id: EVENT },
+              ? { status: 'revoked', policy_version: version, policy_digest: digest, accepted_event_id: EVENT }
+              : { status: 'accepted', policy_version: version, policy_digest: digest, accepted_event_id: EVENT },
               error: null }
           }
           if (table === 'whatsapp_openwa_activation_state') {
@@ -77,7 +85,7 @@ function setup(options: SetupOpts = {}) {
               : { status: 'enabled', consent_event_id: EVENT }, error: null }
           }
           if (table === 'whatsapp_openwa_consent_audit') {
-            return { data: { action: 'accept', policy_version: VERSION, policy_digest: DIGEST }, error: null }
+            return { data: { action: 'accept', policy_version: version, policy_digest: digest }, error: null }
           }
           throw Error('unexpected table ' + table)
         }),
@@ -129,6 +137,47 @@ describe('W07-04 actual guarded adapter entry and last-chance provider-bound adm
       expect(JSON.stringify(reserved)).not.toContain('967700000001')
     },
   )
+
+  it.each([
+    { pilotEnabled:false, allow:true },
+    { pilotEnabled:true, allow:false },
+  ])('v2 manual send with Pilot=$pilotEnabled and no recipient grant', async ({pilotEnabled,allow}) => {
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://lsfrjqeqranzicjdupxt.supabase.co')
+    const t = setup({v2:true,pilotEnabled})
+    const raw = await resolveOpenWATransport(t.db, ACCOUNT, CONNECTION)
+    const transport = new GuardedOpenWATransport(t.db, raw.transport)
+    if (allow) {
+      await expect(transport.send(request('manual'))).resolves.toMatchObject({providerMessageId:'native-123'})
+      expect(t.rpc.mock.calls.map(([name])=>name)).toEqual(['reserve_openwa_guardrail_send','record_openwa_guardrail_outcome'])
+      expect(t.sendText).toHaveBeenCalledTimes(1)
+    } else {
+      await expect(transport.send(request('manual'))).rejects.toMatchObject({denialReason:'pilot_recipient_not_allowlisted',providerDispatchAttempted:false})
+      expect(t.rpc.mock.calls.map(([name])=>name)).toEqual(['check_openwa_pilot_admission'])
+      expect(t.sendText).not.toHaveBeenCalled()
+    }
+    expect(t.lookups.some(x=>x.table==='whatsapp_openwa_pilot_allowlist')).toBe(false)
+  })
+
+  it.each([{pausedAtGuard:true},{capReached:true}])('v2 with Pilot off keeps guardrails: %j', async opts => {
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://lsfrjqeqranzicjdupxt.supabase.co')
+    const t = setup({v2:true,pilotEnabled:false,...opts})
+    const raw = await resolveOpenWATransport(t.db, ACCOUNT, CONNECTION)
+    await expect(new GuardedOpenWATransport(t.db, raw.transport).send(request('manual'))).rejects.toMatchObject({
+      code:'connection_restricted',providerDispatchAttempted:false,
+    })
+    expect(t.sendText).not.toHaveBeenCalled()
+  })
+
+  it.each(['api','agent','automation','broadcast'] as const)('v2 with Pilot off still refuses the %s workload', async (workload) => {
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://lsfrjqeqranzicjdupxt.supabase.co')
+    const t = setup({v2:true,pilotEnabled:false})
+    const raw = await resolveOpenWATransport(t.db, ACCOUNT, CONNECTION)
+    await expect(new GuardedOpenWATransport(t.db, raw.transport).send(request(workload))).rejects.toMatchObject({
+      denialReason:'operational_test_policy_manual_only',providerDispatchAttempted:false,
+    })
+    expect(t.sendText).not.toHaveBeenCalled()
+    expect(t.rpc).not.toHaveBeenCalled()
+  })
 
   it('preserves media send through identical guarded provider admission', async () => {
     const t = setup()

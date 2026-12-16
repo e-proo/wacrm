@@ -22,6 +22,32 @@ export const OPENWA_TEST_POLICY = Object.freeze({
   ].join('\n\n'),
 })
 
+// A distinct text/hash and owner decision are required to change the admission
+// rules. The previously published v1 text and its checks remain immutable.
+export const OPENWA_TEST_POLICY_V2 = Object.freeze({
+  version: OPENWA_TEST_POLICY_PREFIX + 'v2',
+  ar: [
+    'سياسة التشغيل الداخلي التجريبي لـ OpenWA (TEST فقط).',
+    'OpenWA اتصال غير رسمي عبر جهاز مرتبط. قد تنقطع الجلسة أو تُقيّد، ولا يُضمن وصول الرسالة.',
+    'يُستخدم هذا الإصدار لاختبار الإرسال اليدوي فقط إلى جهات لديك إذن للتواصل معها. عند تشغيل Pilot تُطبّق قائمته وحدوده. عند إيقافه لا يلزم اعتماد رقم اختبار إضافي.',
+    'تظل موافقة المالك وتفعيل الجلسة وقيود عدم التواصل والإيقاف وحدود الإرسال مطلوبة. لا يسمح هذا الإصدار بالبث أو الأتمتة أو الإرسال التلقائي للمهام.',
+    'تعطيل السياسة يوقف إرسال OpenWA الجديد المعتمد عليها. لا يلغي طلبًا بدأ لدى المزود. لا تُعد إرسال نتيجة غير مؤكدة قبل تسويتها.',
+    'تُحمى مفاتيح الجلسة وبيانات المستلمين. هذه السياسة ليست اعتمادًا للإنتاج؛ ويظل Meta التكامل الرسمي.',
+  ].join('\n\n'),
+  en: [
+    'Internal OpenWA operating policy (TEST only).',
+    'OpenWA is an unofficial linked-device connection. A session may disconnect or be restricted, and delivery is not guaranteed.',
+    'Use this version only to test manual sending to people you have permission to contact. When Pilot is on, its recipient list and limits apply. When it is off, no additional test-number approval is required.',
+    'Owner acceptance, session activation, suppression, pause and sending limits still apply. This version does not permit broadcasts, automation or automated task delivery.',
+    'Disabling the policy stops new OpenWA sends that depend on it. It does not cancel a request already started at the provider. Reconcile uncertain results before retrying.',
+    'Protect session keys and recipient data. This is not a production approval; Meta remains the official integration.',
+  ].join('\n\n'),
+})
+
+export function getInternalOpenWATestTerms(version: string) {
+  return [OPENWA_TEST_POLICY, OPENWA_TEST_POLICY_V2].find(terms => terms.version === version) ?? null
+}
+
 export function isInternalOpenWATestPolicy(version: unknown): boolean {
   return typeof version === 'string' && version.startsWith(OPENWA_TEST_POLICY_PREFIX)
 }

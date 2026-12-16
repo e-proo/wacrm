@@ -20,3 +20,10 @@ An authorized database operator can then publish this exact version and digest i
 ## Safe acceptance checklist
 
 On disposable data or with transport calls stubbed, verify: no publication → preview only; admin cannot approve/revoke; the same owner action on TEST/TEST1 and an additionally registered TEST; mismatched version/digest denied; independent recipient/session gate; negative outbound for worker/broadcast/automation/API; revoke blocks a previously prepared send and never replays it; a fresh acceptance requires new session activation. Check receipt/dispatch assertions using synthetic fixtures, not a real message.
+
+## V2 candidate: one recipient list, only when Pilot is enabled
+
+- `openwa-internal-test-v2` changes the manual TEST policy so Pilot manages its own recipient list when enabled. With Pilot disabled on the selected session, there is no extra W07 test-number grant. Manual contact permission, Inbox recipient verification and suppression, pause, limits, current owner acceptance and exact-session activation still apply. Automated workloads remain blocked.
+- Candidate wording is `OPENWA_TEST_POLICY_V2` in the same bilingual source. SHA-256: `0de84431deb70eeb3fb1029d3837436605449d99dd8b9f9bf543a50e2c8bdf80`. Existing v1 text, digest and behavior are unchanged. The text above describing the unconditional manual grant applies to v1 only.
+- Publish only after the V2 wording is reviewed and the application build supports it. On the dedicated TEST project, verify that the only current policy is the known v1 and perform a separately approved atomic promotion of the exact v2 while retaining the historical v1 row. Do not replace an unrelated current policy. Existing acceptance and session activation do not carry over: the owner must review V2 and then activate the chosen session again.
+- No schema migration, per-database flag or automatic policy promotion. Verify on stubbed transport with Pilot off/on, no actual outbound delivery.
