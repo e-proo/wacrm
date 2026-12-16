@@ -1,7 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { assertWhatsAppOutreachDispatchAllowed } from '../outreach-dispatch-guard'
-import { bindReviewedManualOutboundFence } from '../outbound-policy-review-mode'
+import { bindReviewedAutomatedOutboundFence, bindReviewedManualOutboundFence, reviewedOutboundPayloadDigest } from '../outbound-policy-review-mode'
 import { resolveMetaTransport } from './meta-adapter'
 import { resolveOpenWATransport } from './openwa/adapter'
 import { assertOpenWAOperationalSendAllowed } from './openwa/operational-consent-gate'
@@ -168,6 +168,68 @@ describe.each<Provider>(['meta_cloud', 'openwa'])('%s provider-bound all-path re
     const beforeProviderDispatch = bindReviewedManualOutboundFence(provider, request,
       () => assertWhatsAppOutreachDispatchAllowed({ rpc }, { accountId, contactId, workCreatedAt:previousWork }))
     await expect(transport.send({...request,beforeProviderDispatch})).rejects.toMatchObject({code:'OUTREACH_SUPPRESSED_OR_OLD_WORK'})
+    expect(metaText).not.toHaveBeenCalled()
+    expect(openwaText).not.toHaveBeenCalled()
+  })
+})
+
+describe.each<Provider>(['meta_cloud', 'openwa'])('%s exact automated final-fence contract', provider => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://lsfrjqeqranzicjdupxt.supabase.co')
+    vi.stubEnv('WACRM_OUTBOUND_POLICY_REVIEW', 'true')
+  })
+  afterEach(() => vi.unstubAllEnvs())
+  const grantId = '47000000-0000-4000-8000-000000000001'
+  const terms = [
+    ['agent', 'agent', 'agent'],
+    ['scheduled', 'agent', 'scheduled'],
+    ['automation', 'automation', 'automation'],
+    ['broadcast', 'broadcast', 'campaign'],
+    ['campaign', 'broadcast', 'campaign'],
+    ['api', 'api', 'api'],
+  ] as const
+
+  it.each(terms)('uses the %s grant only for its exact payload/attempt', async (path, workload, rpcKind) => {
+    const { transport } = await fixture(provider)
+    const request = {
+      accountId, connectionId, recipient: '15551234567', idempotencyKey: 'fixture:' + path,
+      workload, content: { kind: 'text', text: 'exact fixture' },
+    } as const
+    const rpc = vi.fn(async () => ({ data: true, error: null }))
+    const beforeProviderDispatch = bindReviewedAutomatedOutboundFence({ rpc } as unknown as SupabaseClient, path, provider, request, grantId)
+    const bound = { ...request, beforeProviderDispatch }
+    await expect(transport.send({ ...bound, content: { kind: 'text', text: 'exact fixture ' } }))
+      .rejects.toMatchObject({ providerDispatchAttempted: false })
+    await expect(transport.send({ ...bound, idempotencyKey: 'fixture:another-attempt' }))
+      .rejects.toMatchObject({ providerDispatchAttempted: false })
+    expect(rpc).not.toHaveBeenCalled()
+    await expect(transport.send(bound)).resolves.toMatchObject({ provider, connectionId })
+    await expect(transport.send(bound)).rejects.toMatchObject({ providerDispatchAttempted: false })
+    expect(rpc).toHaveBeenCalledExactlyOnceWith('begin_reviewed_' + rpcKind + '_outbound_attempt_v1', {
+      p_path: path, p_account_id: accountId, p_connection_id: connectionId, p_provider: provider,
+      p_recipient: request.recipient, p_attempt_key: request.idempotencyKey, p_approval_id: grantId,
+      p_payload_digest: reviewedOutboundPayloadDigest(request),
+    })
+    const send = provider === 'meta_cloud' ? metaText : openwaText
+    expect(send).toHaveBeenCalledOnce()
+    expect(rpc.mock.invocationCallOrder[0]).toBeLessThan(send.mock.invocationCallOrder[0])
+  })
+
+  it.each([
+    { data: null, error: { code: 'PGRST202' } }, { data: false, error: null }, { data: { allowed: true }, error: null },
+  ])('refuses missing, denied or malformed transactional evidence: %j', async evidence => {
+    const { transport } = await fixture(provider)
+    const request = {
+      accountId, connectionId, recipient: '15551234567', idempotencyKey: 'fixture:api-denied',
+      workload: 'api', content: { kind: 'text', text: 'exact fixture' },
+    } as const
+    const rpc = vi.fn(async () => evidence)
+    const beforeProviderDispatch = bindReviewedAutomatedOutboundFence({ rpc } as unknown as SupabaseClient, 'api', provider, request, grantId)
+    const bound = { ...request, beforeProviderDispatch }
+    await expect(transport.send(bound)).rejects.toMatchObject({ providerDispatchAttempted: false })
+    await expect(transport.send(bound)).rejects.toMatchObject({ providerDispatchAttempted: false })
+    expect(rpc).toHaveBeenCalledOnce()
     expect(metaText).not.toHaveBeenCalled()
     expect(openwaText).not.toHaveBeenCalled()
   })

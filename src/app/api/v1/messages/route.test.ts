@@ -15,7 +15,8 @@ vi.mock('@/lib/whatsapp/send-message', () => ({
   validateSendMessageParams: mocks.validate,
   SendMessageError: class extends Error {},
 }))
-vi.mock('@/lib/whatsapp/outbound-policy-review-mode', () => ({
+vi.mock('@/lib/whatsapp/outbound-policy-review-mode', async original => ({
+  ...(await original<typeof import('@/lib/whatsapp/outbound-policy-review-mode')>()),
   isOutboundPolicyReviewEnabled: () => mocks.review,
 }))
 
@@ -90,3 +91,50 @@ describe('public messages API outbound policy review', () => {
   })
 })
 
+
+describe('review API exact grant lookup', () => {
+  const accountId = '47000000-0000-4000-8000-000000000001'
+  const keyId = '47000000-0000-4000-8000-000000000002'
+  const grant = {
+    approvalId: '47000000-0000-4000-8000-000000000003',
+    conversationId: '47000000-0000-4000-8000-000000000004',
+    contactId: '47000000-0000-4000-8000-000000000005',
+    connectionId: '47000000-0000-4000-8000-000000000006',
+  }
+  const rpc = vi.fn()
+  const supabase = { rpc }
+  beforeEach(() => {
+    rpc.mockReset()
+    mocks.requireApiKey.mockResolvedValue({ accountId, keyId, supabase })
+  })
+  it('passes only a key-scoped server lookup into the protected conversation path', async () => {
+    rpc.mockResolvedValue({ data: grant, error: null })
+    const response = await POST(request({}, 'clean-attempt'))
+    expect(response.status).toBe(201)
+    expect(rpc).toHaveBeenCalledExactlyOnceWith('inspect_reviewed_api_outbound_attempt_v1', {
+      p_account_id: accountId, p_key_id: keyId, p_attempt_key: 'api:' + keyId + ':clean-attempt',
+      p_e164: '+12025550199', p_payload_digest: expect.stringMatching(/^[a-f0-9]{64}$/),
+    })
+    expect(mocks.resolve).not.toHaveBeenCalled()
+    expect(mocks.send).toHaveBeenCalledExactlyOnceWith(supabase, accountId, expect.objectContaining({
+      reviewedOutbound: { path: 'api', approvalId: grant.approvalId }, workload: 'api',
+      conversationId: grant.conversationId, expectedContactId: grant.contactId, connectionId: grant.connectionId,
+      idempotencyKey: 'api:' + keyId + ':clean-attempt', contentText: 'Synthetic fixture',
+    }))
+  })
+  it.each([{ data: null, error: { code: 'PGRST202' } }, { data: null }, { data: { approvalId: 'malformed' } }])(
+    'never creates a contact or reserves a message without a valid grant (%j)', async result => {
+      rpc.mockResolvedValue(result)
+      const response = await POST(request({}, 'clean-attempt'))
+      expect(response.status).toBe(403)
+      expect(mocks.resolve).not.toHaveBeenCalled()
+      expect(mocks.send).not.toHaveBeenCalled()
+    },
+  )
+  it('rejects caller-selected connection or grant before database lookup', async () => {
+    await expect(POST(request({ approvalId: grant.approvalId, connection_id: grant.connectionId }, 'clean-attempt')))
+      .resolves.toMatchObject({ status: 403 })
+    expect(rpc).not.toHaveBeenCalled()
+    expect(mocks.send).not.toHaveBeenCalled()
+  })
+})

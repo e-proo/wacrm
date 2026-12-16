@@ -2,10 +2,10 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { sanitizePhoneForMeta, isValidE164 } from '@/lib/whatsapp/phone-utils'
 import { resolveTemplateRow } from '@/lib/whatsapp/template-body'
 import { resolveWhatsAppTransport } from '@/lib/whatsapp/transport/router'
-import { WhatsAppTransportError, type WhatsAppProvider, type WhatsAppTransportContent, type WhatsAppTemplateSendParams } from '@/lib/whatsapp/transport/types'
+import { WhatsAppTransportError, type WhatsAppProvider, type WhatsAppTransportContent, type WhatsAppTemplateSendParams, type WhatsAppTransportSendRequest } from '@/lib/whatsapp/transport/types'
 import type { MessageTemplate } from '@/types'
 import { OpenWAPreDispatchDenied } from '@/lib/whatsapp/transport/guardrails'
-import { isOutboundPolicyReviewEnabled } from '@/lib/whatsapp/outbound-policy-review-mode'
+import { bindReviewedAutomatedOutboundFence, isOutboundPolicyReviewEnabled, reviewedOutboundPayloadDigest } from '@/lib/whatsapp/outbound-policy-review-mode'
 import { findOrCreateContact } from '@/lib/api/v1/contacts'
 export class BroadcastError extends Error { readonly code: string; readonly status: number; constructor(code: string, message: string, status: number) { super(message); this.name = 'BroadcastError'; this.code = code; this.status = status } }
 export interface BroadcastRecipientInput { to: string; params?: string[] }
@@ -56,12 +56,17 @@ export interface BroadcastDeliveryResult {
   recipientId: string; phone: string; status: BroadcastDeliveryState; providerMessageId?: string; error?: string
 }
 /** Reserve once, dispatch once, settle once. Unknown outcomes never become automatic retries. */
-export async function deliverBroadcast(db: SupabaseClient, plan: BroadcastPlan): Promise<BroadcastDeliveryResult[]> {
-  // All campaign send variants converge here. A pinned recipient and a Meta
-  // template do not prove recipient consent or approval of this campaign revision.
-  // In review mode stop before transport resolution and recipient reservation.
-  if (isOutboundPolicyReviewEnabled()) {
-    throw new BroadcastError('campaign_outbound_authority_unavailable', 'Campaign outbound authority is not available in review mode', 409)
+export async function deliverBroadcast(db: SupabaseClient, plan: BroadcastPlan, reviewed?: {
+  path: 'campaign' | 'broadcast'
+  approvalId: string
+}): Promise<BroadcastDeliveryResult[]> {
+  // An approved occurrence is not interchangeable with a generic queue job.
+  // A reviewed invocation only operates on one frozen pending record. A
+  // dormant deployment or absent permit never falls back to the old path.
+  const reviewEnabled = isOutboundPolicyReviewEnabled()
+  if ((reviewEnabled && !reviewed) || (reviewed && (!reviewEnabled ||
+      plan.planned.length !== 1 || plan.planned[0].status !== 'pending'))) {
+    throw new BroadcastError('campaign_outbound_authority_unavailable', 'Campaign outbound authority is not available for this attempt', 409)
   }
   const resolved = await resolveWhatsAppTransport(db, plan.accountId, plan.connectionId)
   if (resolved.connectionId !== plan.connectionId || resolved.transport.provider !== plan.provider) {
@@ -76,23 +81,40 @@ export async function deliverBroadcast(db: SupabaseClient, plan: BroadcastPlan):
       results.push({ recipientId: recipient.recipientRowId, phone: recipient.phone, status: 'skipped' })
       continue
     }
-    const { data: reserved, error: reserveError } = await db.from('broadcast_recipients')
-      .update({ status: 'sending', error_message: null, dispatch_reserved_at: new Date().toISOString() })
-      .eq('id', recipient.recipientRowId).eq('broadcast_id', plan.broadcastId)
-      .eq('provider', plan.provider).eq('connection_id', plan.connectionId)
-      .eq('status', previous).select('id').maybeSingle()
-    if (reserveError) throw new BroadcastError('reservation_failed', 'Broadcast reservation failed before dispatch', 500)
-    if (!reserved) {
-      results.push({ recipientId: recipient.recipientRowId, phone: recipient.phone, status: 'skipped' })
-      continue
+    const request = (): WhatsAppTransportSendRequest => ({
+      accountId: plan.accountId, connectionId: plan.connectionId, recipient: recipient.phone,
+      content: broadcastContent(plan, recipient), workload: 'broadcast',
+      idempotencyKey: 'broadcast:' + plan.broadcastId + ':' + recipient.recipientRowId,
+    })
+    let reviewedRequest: WhatsAppTransportSendRequest | undefined
+    if (reviewed) {
+      const wire = request()
+      const fence = bindReviewedAutomatedOutboundFence(db, reviewed.path, plan.provider, wire, reviewed.approvalId)
+      // The protected RPC owns pending→sending for precisely the approved row.
+      // Do not let the legacy CAS substitute for it.
+      const { data, error } = await db.rpc('reserve_reviewed_campaign_outbound_attempt_v1', {
+        p_path: reviewed.path, p_approval_id: reviewed.approvalId, p_account_id: plan.accountId,
+        p_connection_id: plan.connectionId, p_provider: plan.provider, p_recipient: wire.recipient,
+        p_attempt_key: wire.idempotencyKey, p_payload_digest: reviewedOutboundPayloadDigest(wire),
+      })
+      if (error || data !== true) {
+        throw new BroadcastError('campaign_outbound_authority_unavailable', 'Campaign attempt is not currently authorized', 409)
+      }
+      reviewedRequest = { ...wire, beforeProviderDispatch: fence }
+    } else {
+      const { data: reserved, error: reserveError } = await db.from('broadcast_recipients')
+        .update({ status: 'sending', error_message: null, dispatch_reserved_at: new Date().toISOString() })
+        .eq('id', recipient.recipientRowId).eq('broadcast_id', plan.broadcastId)
+        .eq('provider', plan.provider).eq('connection_id', plan.connectionId)
+        .eq('status', previous).select('id').maybeSingle()
+      if (reserveError) throw new BroadcastError('reservation_failed', 'Broadcast reservation failed before dispatch', 500)
+      if (!reserved) {
+        results.push({ recipientId: recipient.recipientRowId, phone: recipient.phone, status: 'skipped' })
+        continue
+      }
     }
     try {
-      const content = broadcastContent(plan, recipient)
-      const result = await resolved.transport.send({
-        accountId: plan.accountId, connectionId: plan.connectionId, recipient: recipient.phone,
-        content, workload: 'broadcast',
-        idempotencyKey: 'broadcast:' + plan.broadcastId + ':' + recipient.recipientRowId,
-      })
+      const result = await resolved.transport.send(reviewedRequest ?? request())
       const { error: saveError } = await db.from('broadcast_recipients').update({
         status: 'sent', sent_at: new Date().toISOString(), whatsapp_message_id: result.providerMessageId,
         provider: result.provider, connection_id: result.connectionId,
@@ -105,7 +127,7 @@ export async function deliverBroadcast(db: SupabaseClient, plan: BroadcastPlan):
       // including a DB settlement failure. Never claim an ordinary failure.
       const provenUnsent = error instanceof OpenWAPreDispatchDenied || error instanceof BroadcastError
       const status = provenUnsent ? 'failed' : 'requires_reconciliation'
-      const reason = error instanceof OpenWAPreDispatchDenied ? 'PRE_DISPATCH_DENIED' : error instanceof BroadcastError ? error.code : 'RECONCILIATION_REQUIRED'
+      const reason = error instanceof OpenWAPreDispatchDenied ? (reviewed ? 'REVIEWED_PRE_DISPATCH_DENIED' : 'PRE_DISPATCH_DENIED') : error instanceof BroadcastError ? error.code : 'RECONCILIATION_REQUIRED'
       const { error: settlementError } = await db.from('broadcast_recipients')
         .update({ status, error_message: reason })
         .eq('id', recipient.recipientRowId).eq('broadcast_id', plan.broadcastId).eq('status', 'sending')

@@ -72,3 +72,43 @@ recipient, attempt and content. Synthetic transport tests cover refusing a
 binding from another provider and refusing to reuse the same in-memory
 binding after a provider timeout. These are boundary checks, not proof that a
 separately constructed request cannot replay a durable attempt.
+
+## Shared application fence and current readiness
+
+Automated review requests use the same last-provider checkpoint on Meta and
+OpenWA, but a different durable atomic begin operation for each authority:
+agent task, schedule occurrence, automation occurrence, campaign recipient, or
+API key attempt. Campaign and broadcast share a storage operation and retain
+their distinct path values. The in-process callback is not the authorization:
+an absent database operation, non-boolean result, revoked grant or reused
+attempt stops before the provider. Existing OpenWA session/Pilot/cap checks
+still run; this does not change or satisfy the current manual-only W07 terms.
+
+The contract binds the account, connection, provider, recipient, stable
+attempt and immutable provider request. The content digest is lowercase
+hex SHA-256 of UTF-8 canonical JSON
+`["wacrm-reviewed-outbound-content-v1", reply-or-null, content]`: sort
+object keys lexically, retain array order and string content exactly, omit
+undefined object members. Empty/missing fields are not interchangeable.
+Current automated binder accepts plain text and Meta templates only. No
+shared API credential, journal row, callback or owner UI action alone
+supplies recipient consent. Do not implement a durable RPC that always
+returns true or that trusts input claims.
+
+- The reviewed API POST can only resolve pre-existing destinations, using a
+  DB grant lookup scoped to the authenticated API key and exact text/attempt.
+  It does not upsert contacts in review. The actual grant lookup and
+  transactional begin RPCs are not installed.
+- Campaign delivery can pass through the shared fence for one explicitly
+  scoped pending recipient. The guarded reservation RPC must itself perform
+  the pending→sending compare-and-set; the existing queued worker stays
+  blocked in review mode. No UI or worker supplies a grant yet. Campaign
+  permission needs independent recipient evidence, not task consent.
+- Agents, schedules and automation still need a trusted producer and actual
+  route inserts/calls. The old Flow rejection is not an implementation of an
+  automation permit. The task SQL fixture is still a bounded rehearsal, not
+  an application/provider acceptance test.
+- Synthetic provider tests replace W07 and RPC data at explicit boundaries.
+  They verify exact payload, no handler bypass, wrong scope, revoke before
+  dispatch and one in-process callback attempt. A real PostgreSQL acceptance
+  test must still prove durability across two processes and retry attempts.
