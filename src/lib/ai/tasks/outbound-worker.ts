@@ -1,3 +1,4 @@
+import { isOutboundPolicyReviewEnabled } from '@/lib/whatsapp/outbound-policy-review-mode'
 import { supabaseAdmin } from '../admin-client'
 import {
   loadAgentExecutionRevision,
@@ -97,6 +98,12 @@ export async function processAgentTaskOutboundRunQueue(input: {
 }): Promise<AgentTaskOutboundWorkerResult> {
   if (!input.workerId.trim()) {
     throw new Error('AGENT_OUTBOUND_WORKER_ID_REQUIRED')
+  }
+
+  // The batch policy review has no authority to claim pre-existing work.
+  // Guard delivery separately, in case a caller already holds a reservation.
+  if (isOutboundPolicyReviewEnabled()) {
+    return { scanned: 0, gated: 0, attempted: 0, reserved: 0, sent: 0, reconciliation: 0, denied: 0, failed: 0 }
   }
 
   const db = supabaseAdmin()

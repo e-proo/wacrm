@@ -1,3 +1,4 @@
+import { isOutboundPolicyReviewEnabled } from '@/lib/whatsapp/outbound-policy-review-mode'
 import { OutreachDispatchDenied } from '@/lib/whatsapp/outreach-dispatch-guard'
 import { assertSof115BoundTaskTextDispatch, sof115TaskTextBindingEnabled } from './sof115-task-text-binding'
 import { engineSendTemplate, engineSendText } from '@/lib/automations/meta-send'
@@ -120,6 +121,20 @@ export async function deliverAgentTaskOutboundReservation(input: {
     return {
       status: 'already_sent',
       reason: 'already_sent',
+      reservationId: row.id,
+      localMessageId: row.local_message_id,
+      whatsappMessageId: row.whatsapp_message_id,
+    }
+  }
+
+  // Immediate and scheduled tasks converge here. The existing SOF-103 and
+  // SOF-115 fences cannot prove an approval for the proposed policy revision
+  // plus exact work/schedule revision and outbound content. Do not turn their
+  // existing, narrower permission into an all-path review send grant.
+  if (isOutboundPolicyReviewEnabled()) {
+    return {
+      status: row.status === 'reserved' ? 'denied' : 'requires_reconciliation',
+      reason: 'outbound_policy_task_authority_unavailable',
       reservationId: row.id,
       localMessageId: row.local_message_id,
       whatsappMessageId: row.whatsapp_message_id,

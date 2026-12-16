@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { assertOutboundPolicyReviewProviderScope } from '@/lib/whatsapp/outbound-policy-review-mode'
 
 import { decrypt, encrypt, isLegacyFormat } from '@/lib/whatsapp/encryption'
 import {
@@ -57,7 +58,9 @@ class MetaWhatsAppTransport implements WhatsAppTransport {
     }
 
     const attempt = async (recipient: string): Promise<string> => {
+      assertOutboundPolicyReviewProviderScope('meta_cloud', request)
       await request.beforeProviderDispatch?.()
+      assertOutboundPolicyReviewProviderScope('meta_cloud', request)
       const contextMessageId = request.replyToProviderMessageId
       const content = request.content
       if (content.kind === 'template') {

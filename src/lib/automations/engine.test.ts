@@ -4,6 +4,8 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 // so the vi.mock factory below can close over it.
 const h = vi.hoisted(() => ({
   state: {
+    outboundReview: false,
+    enforceStepScope: false,
     owned: null as { id: string } | null,
     ownedCustomField: null as { id: string } | null,
     automations: [] as Record<string, unknown>[],
@@ -45,7 +47,13 @@ vi.mock("./admin-client", () => {
       }
       return { data: null, error: null };
     }
-    if (table === "automations") return { data: state.automations, error: null };
+    if (table === "automations") {
+      const requestedId = ops.filters.find(([, name]) => name === "id")
+      if (requestedId) return { data: state.automations.find((rule) =>
+        rule.id === requestedId[2] && ops.filters.some(([, name, value]) =>
+          name === "account_id" && value === rule.account_id)), error: null }
+      return { data: state.automations, error: null };
+    }
     if (table === "automation_logs") {
       if (type === "insert") {
         state.logInserts.push(ops.payload as Record<string, unknown>);
@@ -57,7 +65,16 @@ vi.mock("./admin-client", () => {
       }
       return { data: { steps_executed: [], status: "success" }, error: null };
     }
-    if (table === "automation_steps") return { data: state.steps, error: null };
+    if (table === "automation_pending_executions" && type === "update") {
+      state.updateCalls.push({ table, filters: ops.filters });
+      state.upsertCalls.push({ table, payload: ops.payload });
+      return { data: null, error: null };
+    }
+    if (table === "automation_steps") {
+      const scope = ops.filters.find(([, name]) => name === "parent_step_id")
+      return { data: state.enforceStepScope && scope
+        ? state.steps.filter((step) => step.parent_step_id === scope[2]) : state.steps, error: null }
+    }
     return { data: null, error: null };
   }
 
@@ -76,7 +93,7 @@ vi.mock("./admin-client", () => {
       upsert: (p: unknown) => ((ops.type = "upsert"), (ops.payload = p), b),
       eq: (k: string, v: unknown) => (ops.filters.push(["eq", k, v]), b),
       gte: () => b,
-      is: () => b,
+      is: (k: string, v: unknown) => (ops.filters.push(["is", k, v]), b),
       order: () => b,
       limit: () => b,
       single: () => Promise.resolve(resolve(ops)),
@@ -104,12 +121,20 @@ vi.mock("./meta-send", () => ({
   engineSendInteractive: vi.fn(async () => ({ whatsapp_message_id: "m1" })),
 }));
 
-import { runAutomationsForTrigger, triggerMatches } from "./engine";
+vi.mock("@/lib/whatsapp/outbound-policy-review-mode", () => ({
+  isOutboundPolicyReviewEnabled: () => h.state.outboundReview,
+}));
+
+import { resumePendingExecution, runAutomationsForTrigger, triggerMatches } from "./engine";
+import { engineSendText, engineSendTemplate, engineSendInteractive } from "./meta-send";
 import type { Automation, KeywordMatchTriggerConfig } from "@/types";
 
 const ACCOUNT = "acct-1";
 
 beforeEach(() => {
+  vi.clearAllMocks();
+  h.state.outboundReview = false;
+  h.state.enforceStepScope = false;
   h.state.owned = null;
   h.state.ownedCustomField = null;
   h.state.automations = [];
@@ -550,3 +575,85 @@ describe("triggerMatches — keyword_match", () => {
     expect(on(automation({ keywords: ["hi"], match_type: "word" }), "")).toBe(false);
   });
 });
+
+describe("outbound policy review at the automation execution entrypoint", () => {
+  const trigger = () => runAutomationsForTrigger({
+    accountId: ACCOUNT,
+    triggerType: "new_message_received",
+    contactId: "c1",
+    context: { conversation_id: "v1", message_text: "yes", vars: { owner_approved: true, consent: true, pilot: "off" } },
+  });
+  const sendStep = (kind: string, parent: string | null = null) => ({
+    ...updateStep(), id: "send1", step_type: kind, parent_step_id: parent,
+    step_config: { text: "fixture", template_name: "fixture", owner_approved: true },
+  });
+
+  beforeEach(() => {
+    h.state.outboundReview = true;
+    h.state.owned = { id: "c1" };
+    h.state.automations = [automationWithUpdateStep()];
+  });
+
+  it.each(["send_message", "send_template", "send_buttons", "send_list"])(
+    "does not use any provider facade for %s without a persisted rule approval", async (kind) => {
+      h.state.steps = [sendStep(kind)];
+      await trigger();
+      expect(engineSendText).not.toHaveBeenCalled();
+      expect(engineSendTemplate).not.toHaveBeenCalled();
+      expect(engineSendInteractive).not.toHaveBeenCalled();
+      expect(h.state.fromCalls).not.toContain("conversations");
+      expect(h.state.logUpdates).toContainEqual(expect.objectContaining({
+        status: "failed", error_message: "AUTOMATION_OUTBOUND_RULE_APPROVAL_REQUIRED",
+      }));
+    },
+  );
+
+  it("preserves non-send automation steps during review", async () => {
+    h.state.steps = [updateStep()];
+    await trigger();
+    expect(h.state.updateCalls).toContainEqual(expect.objectContaining({ table: "contacts" }));
+    expect(engineSendText).not.toHaveBeenCalled();
+  });
+
+  it("propagates a nested denial without reporting success or running the following step", async () => {
+    h.state.enforceStepScope = true;
+    h.state.steps = [{
+      ...updateStep(), id: "condition", step_type: "condition",
+      step_config: { subject: "message_content", value: "yes" },
+    }, sendStep("send_message", "condition"), { ...updateStep(), position: 1 }];
+    await trigger();
+    expect(engineSendText).not.toHaveBeenCalled();
+    expect(h.state.updateCalls).not.toContainEqual(expect.objectContaining({ table: "contacts" }));
+    expect(h.state.logUpdates.filter((event) => "status" in event).at(-1))
+      .toMatchObject({ status: "failed", error_message: "AUTOMATION_OUTBOUND_RULE_APPROVAL_REQUIRED" });
+  });
+
+  it("also denies a saved wait continuation, keeping original run identity and failing the pending row", async () => {
+    h.state.steps = [sendStep("send_message", "condition")];
+    await resumePendingExecution({
+      id: "pending1", automation_id: "a1", account_id: ACCOUNT, user_id: "u1", contact_id: "c1",
+      log_id: "log1", parent_step_id: "condition", branch: "yes", next_step_position: 1,
+      context: { conversation_id: "v1" },
+    });
+    expect(engineSendText).not.toHaveBeenCalled();
+    expect(h.state.logUpdates).toContainEqual(expect.objectContaining({
+      status: "failed", error_message: "AUTOMATION_OUTBOUND_RULE_APPROVAL_REQUIRED",
+    }));
+    expect(h.state.upsertCalls).toContainEqual({
+      table: "automation_pending_executions", payload: { status: "failed" },
+    });
+    expect(h.state.updateCalls).toContainEqual({
+      table: "automation_pending_executions", filters: [["eq", "id", "pending1"], ["eq", "account_id", ACCOUNT]],
+    });
+  });
+
+  it("leaves the legacy facade and its original stable send key unchanged outside review", async () => {
+    h.state.outboundReview = false;
+    h.state.steps = [sendStep("send_message")];
+    await trigger();
+    expect(engineSendText).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      accountId: ACCOUNT, contactId: "c1", conversationId: "v1", engineIdempotencyKey: "automation:log1:send1",
+    }));
+  });
+});
+

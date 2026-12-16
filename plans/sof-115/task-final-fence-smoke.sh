@@ -80,7 +80,16 @@ guard=""" -- An older work item must be stopped and the provisional marker undon
  EXCEPTION WHEN SQLSTATE 'ZX115' THEN NULL;
  END;
 """
-smoke=smoke.replace(anchor,guard+anchor)
+# Keep the original dispatch and duplicate assertions, but run them with a
+# database-recorded manual task created after a synthetic release cutoff.
+# The real release action and retained shared opt-out are tested separately.
+after_release="""  INSERT INTO wacrm_internal.sof115_outreach_state(account_id,contact_id,matched,released_at)
+    SELECT a,c,true,observed_at - interval '1 microsecond'
+    FROM wacrm_internal.sof115_task_origin WHERE account_id=a AND task_id=task;
+  IF public.preview_sof115_agent_task_text_v1(a,reservation) IS DISTINCT FROM 'new_text_work_only'
+    THEN RAISE EXCEPTION 'SOF115 final dispatch did not recognize new manual work'; END IF;
+"""
+smoke=smoke.replace(anchor,guard+after_release+anchor)
 (scratch/'sof115-task-final-fence-smoke.sql').write_text(smoke)
 PY
 psql -X -v ON_ERROR_STOP=1 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -f "$dir/sof115-task-final-fence-smoke.sql"
