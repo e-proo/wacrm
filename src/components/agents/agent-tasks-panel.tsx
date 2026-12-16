@@ -10,6 +10,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { OperationStatus } from '@/components/ui/operation-status'
 import { AgentTaskMultiContactPicker } from './agent-task-contact-picker'
+import { AgentTaskQueuedReview } from './agent-task-queued-review'
 import { AgentTaskOwnerScopeReview } from './agent-task-owner-scope-review'
 import { AgentTaskRecipientConsentEditor } from './agent-task-recipient-consent-editor'
 import { AgentTaskCutoverControls } from './agent-task-cutover-controls'
@@ -1016,6 +1017,9 @@ export function AgentTasksPanel({ onOpenSchedules,workspace }: { onOpenSchedules
                         {task.manualClosureNote ? ' · ملاحظة: ' + task.manualClosureNote : ''}
                       </p>
                     )}
+                    {task.status === 'queued' && task.taskType === 'coverage.sourcing' && task.version === 2 &&
+                    task.maxTargets === 1 && task.maxAttemptsPerTarget === 1 && task.selectedContactIds.length === 1 && task.connectionId
+                      ? <AgentTaskQueuedReview taskId={task.id} /> : null}
                     {task.status === 'queued' && conn?.provider === 'openwa' ? (
                       <p className="mt-1 text-xs text-amber-700 dark:text-amber-400">
                         المهمة في قائمة الانتظار. يتحقق الخادم من سياسة المسار والجلسة والموافقات والعامل قبل التنفيذ؛ لا يعني الانتظار وجود إذن إرسال.
