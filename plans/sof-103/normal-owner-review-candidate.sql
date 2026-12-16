@@ -6,6 +6,7 @@ CREATE TABLE wacrm_internal.agent_task_normal_owner_reviews (
   actor_id uuid NOT NULL REFERENCES auth.users(id),
   task_id uuid NOT NULL REFERENCES public.ai_agent_tasks(id),
   target_id uuid NOT NULL REFERENCES public.ai_agent_task_targets(id),
+  outbound_run_id uuid NOT NULL REFERENCES public.ai_agent_runs(id),
   contact_id uuid NOT NULL,
   conversation_id uuid NOT NULL REFERENCES public.conversations(id),
   provider text NOT NULL DEFAULT 'openwa' CHECK(provider='openwa'),
@@ -37,7 +38,7 @@ CREATE FUNCTION public.record_agent_task_normal_owner_review(
  p_recipient_revision bigint,p_w07_event uuid,p_w07_activation_revision bigint
 ) RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $fn$
 DECLARE v_now timestamptz; v_expiry timestamptz; v_old wacrm_internal.agent_task_normal_owner_reviews%ROWTYPE;
- v_status jsonb;
+ v_status jsonb; v_runs uuid[];
 BEGIN
  IF p_account IS NULL OR p_actor IS NULL OR p_request IS NULL OR p_task IS NULL OR p_target IS NULL
  OR p_contact IS NULL OR p_conversation IS NULL OR p_connection IS NULL OR p_channel IS NULL OR p_membership IS NULL
@@ -50,9 +51,20 @@ BEGIN
  v_now:=pg_catalog.clock_timestamp();
  IF NOT EXISTS(SELECT 1 FROM public.profiles WHERE account_id=p_account AND user_id=p_actor AND account_role::text='owner')
  THEN RETURN pg_catalog.jsonb_build_object('recorded',false,'reason','owner_required'); END IF;
+ -- Bind evidence to an actual queued attempt, not just to the target. A
+ -- replacement or ambiguous queue entry must never inherit a prior review.
+ SELECT pg_catalog.array_agg(q.id) INTO v_runs FROM (
+   SELECT r.id FROM public.ai_agent_runs r
+   WHERE r.account_id=p_account AND r.task_id=p_task AND r.task_target_id=p_target
+   AND r.run_mode='outbound' AND r.status='queued'
+   LIMIT 2
+ ) q;
+ IF pg_catalog.cardinality(v_runs) IS DISTINCT FROM 1
+ THEN RETURN pg_catalog.jsonb_build_object('recorded',false,'reason','target_not_materialized'); END IF;
  SELECT * INTO v_old FROM wacrm_internal.agent_task_normal_owner_reviews WHERE account_id=p_account AND request_id=p_request;
  IF FOUND THEN
    IF v_old.actor_id=p_actor AND v_old.task_id=p_task AND v_old.target_id=p_target AND v_old.contact_id=p_contact
+   AND v_old.outbound_run_id=v_runs[1] AND v_old.expires_at>v_now
    AND v_old.conversation_id=p_conversation AND v_old.connection_id=p_connection AND v_old.channel_id=p_channel
    AND v_old.membership_id=p_membership AND v_old.recipient_revision=p_recipient_revision AND v_old.w07_event_id=p_w07_event
    AND v_old.w07_activation_revision=p_w07_activation_revision
@@ -74,9 +86,7 @@ BEGIN
  OR (NOT (t.target_policy ? 'selectedContactId') AND pg_catalog.jsonb_typeof(t.target_policy->'selectedContactIds')='array'
  AND pg_catalog.jsonb_array_length(t.target_policy->'selectedContactIds') BETWEEN 1 AND 3
  AND t.target_policy->'selectedContactIds' ? p_contact::text))
- AND x.status='in_progress' AND x.attempt_count=1
- AND EXISTS(SELECT 1 FROM public.ai_agent_runs r WHERE r.account_id=p_account AND r.task_id=p_task
- AND r.task_target_id=p_target AND r.run_mode='outbound' AND r.status='queued'))
+ AND x.status='in_progress' AND x.attempt_count=1)
  THEN RETURN pg_catalog.jsonb_build_object('recorded',false,'reason','target_not_materialized'); END IF;
  IF NOT EXISTS(SELECT 1 FROM public.whatsapp_connection_guardrails g WHERE g.account_id=p_account AND g.connection_id=p_connection
  AND g.pilot_enabled IS FALSE AND g.manual_paused IS FALSE AND (g.circuit_open_until IS NULL OR g.circuit_open_until<=v_now))
@@ -99,9 +109,9 @@ BEGIN
  IF EXISTS(SELECT 1 FROM wacrm_internal.agent_task_normal_owner_reviews WHERE account_id=p_account AND target_id=p_target AND expires_at>v_now)
  OR (SELECT count(*) FROM wacrm_internal.agent_task_normal_owner_reviews WHERE account_id=p_account AND expires_at>v_now)>=3
  THEN RETURN pg_catalog.jsonb_build_object('recorded',false,'reason','review_limit_or_existing'); END IF;
- INSERT INTO wacrm_internal.agent_task_normal_owner_reviews(account_id,request_id,actor_id,task_id,target_id,contact_id,conversation_id,
+ INSERT INTO wacrm_internal.agent_task_normal_owner_reviews(account_id,request_id,actor_id,task_id,target_id,outbound_run_id,contact_id,conversation_id,
  connection_id,channel_id,membership_id,recipient_revision,w07_event_id,w07_activation_revision,recorded_at,expires_at)
- VALUES(p_account,p_request,p_actor,p_task,p_target,p_contact,p_conversation,p_connection,p_channel,p_membership,p_recipient_revision,
+ VALUES(p_account,p_request,p_actor,p_task,p_target,v_runs[1],p_contact,p_conversation,p_connection,p_channel,p_membership,p_recipient_revision,
  p_w07_event,p_w07_activation_revision,v_now,v_expiry);
  RETURN pg_catalog.jsonb_build_object('recorded',true,'expiresAt',v_expiry);
 END $fn$;
