@@ -38,6 +38,12 @@ this draft, change an owner decision, activate a session or toggle a worker.
   outbound run. This check is advisory, not proof of approval or delivery.
 - Existing owner-review and W07 tests verify that Pilot OFF is not approval:
   the review records scope only, and V2 refuses agent sends.
+- The rollback-only owner-review candidate binds evidence to the sole queued
+  outbound run of that task/target at review time. No queued run or an ambiguous
+  selection fails closed. Reusing a request is idempotent only for the same
+  unexpired record and run. This is evidence, not authorization to dispatch;
+  a future finalizer must atomically recheck the operator-pinned run and consume
+  its approval along with all current consent and suppression checks.
 
 ## Readiness gates before a live attempt
 1. Review and test the owner-review ledger/RPC and SOF-115 final suppression

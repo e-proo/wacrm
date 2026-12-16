@@ -60,6 +60,10 @@ BEGIN
   'whatsapp',1,1,'{}','sof103-task-'||task::text,'sof103-correlation-'||task::text,actor);
  INSERT INTO public.ai_agent_task_targets(id,account_id,task_id,contact_id,counterparty_role,status,conversation_id,attempt_count,idempotency_key)
  VALUES(target,a,task,c,'supplier','in_progress',cv,1,'sof103-target-'||target::text);
+ SET LOCAL ROLE service_role;
+ result:=public.record_agent_task_normal_owner_review(a,actor,req,task,target,c,cv,conn,ch,m,fp,1,gen_random_uuid(),1);
+ IF result->>'reason' IS DISTINCT FROM 'target_not_materialized' THEN RAISE EXCEPTION 'review recorded without a queued run: %',result; END IF;
+ RESET ROLE;
  run:=public.create_agent_execution(a,cv,NULL,agent,rev,model_conn,NULL,'SOF103 synthetic','customer','outbound',
    task,target,'task_target','attempt:1','supplier','sof103-run-'||task::text);
  result:=public.record_agent_task_recipient_consent(a,c,conn,ch,m,actor,'grant',gen_random_uuid(),0,fp,
@@ -84,6 +88,9 @@ BEGIN
  IF result->>'idempotent' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'repeat owner request duplicated: %',result; END IF;
  result:=public.record_agent_task_normal_owner_review(a,actor,gen_random_uuid(),task,target,c,cv,conn,ch,m,fp,1,w07,1);
  IF result->>'reason' IS DISTINCT FROM 'review_limit_or_existing' THEN RAISE EXCEPTION 'duplicate target review accepted: %',result; END IF;
+ IF NOT EXISTS(SELECT 1 FROM wacrm_internal.agent_task_normal_owner_reviews
+ WHERE account_id=a AND request_id=req AND task_id=task AND target_id=target AND outbound_run_id=run)
+ THEN RAISE EXCEPTION 'owner review was not bound to the exact queued outbound run'; END IF;
  IF public.agent_task_normal_test_selected(a,run) IS DISTINCT FROM false THEN RAISE EXCEPTION 'review unexpectedly authorized run'; END IF;
  IF (SELECT count(*) FROM wacrm_internal.agent_task_normal_owner_reviews WHERE account_id=a)<>1
  OR EXISTS(SELECT 1 FROM wacrm_internal.agent_task_normal_test_scope WHERE account_id=a)
