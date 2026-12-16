@@ -690,7 +690,7 @@ export function AgentTasksPanel({ onOpenSchedules,workspace }: { onOpenSchedules
           {pending?<div role="status" className="space-y-2 rounded-md border p-3 text-sm"><p>طلب إدراج غير محسوم: {pending.submission.submissionId}. لا يمكن تغيير المسودة أو إدراج مهمة جديدة من هذا النموذج قبل حسم الإيصال. لا تغلق الصفحة قبل المراجعة.</p><Button type="button" variant="outline" disabled={pending.inFlight} onClick={()=>void reconcileSubmission()}>{pending.inFlight?'جارٍ التحقق…':'التحقق من إيصال الطلب دون إعادة إدراجه'}</Button></div>:null}
           <fieldset disabled={Boolean(pending)||busy} className="min-w-0 space-y-4">
           <ol aria-label="خطوات تجهيز المهمة" className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-            {(['الوكيل والطلب','الجلسة والمستهدفون','الموافقات والمراجعة','قرار التنفيذ'] as const).map((label,index) => (
+            {(['الوكيل والطلب والجلسة','المستهدفون','الموافقات والمراجعة','قرار التنفيذ'] as const).map((label,index) => (
               <li key={label} aria-current={formStep===index+1 ? 'step' : undefined}
                 className={`rounded-md border p-2 text-xs ${formStep===index+1 ? 'border-primary font-semibold' : 'text-muted-foreground'}`}>
                 {index+1}. {label}
@@ -702,7 +702,7 @@ export function AgentTasksPanel({ onOpenSchedules,workspace }: { onOpenSchedules
           </h3>
           <p className="text-xs text-muted-foreground">التجهيز هنا محلي داخل الصفحة؛ لا ينشئ مهمة ولا يرسل رسالة. تسجيل جهة اتصال أو موافقة إجراء مستقل إذا اخترته صراحةً.</p>
           <div hidden={formStep!==1} className="space-y-3">
-            <p className="text-xs text-muted-foreground">نوع المهمة الحالي: Coverage sourcing. اختر الوكيل وطلب التغطية.</p>
+            <p className="text-xs text-muted-foreground">نوع المهمة الحالي: Coverage sourcing. اختر الوكيل وطلب التغطية وجلسة واتساب.</p>
           <div className="grid gap-3 md:grid-cols-2">
             <label className="space-y-1 text-sm">
               <span className="font-medium">الوكيل المنشور</span>
@@ -729,8 +729,6 @@ export function AgentTasksPanel({ onOpenSchedules,workspace }: { onOpenSchedules
               </select>
             </label>
           </div>
-          </div>
-          <div hidden={formStep!==2} className="space-y-3">
           <label className="block space-y-1 text-sm">
             <span className="font-medium">جلسة WhatsApp لهذه المهمة</span>
             <select value={selectedConnection} onChange={(e) => { setSelectedConnection(e.target.value); setReviewedScope(null) }}
@@ -748,6 +746,15 @@ export function AgentTasksPanel({ onOpenSchedules,workspace }: { onOpenSchedules
               سياسة Coverage V2 والتحقق من الهوية والأهلية وفق المسار المصرّح به.
             </span>
           </label>
+          </div>
+          <div hidden={formStep!==2} className="space-y-3">
+          <p className="rounded-md border p-2 text-sm">
+            <span className="font-medium">جلسة WhatsApp المختارة: </span>
+            {selectedConnection === 'latest'
+              ? 'اتصال أحدث رسالة واردة من المستهدف'
+              : connections.find(c => c.id === selectedConnection)?.name ?? 'غير متاحة'}
+            {!currentReady && <span className="block text-xs text-muted-foreground">أصبحت الجلسة غير متاحة؛ ارجع إلى الخطوة الأولى لتغييرها.</span>}
+          </p>
           <AgentTaskMultiContactPicker
             selectedContactIds={selectedContactIds}
             onChange={(ids) => { setSelectedContactIds(ids); setContactEligible(null); setReviewedScope(null) }}

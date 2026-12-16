@@ -77,6 +77,7 @@ type Confirmation = {
   connectionId?: string
   connectionName?: string
   revision: number
+  policyReviewKey?: string
 }
 type RequestRecord = { fingerprint: string; requestId: string }
 
@@ -88,7 +89,8 @@ export function isOperationalControlResponse(value: unknown): value is Operation
   return row.provider === 'openwa' && row.production_send_authorized === false &&
     Boolean(row.policy && typeof row.policy.approved === 'boolean' &&
       row.consent && typeof row.consent.revision === 'number' &&
-      row.mutation_stage && typeof row.mutation_stage.connection_enable_available === 'boolean') &&
+      row.mutation_stage && typeof row.mutation_stage.owner_accept_available === 'boolean' &&
+      typeof row.mutation_stage.connection_enable_available === 'boolean') &&
     Array.isArray(row.connections) && Boolean(row.audit &&
       Array.isArray(row.audit.consent) && Array.isArray(row.audit.activation))
 }
@@ -99,6 +101,7 @@ export function OpenWAOperationalControlCenter() {
   const copy = getWhatsAppAdminCopy(locale).ops
   const { accountId, canEditSettings, isOwner } = useAuth()
   const [reviewingPolicy, setReviewingPolicy] = useState(false)
+  const [policyAcknowledgement, setPolicyAcknowledgement] = useState<string | null>(null)
   const [section, setSection] = useState<'policy' | 'connections' | 'audit'>('policy')
   const [data, setData] = useState<OperationalState | null>(null)
   const [loading, setLoading] = useState(true)
@@ -148,6 +151,7 @@ export function OpenWAOperationalControlCenter() {
     setLoading(true)
     setConfirmation(null)
     setReviewingPolicy(false)
+    setPolicyAcknowledgement(null)
     setPendingRetry(null)
     requestRecord.current = null
     void load()
@@ -177,8 +181,21 @@ export function OpenWAOperationalControlCenter() {
     ].sort((a, b) => Date.parse(b.date) - Date.parse(a.date))
   }, [data, copy.account])
 
+  const canAccept = Boolean(isOwner && data?.mutation_stage.owner_accept_available &&
+    data.policy.approved && Boolean(data.policy.terms) && !data.consent.current)
+  // A refresh that changes the account, published wording or revision must
+  // require acknowledgement again, including while the dialog is open.
+  const policyReviewKey = canAccept && data
+    ? JSON.stringify([accountId, data.policy.version, data.policy.digest, data.consent.revision])
+    : null
+  const reviewedCurrentPolicy = policyReviewKey !== null && policyAcknowledgement === policyReviewKey
+  const confirmationAcknowledged = confirmation?.action === 'accept'
+    ? reviewedCurrentPolicy && confirmation.policyReviewKey === policyReviewKey
+    : acknowledged
+
   function openConfirmation(value: Confirmation) {
-    if (saving) return
+    if (saving || (value.action === 'accept' &&
+      (!reviewedCurrentPolicy || value.policyReviewKey !== policyReviewKey))) return
     // An unknown POST may already have committed on the server. Do NOT lose
     // its idempotency key when an operator closes/reopens the dialog.
     // Block a DIFFERENT decision until the uncertain one is reconciled.
@@ -195,7 +212,7 @@ export function OpenWAOperationalControlCenter() {
   }
 
   async function commit() {
-    if (!confirmation || !acknowledged || !accountId || mutationLock.current) return
+    if (!confirmation || !confirmationAcknowledged || !accountId || mutationLock.current) return
     mutationLock.current = true
     setSaving(true)
     setMutationError(null)
@@ -256,7 +273,10 @@ export function OpenWAOperationalControlCenter() {
       requestRecord.current = null
       setPendingRetry(null)
       setConfirmation(null)
-      if (action === 'accept' || action === 'revoke') setReviewingPolicy(false)
+      if (action === 'accept' || action === 'revoke') {
+        setReviewingPolicy(false)
+        setPolicyAcknowledgement(null)
+      }
       setAcknowledged(false)
       toast.success(payload.replayed ? copy.replay : copy.success)
       await load(true)
@@ -304,8 +324,6 @@ export function OpenWAOperationalControlCenter() {
     </Alert>
   }
 
-  const canAccept = isOwner && data.mutation_stage.owner_accept_available &&
-    data.policy.approved && Boolean(data.policy.terms) && !data.consent.current
   const canRevoke = isOwner && data.consent.status === 'accepted'
   const readyCount = data.connections.filter(c => c.session_ready).length
   const enabledCount = data.connections.filter(c => c.reason === 'request_admission_required').length
@@ -332,7 +350,8 @@ export function OpenWAOperationalControlCenter() {
       <div className="flex flex-wrap items-center gap-2">
         <Badge variant={policyEnabled ? 'secondary' : 'outline'}>{reviewStatus}</Badge>
         {isOwner && !policyEnabled && <Button type="button" disabled={saving}
-          onClick={() => { setSection('policy'); setReviewingPolicy(true) }}>
+          onClick={() => { setSection('policy'); setReviewingPolicy(true) }}
+          aria-controls="openwa-policy-review" aria-expanded={reviewingPolicy}>
           <FileCheck2 className="me-2 size-4" />{ar ? 'مراجعة وتفعيل السياسة' : 'Review and enable policy'}
         </Button>}
         {canRevoke && <Button type="button" variant="destructive" disabled={saving}
@@ -412,7 +431,7 @@ export function OpenWAOperationalControlCenter() {
                 </p>
               </div>
             </div>
-            {(reviewingPolicy || policyEnabled) && <section className="space-y-3" aria-label={copy.reviewRisk}>
+            {(reviewingPolicy || policyEnabled) && <section id="openwa-policy-review" className="space-y-3" aria-label={copy.reviewRisk}>
               {reviewTerms ? <div className="rounded-xl border p-4">
                 <p className="mb-3 text-sm font-semibold">{copy.reviewRisk}</p>
                 {!data.policy.terms && <p className="mb-3 text-sm text-muted-foreground">{copy.previewOnly}</p>}
@@ -423,16 +442,42 @@ export function OpenWAOperationalControlCenter() {
                 <ShieldOff className="size-4" />
                 <AlertDescription>{copy.noApprovedText}</AlertDescription>
               </Alert>}
-              {reviewingPolicy && isOwner && <Button type="button" disabled={!canAccept || saving}
-                onClick={() => openConfirmation({ action: 'accept', revision: data.consent.revision })}>
-                <FileCheck2 className="me-2 size-4" />{copy.accept}
-              </Button>}
+              {reviewingPolicy && isOwner && !policyEnabled && <div className="space-y-3">
+                <label className="flex items-start gap-3 rounded-lg border p-3 text-sm leading-6">
+                  <input type="checkbox" checked={reviewedCurrentPolicy} disabled={!canAccept || saving}
+                    className="mt-1 size-4 shrink-0 accent-primary disabled:cursor-not-allowed"
+                    onChange={event => setPolicyAcknowledgement(event.currentTarget.checked ? policyReviewKey : null)}
+                    aria-describedby={!canAccept ? 'openwa-policy-review-blocker' : undefined} />
+                  <span>{copy.acknowledgeAccept}</span>
+                </label>
+                {!canAccept && <Alert id="openwa-policy-review-blocker">
+                  <ShieldAlert className="size-4" />
+                  <AlertDescription>
+                    {!data.policy.approved ? (ar
+                      ? 'هذا نص للمعاينة فقط. انشر النسخة المعتمدة على قاعدة الاختبار المتصلة لتتاح الموافقة.'
+                      : 'This is a preview. Publish the approved version on the connected TEST database to enable acceptance.')
+                      : !data.policy.terms ? (ar
+                        ? 'النسخة المسجّلة لا تطابق النص الموجود في هذه النسخة من التطبيق. حدّث التطبيق وتحقق من الإصدار.'
+                        : 'The registered version does not match this application build. Update the app and verify the published version.')
+                        : data.internal_test_policy_preview ? (ar
+                          ? 'النص منشور، لكن الموافقة معطّلة في إعداد الخادم. اضبط WACRM_W07_CONTROL_WRITES_ENABLED=true ثم أعد تشغيل تطبيق الاختبار.'
+                          : 'The text is published, but server-side acceptance is disabled. Set WACRM_W07_CONTROL_WRITES_ENABLED=true and restart the TEST app.')
+                          : copy.guardDisabled}
+                  </AlertDescription>
+                </Alert>}
+                <Button type="button" disabled={!reviewedCurrentPolicy || saving}
+                  onClick={() => policyReviewKey && openConfirmation({
+                    action: 'accept', revision: data.consent.revision, policyReviewKey,
+                  })}>
+                  <FileCheck2 className="me-2 size-4" />{copy.accept}
+                </Button>
+              </div>}
               {data.policy.terms && data.internal_test_policy_preview?.version === data.policy.version &&
                 <p className="text-xs text-muted-foreground">{ar
                   ? 'إرسال TEST اليدوي فقط؛ لا يفعّل هذا الاعتماد العامل أو أي دفعة قديمة.'
                   : 'Manual TEST sends only; acceptance does not start a worker or release old work.'}</p>}
             </section>}
-            {!data.mutation_stage.owner_accept_available && <p className="text-xs text-muted-foreground">{copy.guardDisabled}</p>}
+            {!reviewingPolicy && isOwner && !data.mutation_stage.owner_accept_available && <p className="text-xs text-muted-foreground">{copy.guardDisabled}</p>}
             {!isOwner && <p className="text-xs text-muted-foreground">{copy.ownerRequired}</p>}
           </CardContent>
         </Card>
@@ -571,11 +616,11 @@ export function OpenWAOperationalControlCenter() {
             {ar ? data.policy.terms.ar : data.policy.terms.en}
           </div>}
           <Alert><ShieldAlert className="size-4" /><AlertDescription>{confirmCopy}</AlertDescription></Alert>
-          <label className="flex cursor-pointer items-start gap-3 rounded-lg border p-3 text-sm leading-6">
+          {confirmation?.action !== 'accept' && <label className="flex cursor-pointer items-start gap-3 rounded-lg border p-3 text-sm leading-6">
             <Checkbox checked={acknowledged} disabled={saving}
               onCheckedChange={checked => setAcknowledged(checked === true)} aria-label={confirmCopy} />
             <span>{confirmCopy}</span>
-          </label>
+          </label>}
           {mutationError && <Alert variant="destructive"><AlertCircle className="size-4" />
             <AlertDescription>{mutationError}</AlertDescription></Alert>}
           {pendingRetry && <p className="text-xs text-muted-foreground">{copy.failed}</p>}
@@ -586,7 +631,7 @@ export function OpenWAOperationalControlCenter() {
             setMutationError(null)
             if (!pendingRetry) requestRecord.current = null
           }}>{copy.cancel}</Button>
-          <Button type="button" disabled={!acknowledged || saving} onClick={() => void commit()}
+          <Button type="button" disabled={!confirmationAcknowledged || saving} onClick={() => void commit()}
             variant={confirmation?.action === 'revoke' || confirmation?.action === 'disable' ? 'destructive' : 'default'}>
             {saving && <Loader2 className="me-2 size-4 animate-spin" />}
             {copy.confirm}

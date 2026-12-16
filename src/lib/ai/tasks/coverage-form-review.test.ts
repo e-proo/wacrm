@@ -29,3 +29,17 @@ describe('SOF-107A local task review',()=>{
     expect(canAdvanceCoverageStep(4,review)).toBe(false)
   })
 })
+
+
+it.each([{routeSelected:false},{routeReady:false},{providerCompatible:false}])(
+  'requires an explicit ready and compatible route before opening the recipient step (%j)',
+  override => {
+    expect(canAdvanceCoverageStep(1,reviewCoverageForm({...valid,...override}))).toBe(false)
+  },
+)
+
+it('lets an already selected route advance to recipient selection without requiring any recipients yet',()=>{
+  const review=reviewCoverageForm({...valid,targetIds:[]})
+  expect(canAdvanceCoverageStep(1,review)).toBe(true)
+  expect(canAdvanceCoverageStep(2,review)).toBe(false)
+})
