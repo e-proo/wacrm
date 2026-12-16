@@ -3,6 +3,8 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 // Shared mock state for the service-role client. Lives in a hoisted block
 // so the vi.mock factory below can close over it.
 const h = vi.hoisted(() => ({
+  sendReviewed: vi.fn(),
+  inspect: vi.fn(),
   state: {
     outboundReview: false,
     enforceStepScope: false,
@@ -110,7 +112,8 @@ vi.mock("./admin-client", () => {
         state.fromCalls.push(t);
         return builder(t);
       },
-      rpc: () => Promise.resolve({ error: null }),
+      rpc: (name: string, args: unknown) => name === "inspect_reviewed_automation_outbound_attempt_v1"
+        ? h.inspect(args) : Promise.resolve({ error: null }),
     }),
   };
 });
@@ -121,9 +124,12 @@ vi.mock("./meta-send", () => ({
   engineSendInteractive: vi.fn(async () => ({ whatsapp_message_id: "m1" })),
 }));
 
-vi.mock("@/lib/whatsapp/outbound-policy-review-mode", () => ({
+vi.mock("@/lib/whatsapp/outbound-policy-review-mode", async original => ({
+  ...(await original<typeof import("@/lib/whatsapp/outbound-policy-review-mode")>()),
   isOutboundPolicyReviewEnabled: () => h.state.outboundReview,
 }));
+
+vi.mock("@/lib/whatsapp/send-message", () => ({ sendMessageToConversation: h.sendReviewed }));
 
 import { resumePendingExecution, runAutomationsForTrigger, triggerMatches } from "./engine";
 import { engineSendText, engineSendTemplate, engineSendInteractive } from "./meta-send";
@@ -133,6 +139,8 @@ const ACCOUNT = "acct-1";
 
 beforeEach(() => {
   vi.clearAllMocks();
+  h.inspect.mockReset().mockResolvedValue({ data: null, error: null });
+  h.sendReviewed.mockReset();
   h.state.outboundReview = false;
   h.state.enforceStepScope = false;
   h.state.owned = null;
@@ -645,6 +653,25 @@ describe("outbound policy review at the automation execution entrypoint", () => 
     expect(h.state.updateCalls).toContainEqual({
       table: "automation_pending_executions", filters: [["eq", "id", "pending1"], ["eq", "account_id", ACCOUNT]],
     });
+  });
+
+  it("uses the same stored log and exact grant for initial/reviewed text dispatch", async () => {
+    h.state.steps = [sendStep("send_message")];
+    const approvalId = "47000000-0000-4000-8000-000000000001";
+    const conversationId = "47000000-0000-4000-8000-000000000002";
+    const connectionId = "47000000-0000-4000-8000-000000000003";
+    h.inspect.mockResolvedValue({ data: { approvalId, conversationId, connectionId }, error: null });
+    h.sendReviewed.mockResolvedValue({ whatsappMessageId: "simulated" });
+    await trigger();
+    expect(h.inspect).toHaveBeenCalledExactlyOnceWith({
+      p_account_id: ACCOUNT, p_rule_id: "a1", p_step_id: "send1", p_log_id: "log1",
+      p_contact_id: "c1", p_attempt_key: "automation:log1:send1", p_payload_digest: expect.stringMatching(/^[a-f0-9]{64}$/),
+    });
+    expect(h.sendReviewed).toHaveBeenCalledExactlyOnceWith(expect.anything(), ACCOUNT, expect.objectContaining({
+      workload: "automation", reviewedOutbound: { path: "automation", approvalId },
+      conversationId, connectionId, expectedContactId: "c1", idempotencyKey: "automation:log1:send1",
+    }));
+    expect(engineSendText).not.toHaveBeenCalled();
   });
 
   it("leaves the legacy facade and its original stable send key unchanged outside review", async () => {

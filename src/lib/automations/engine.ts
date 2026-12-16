@@ -21,7 +21,9 @@ import type {
 import { supabaseAdmin } from './admin-client'
 import { addContactTagIfAbsent } from '@/lib/contacts/tag-write'
 import { MAX_TAG_CHAIN_DEPTH, getTagChainDepth } from '@/lib/contacts/tag-chain'
-import { isOutboundPolicyReviewEnabled } from '@/lib/whatsapp/outbound-policy-review-mode'
+import { isOutboundPolicyReviewEnabled, reviewedOutboundPayloadDigest } from '@/lib/whatsapp/outbound-policy-review-mode'
+import { sendMessageToConversation } from '@/lib/whatsapp/send-message'
+import { OpenWAPreDispatchDenied } from '@/lib/whatsapp/transport/openwa/pre-dispatch-denied'
 import { engineSendText, engineSendTemplate, engineSendInteractive } from './meta-send'
 import { validateInteractivePayload } from '@/lib/whatsapp/interactive'
 import { isDeliverableUrl } from '@/lib/webhooks/ssrf'
@@ -252,6 +254,10 @@ class AutomationOutboundApprovalRequired extends Error {
   }
 }
 
+class AutomationReviewedOutboundUncertain extends Error {
+  constructor() { super('AUTOMATION_OUTBOUND_RECONCILIATION_REQUIRED') }
+}
+
 const reviewedOutboundSteps = new Set(['send_message', 'send_template', 'send_buttons', 'send_list'])
 
 async function executeStepsFrom(args: ExecuteArgs): Promise<void> {
@@ -285,7 +291,7 @@ async function executeStepsFrom(args: ExecuteArgs): Promise<void> {
   const results: AutomationLogStepResult[] = []
   let status: 'success' | 'partial' | 'failed' = 'success'
   let errorMessage: string | null = null
-  let outboundReviewDenied: AutomationOutboundApprovalRequired | null = null
+  let outboundReviewDenied: AutomationOutboundApprovalRequired | AutomationReviewedOutboundUncertain | null = null
 
   for (const step of steps as AutomationStep[]) {
     // `wait` is the suspension point: enqueue and stop processing this
@@ -348,7 +354,7 @@ async function executeStepsFrom(args: ExecuteArgs): Promise<void> {
         detail,
       })
     } catch (err) {
-      if (err instanceof AutomationOutboundApprovalRequired) outboundReviewDenied = err
+      if (err instanceof AutomationOutboundApprovalRequired || err instanceof AutomationReviewedOutboundUncertain) outboundReviewDenied = err
       const msg = err instanceof Error ? err.message : String(err)
       results.push({
         step_id: step.id,
@@ -373,13 +379,46 @@ async function executeStepsFrom(args: ExecuteArgs): Promise<void> {
   if (outboundReviewDenied) throw outboundReviewDenied
 }
 
+const reviewedAutomationUuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
+async function sendReviewedAutomationText(step: AutomationStep, args: ExecuteArgs): Promise<string> {
+  // A template approval, Flow state, mutable rule or active trigger is not
+  // an approval for an exact outbound occurrence. The reviewed route
+  // receives all route identifiers from a server lookup, not trigger context.
+  if (step.step_type !== 'send_message' || !args.contactId || !args.logId) {
+    throw new AutomationOutboundApprovalRequired()
+  }
+  const cfg = step.step_config as SendMessageStepConfig
+  const text = typeof cfg.text === 'string' ? interpolate(cfg.text, args) : ''
+  if (!text.trim() || text.length > 4096) throw new AutomationOutboundApprovalRequired()
+  const db = supabaseAdmin()
+  const attemptKey = 'automation:' + args.logId + ':' + step.id
+  const { data, error } = await Promise.resolve(db.rpc('inspect_reviewed_automation_outbound_attempt_v1', {
+    p_account_id: args.automation.account_id, p_rule_id: args.automation.id,
+    p_step_id: step.id, p_log_id: args.logId, p_contact_id: args.contactId, p_attempt_key: attemptKey,
+    p_payload_digest: reviewedOutboundPayloadDigest({ content: { kind: 'text', text } }),
+  })).catch(() => { throw new AutomationOutboundApprovalRequired() })
+  if (error || !data || typeof data !== 'object' || Array.isArray(data)) throw new AutomationOutboundApprovalRequired()
+  const { approvalId, conversationId, connectionId } = data as Record<string, unknown>
+  if (typeof approvalId !== 'string' || !reviewedAutomationUuid.test(approvalId) ||
+      typeof conversationId !== 'string' || !reviewedAutomationUuid.test(conversationId) ||
+      typeof connectionId !== 'string' || !reviewedAutomationUuid.test(connectionId)) throw new AutomationOutboundApprovalRequired()
+  try {
+    const result = await sendMessageToConversation(db, args.automation.account_id, {
+      conversationId, connectionId, expectedContactId: args.contactId, messageType: 'text',
+      contentText: text, idempotencyKey: attemptKey, engineIdempotencyKey: attemptKey,
+      workload: 'automation', senderType: 'bot', pauseActiveFlows: false, preservePreDispatchError: true,
+      reviewedOutbound: { path: 'automation', approvalId },
+    })
+    return `message sent (${result.whatsappMessageId})`
+  } catch (error) {
+    if (error instanceof OpenWAPreDispatchDenied) throw new AutomationOutboundApprovalRequired()
+    throw new AutomationReviewedOutboundUncertain()
+  }
+}
+
 async function runStep(step: AutomationStep, args: ExecuteArgs): Promise<string> {
   if (isOutboundPolicyReviewEnabled() && reviewedOutboundSteps.has(step.step_type)) {
-    // Neither is_active nor a durable automation log proves that an owner
-    // approved the current rule version, audience and rendered content. The
-    // current schema has no such approval. Deny at the actual rule execution
-    // point; don't treat caller context, a template, or Pilot as approval.
-    throw new AutomationOutboundApprovalRequired()
+    return sendReviewedAutomationText(step, args)
   }
   const db = supabaseAdmin()
   // The execution log is the durable event identity. No automated send may use an anonymous retry key.
