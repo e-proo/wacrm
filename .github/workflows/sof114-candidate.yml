@@ -1,5 +1,11 @@
 name: SOF-114 isolated candidate verification
 on:
+  push:
+    branches: [refactor/service-platform-v2]
+    paths:
+      - 'plans/outbound-policy/**'
+      - 'plans/sof-115/task-final-fence-smoke.sh'
+      - '.github/workflows/sof114-candidate.yml'
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
     branches: [refactor/service-platform-v2, review/ops-simple-consent-task-integration]
