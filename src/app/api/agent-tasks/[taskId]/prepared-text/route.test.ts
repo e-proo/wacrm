@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const h = vi.hoisted(() => ({ auth: vi.fn(), rpc: vi.fn(), read: vi.fn(), scope: vi.fn(), testProject: vi.fn() }))
@@ -92,5 +93,43 @@ describe('read-only owner task text preview', () => {
     const result = await call()
     expect(result.status).toBe(409)
     expect(await result.json()).toEqual({ code: 'review_changed', sendAuthorized: false })
+  })
+})
+
+describe('explicit owner confirmation without dispatch', () => {
+  it('records the same exact text only, passing a hash rather than message content', async () => {
+    const { previewFingerprint } = await (await call()).json()
+    h.rpc.mockImplementationOnce(async () => ({ data: { scopeDigest: 'a'.repeat(64) } }))
+    h.rpc.mockImplementationOnce(async () => ({ data: { reason: 'recipient_consent_evidence_current', revision: 1 } }))
+    h.rpc.mockImplementationOnce(async () => ({ data: { scopeDigest: 'a'.repeat(64) } }))
+    h.rpc.mockImplementationOnce(async () => ({ data: { recorded: true, recordedAt: 'now', expiresAt: 'later' } }))
+    const result = await call({ confirmFingerprint: previewFingerprint })
+    expect(result.status).toBe(200)
+    expect(await result.json()).toEqual({ recorded: true, recordedAt: 'now', expiresAt: 'later', sendAuthorized: false })
+    expect(h.rpc.mock.calls.at(-1)).toEqual(['record_bounded_task_text_review_v1', {
+      ...scope, p_actor: owner, p_task: task, p_task_digest: 'a'.repeat(64), p_preview_digest: previewFingerprint,
+      p_text_digest: createHash('sha256').update('رسالة تجريبية').digest('hex'),
+      p_conversation: conversation, p_policy_digest: 'b'.repeat(64), p_consent_revision: 1,
+    }])
+  })
+
+  it('refuses an edited text with the old preview without attempting to confirm', async () => {
+    const { previewFingerprint } = await (await call()).json()
+    const result = await call({ confirmFingerprint: previewFingerprint, text: 'رسالة تجريبية ' })
+    expect(result.status).toBe(409)
+    expect(await result.json()).toEqual({ code: 'review_changed', sendAuthorized: false })
+    expect(h.rpc.mock.calls.map(call => call[0])).not.toContain('record_bounded_task_text_review_v1')
+  })
+
+  it('reports revocation between preview and recording without fallback to a send', async () => {
+    const { previewFingerprint } = await (await call()).json()
+    h.rpc.mockResolvedValueOnce({ data: { scopeDigest: 'a'.repeat(64) } })
+    h.rpc.mockResolvedValueOnce({ data: { reason: 'recipient_consent_evidence_current', revision: 1 } })
+    h.rpc.mockResolvedValueOnce({ data: { scopeDigest: 'a'.repeat(64) } })
+    h.rpc.mockResolvedValueOnce({ data: { code: 'recipient_consent_changed' } })
+    const result = await call({ confirmFingerprint: previewFingerprint })
+    expect(result.status).toBe(409)
+    expect(await result.json()).toEqual({ code: 'recipient_consent_changed', sendAuthorized: false })
+    expect(h.rpc.mock.calls).toHaveLength(7)
   })
 })

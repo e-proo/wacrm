@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { NextResponse } from 'next/server'
 import { ForbiddenError, UnauthorizedError, requireRole } from '@/lib/auth/account'
 import { supabaseAdmin } from '@/lib/ai/admin-client'
@@ -15,8 +16,7 @@ const reply = (body: Record<string, unknown>, status: number) => NextResponse.js
   ...body, sendAuthorized: false,
 }, { status, headers: { 'Cache-Control': 'private, no-store', Vary: 'Cookie' } })
 
-/** Previews an explicitly supplied TEST text. It cannot create an approval,
- * release a task, reserve a message, run a model or call a provider. */
+/** Previews and explicitly confirms exact TEST text; neither operation dispatches. */
 export async function POST(request: Request, context: Context) {
   try {
     const actor = await requireRole('owner')
@@ -31,17 +31,22 @@ export async function POST(request: Request, context: Context) {
     const rate = checkRateLimit('prepared-task-text:' + actor.accountId + ':' + actor.userId, RATE_LIMITS.adminAction)
     if (!rate.success) return rateLimitResponse(rate)
 
-    let body: { conversationId: string; text: string }
+    let body: { conversationId: string; text: string; confirmFingerprint?: string }
     try {
       const raw = await request.text()
       if (raw.length > 25000) return reply({ code: 'invalid_request' }, 400)
       const value: unknown = JSON.parse(raw)
       if (!value || typeof value !== 'object' || Array.isArray(value) ||
-          Object.keys(value).sort().join(',') !== 'conversationId,text') return reply({ code: 'invalid_request' }, 400)
+          !['conversationId,text', 'confirmFingerprint,conversationId,text'].includes(Object.keys(value).sort().join(','))) return reply({ code: 'invalid_request' }, 400)
       const checked = value as Record<string, unknown>
       if (typeof checked.conversationId !== 'string' || !uuid.test(checked.conversationId) ||
           !isBoundedReviewText(checked.text)) return reply({ code: 'invalid_request' }, 400)
-      body = { conversationId: checked.conversationId, text: checked.text }
+      if ('confirmFingerprint' in checked &&
+          (typeof checked.confirmFingerprint !== 'string' || !digest.test(checked.confirmFingerprint))) {
+        return reply({ code: 'invalid_request' }, 400)
+      }
+      body = { conversationId: checked.conversationId, text: checked.text,
+        confirmFingerprint: checked.confirmFingerprint as string | undefined }
     } catch { return reply({ code: 'invalid_request' }, 400) }
 
     const db = supabaseAdmin()
@@ -94,7 +99,26 @@ export async function POST(request: Request, context: Context) {
       policyDigest: policy.data.digest, recipientConsentRevision: consent.data.revision,
       recipientIdentityFingerprint: evidence.p_identity_fingerprint.slice(2), text: body.text,
     })
-    return fingerprint ? reply({ previewFingerprint: fingerprint }, 200) : reply({ code: 'preview_unavailable' }, 503)
+    if (!fingerprint) return reply({ code: 'preview_unavailable' }, 503)
+    if (!body.confirmFingerprint) return reply({ previewFingerprint: fingerprint }, 200)
+    if (body.confirmFingerprint !== fingerprint) return reply({ code: 'review_changed' }, 409)
+
+    const confirmation = await db.rpc('record_bounded_task_text_review_v1', {
+      ...evidence, p_actor: actor.userId, p_task: taskId, p_task_digest: initial.data.scopeDigest,
+      p_preview_digest: fingerprint, p_text_digest: createHash('sha256').update(body.text, 'utf8').digest('hex'),
+      p_conversation: body.conversationId, p_policy_digest: policy.data.digest,
+      p_consent_revision: consent.data.revision,
+    })
+    if (confirmation.error) return reply({ code: 'confirmation_unavailable' }, 503)
+    if (confirmation.data?.recorded === true && typeof confirmation.data.recordedAt === 'string' &&
+        typeof confirmation.data.expiresAt === 'string') {
+      return reply({ recorded: true, recordedAt: confirmation.data.recordedAt, expiresAt: confirmation.data.expiresAt }, 200)
+    }
+    const code = confirmation.data?.code
+    if (['review_changed', 'review_expired', 'recipient_consent_changed', 'policy_changed'].includes(code)) {
+      return reply({ code }, 409)
+    }
+    return reply({ code: 'confirmation_unavailable' }, 503)
   } catch (error) {
     if (error instanceof UnauthorizedError) return reply({ code: 'unauthorized' }, 401)
     if (error instanceof ForbiddenError) return reply({ code: 'owner_required' }, 403)

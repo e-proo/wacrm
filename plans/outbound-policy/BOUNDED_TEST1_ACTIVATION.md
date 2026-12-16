@@ -39,3 +39,19 @@ For each route, require a positive run through the real application boundary
 with only the transport replaced, then verify one winner under concurrent
 claim, no repeat on ambiguous outcomes, no preexisting work touched, and
 zero calls under stale/revoked/foreign proof. Record each route independently.
+
+### Exact-text confirmation candidate (not a send permit)
+
+The preview endpoint accepts an explicit confirmation of its current fingerprint.
+It rederives the same scope, then writes a hash-only, non-renewing 15-minute
+receipt via the isolated SQL candidate. The receipt never sends, changes a task's
+state, or becomes eligible for the global queue. The same request returns the
+original receipt, and a changed payload, revoked consent or changed W07 policy
+is rejected. No schema is added to the automatic migration path by this slice.
+
+The smoke file beside the SQL exercises the real queued-review and confirmation
+functions in disposable PostgreSQL, with fixture recipient-consent state.
+This is not a substitute for full database and stub-provider acceptance.
+The dispatch slice still must carry the frozen revision across the queued-to-run
+transition; compare the exact adapter payload and current authoritative evidence
+before atomically consuming any approval alongside the existing reservation.
