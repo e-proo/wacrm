@@ -11,6 +11,7 @@ const sample = {
   recipientConsentRevision: 1,
   taskRevisionDigest: 'a'.repeat(64),
   policyDigest: 'b'.repeat(64),
+  recipientIdentityFingerprint: 'e'.repeat(64),
   text: 'نص تجريبي',
 }
 const otherId = '00000000-0000-0000-0000-000000000099'
@@ -26,7 +27,7 @@ describe('one-task exact text review preview (non-authorizing)', () => {
     { accountId: otherId }, { taskId: otherId }, { connectionId: otherId },
     { contactId: otherId }, { conversationId: otherId }, { provider: 'meta_cloud' as const },
     { recipientConsentRevision: 2 }, { taskRevisionDigest: 'c'.repeat(64) },
-    { policyDigest: 'c'.repeat(64) }, { text: sample.text + ' ' },
+    { policyDigest: 'c'.repeat(64) }, { recipientIdentityFingerprint: 'f'.repeat(64) }, { text: sample.text + ' ' },
     { text: 'نص تجريبي جديد' },
   ])('does not reuse a digest when scope changes: %j', (patch) => {
     const next = boundedTextReviewFingerprint({ ...sample, ...patch })
