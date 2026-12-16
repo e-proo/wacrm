@@ -90,6 +90,50 @@ after_release="""  INSERT INTO wacrm_internal.sof115_outreach_state(account_id,c
     THEN RAISE EXCEPTION 'SOF115 final dispatch did not recognize new manual work'; END IF;
 """
 smoke=smoke.replace(anchor,guard+after_release+anchor)
+# If the outbound-policy candidate is on this revision, run its SQL on the
+# real installed SOF-115/W07 finalizer too, not only the portable fixture.
+bounded=root/'plans/outbound-policy'
+if (bounded/'task-text-final-dispatch-candidate.sql').is_file():
+    imports='\n'.join(r'\ir '+str(bounded/name) for name in (
+        'task-text-owner-confirmation-candidate.sql','task-text-final-dispatch-candidate.sql'))
+    smoke=smoke.replace(r'\ir '+str(old/'sof103-recipient-consent-fixture.sql'),
+        imports+'\n'+r'\ir '+str(old/'sof103-recipient-consent-fixture.sql'),1)
+    # Seed the already-verified receipt in the synthetic fixture. This block
+    # must not use wall-clock approval time alongside transaction-time defaults.
+    receipt_seed='''  RESET ROLE;
+  UPDATE public.ai_agent_tasks SET started_at=transaction_timestamp() WHERE id=task;
+  INSERT INTO wacrm_internal.bounded_task_text_reviews_v1(
+    account_id,task_id,actor_id,task_digest,execution_digest,preview_digest,text_digest,
+    contact_id,conversation_id,connection_id,channel_id,membership_id,identity_fingerprint,
+    policy_digest,consent_revision,recorded_at,expires_at)
+    SELECT a,task,actor,repeat('d',64),wacrm_internal.bounded_task_execution_digest_v1(t),
+      repeat('e',64),encode(sha256(convert_to('synthetic no-send fixture','UTF8')),'hex'),c,cv,conn,ch,m,fp,
+      repeat('c',64),3,transaction_timestamp()-interval '1 second',transaction_timestamp()+interval '14 minutes 59 seconds'
+    FROM public.ai_agent_tasks t WHERE t.id=task;
+  SET LOCAL ROLE service_role;
+'''
+    bounded_call="public.begin_bounded_reviewed_task_text_dispatch_v1(a,run,reservation,'sof103-ci-worker',c,cv,conn,ch,m,fp,repeat('e',64),"
+    right=bounded_call+"encode(sha256(convert_to('synthetic no-send fixture','UTF8')),'hex'))"
+    wrong=bounded_call+"encode(sha256(convert_to('synthetic no-send fixture ','UTF8')),'hex'))"
+    real_check=f'''  IF {wrong} IS DISTINCT FROM 'bounded_text_review_mismatch_or_used'
+    THEN RAISE EXCEPTION 'wire-text mismatch admitted'; END IF;
+  IF EXISTS(SELECT 1 FROM wacrm_internal.agent_task_normal_test_reservations r
+    WHERE r.reservation_id=reservation AND r.dispatch_started_at IS NOT NULL)
+    THEN RAISE EXCEPTION 'wire mismatch left provisional marker'; END IF;
+'''
+    original=anchor.split('\n',1)[0].replace(' IF ','',1)
+    # Keep real W07 revocation checks and replace only the success/replay pair.
+    positive=anchor.replace(original,right)
+    duplicate=anchor.replace('normal_test_dispatch_started','normal_test_consent_revision_changed_or_dispatch_started')
+    assert smoke.count(anchor)==1 and smoke.count(duplicate)==1
+    smoke=smoke.replace(anchor,receipt_seed+real_check+positive).replace(duplicate,duplicate.replace(original,right))
+    done=" RESET ROLE;\n IF (SELECT count(*) FROM wacrm_internal.agent_task_normal_test_reservations"
+    assert smoke.count(done)==1
+    smoke=smoke.replace(done,''' RESET ROLE;
+ IF (SELECT count(*) FROM wacrm_internal.bounded_task_text_review_attempts_v1 x
+    WHERE x.account_id=a AND x.task_id=task AND x.reservation_id=reservation)<>1
+    THEN RAISE EXCEPTION 'one reviewed dispatch marker required'; END IF;
+ IF (SELECT count(*) FROM wacrm_internal.agent_task_normal_test_reservations''')
 (scratch/'sof115-task-final-fence-smoke.sql').write_text(smoke)
 PY
 psql -X -v ON_ERROR_STOP=1 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -f "$dir/sof115-task-final-fence-smoke.sql"
