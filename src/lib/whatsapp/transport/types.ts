@@ -33,6 +33,15 @@ export type WhatsAppTransportContent =
     }
   | { kind: 'interactive'; payload: InteractiveMessagePayload }
 
+export type OpenWAFinalTextPayload = Readonly<{
+  accountId: string
+  connectionId: string
+  recipient: string
+  text: string
+  idempotencyKey: string
+  replyToProviderMessageId?: string
+}>
+
 export interface WhatsAppTransportSendRequest {
   accountId: string
   connectionId: string
@@ -43,7 +52,7 @@ export interface WhatsAppTransportSendRequest {
   /** Used only by provider safety policy. Business callers never choose an OpenWA engine. */
   workload?: WhatsAppSendWorkload
   /** Internal server fence, invoked immediately before provider I/O. Never accepted from HTTP JSON. */
-  beforeProviderDispatch?: () => Promise<void>
+  beforeProviderDispatch?: (finalOpenWAText?: OpenWAFinalTextPayload) => Promise<void>
 }
 
 export interface WhatsAppTransportSendResult {

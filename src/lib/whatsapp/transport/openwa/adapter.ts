@@ -22,16 +22,33 @@ class OpenWAWhatsAppTransport implements WhatsAppTransport {
     if (!request.idempotencyKey) throw new WhatsAppTransportError('invalid_request', 'OpenWA outbound requires a stable WACRM idempotency key')
     if (request.content.kind === 'template' || request.content.kind === 'interactive') throw new WhatsAppTransportError('unsupported_capability', 'OpenWA transport does not implement Meta templates or interactive payloads')
 
-    // Final W07-04 check at the last irreversible provider boundary. This
-    // observes revocation, policy upgrades, stop or disconnect during pacing.
-    await assertOpenWAOperationalSendAllowed(this.db, request.accountId, request.connectionId, this.sessionId, request.workload ?? 'api', request.recipient)
+    // Check the object's review binding before freezing its wire payload.
+    // Retain the checks after W07 and the receipt fence to catch later mutation.
+    assertOutboundPolicyReviewProviderScope('openwa', request)
+    // Pin the primitive wire fields before the fence awaits the DB. The
+    // verifier and provider must never see different text or route values.
+    const textPayload = request.content.kind === 'text' ? Object.freeze({
+      accountId: request.accountId,
+      connectionId: request.connectionId,
+      recipient: request.recipient,
+      text: request.content.text,
+      idempotencyKey: request.idempotencyKey,
+      replyToProviderMessageId: request.replyToProviderMessageId,
+    }) : undefined
+    // W07, the receipt fence, and the provider see the same recipient.
+    // Existing W07 still observes revocation and disconnect after pacing.
+    const beforeDispatch = request.beforeProviderDispatch
+    await assertOpenWAOperationalSendAllowed(this.db, request.accountId, request.connectionId, this.sessionId,
+      request.workload ?? 'api', textPayload?.recipient ?? request.recipient)
 
     assertOutboundPolicyReviewProviderScope('openwa', request)
-    await request.beforeProviderDispatch?.()
+    await beforeDispatch?.(textPayload)
     assertOutboundPolicyReviewProviderScope('openwa', request)
-    const result = request.content.kind === 'text'
-      ? await this.client.sendText({ sessionId: this.sessionId, to: request.recipient, text: request.content.text, replyToProviderMessageId: request.replyToProviderMessageId, idempotencyKey: request.idempotencyKey }, request.idempotencyKey)
-      : await this.client.sendMedia({ sessionId: this.sessionId, to: request.recipient, kind: request.content.mediaKind, link: request.content.link, caption: request.content.caption, filename: request.content.filename, replyToProviderMessageId: request.replyToProviderMessageId, idempotencyKey: request.idempotencyKey }, request.idempotencyKey)
+    const result = textPayload
+      ? await this.client.sendText({ sessionId: this.sessionId, to: textPayload.recipient, text: textPayload.text, replyToProviderMessageId: textPayload.replyToProviderMessageId, idempotencyKey: textPayload.idempotencyKey }, textPayload.idempotencyKey)
+      : request.content.kind === 'media' ? await this.client.sendMedia({ sessionId: this.sessionId, to: request.recipient, kind: request.content.mediaKind, link: request.content.link, caption: request.content.caption, filename: request.content.filename, replyToProviderMessageId: request.replyToProviderMessageId, idempotencyKey: request.idempotencyKey }, request.idempotencyKey)
+        : null
+    if (!result) throw new WhatsAppTransportError('invalid_request', 'OpenWA transport content changed before dispatch')
 
     return { provider: 'openwa', connectionId: this.connectionId, providerMessageId: result.providerMessageId, providerMetadata: result.raw }
   }

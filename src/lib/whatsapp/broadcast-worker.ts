@@ -7,6 +7,7 @@
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { supabaseAdmin } from '@/lib/flows/admin-client'
+import { isOutboundPolicyReviewEnabled } from '@/lib/whatsapp/outbound-policy-review-mode'
 import { resolveTemplateRow } from '@/lib/whatsapp/template-body'
 import { sanitizePhoneForMeta, isValidE164 } from '@/lib/whatsapp/phone-utils'
 import {
@@ -140,6 +141,11 @@ export async function processBroadcastDeliveryTick(
   db: SupabaseClient = supabaseAdmin(),
 ): Promise<BroadcastWorkerTick> {
   if (!workerId.trim()) throw new Error('BROADCAST_WORKER_ID_REQUIRED')
+  // The review policy has no authority to lease existing campaigns. This
+  // must precede even recovery/quarantine, not just provider dispatch.
+  if (isOutboundPolicyReviewEnabled()) {
+    return { claimed: 0, sent: 0, paused: 0, completed: 0, queued: 0, outcome: 'campaign_outbound_authority_unavailable' }
+  }
   const { data: claimRows, error: claimError } = await db.rpc('claim_broadcast_delivery_job', {
     p_worker_id: workerId,
   })
