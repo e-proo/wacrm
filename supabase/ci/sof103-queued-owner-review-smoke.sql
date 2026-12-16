@@ -1,7 +1,6 @@
--- Keeps all rows and DDL disposable. No outbound or worker calls.
+-- Runs against the replayed migration; fixture writes roll back. No outbound or worker calls.
 \set ON_ERROR_STOP on
 BEGIN;
-\ir ../../plans/sof-103/queued-owner-review-candidate.sql
 \ir sof103-recipient-consent-fixture.sql
 DO $fixture$
 DECLARE
@@ -49,6 +48,24 @@ BEGIN
  SET LOCAL ROLE service_role;
  IF public.review_queued_agent_task_v1(a,actor,task,v_digest)->>'code' IS DISTINCT FROM 'review_changed'
     THEN RAISE EXCEPTION 'stale review accepted'; END IF;
+ RESET ROLE;
+ UPDATE public.ai_agent_tasks SET target_policy=jsonb_build_object(
+   'whatsappConnectionId',conn::text,'selectedContactIds',jsonb_build_array(c::text)) WHERE id=task;
+ SET LOCAL ROLE service_role;
+ IF public.review_queued_agent_task_v1(a,actor,task,NULL)->>'scopeDigest' IS NULL
+   THEN RAISE EXCEPTION 'one-contact array not reviewable'; END IF;
+ RESET ROLE;
+ UPDATE public.ai_agent_tasks SET target_policy=target_policy ||
+   jsonb_build_object('selectedContactId',c::text) WHERE id=task;
+ SET LOCAL ROLE service_role;
+ IF public.review_queued_agent_task_v1(a,actor,task,NULL)->>'code' IS DISTINCT FROM 'task_not_bounded'
+   THEN RAISE EXCEPTION 'ambiguous target format accepted'; END IF;
+ RESET ROLE;
+ UPDATE public.ai_agent_tasks SET target_policy=(target_policy - 'selectedContactId') ||
+   jsonb_build_object('selectedContactIds',jsonb_build_array(c::text, gen_random_uuid()::text)) WHERE id=task;
+ SET LOCAL ROLE service_role;
+ IF public.review_queued_agent_task_v1(a,actor,task,NULL)->>'code' IS DISTINCT FROM 'task_not_bounded'
+   THEN RAISE EXCEPTION 'multiple contacts accepted'; END IF;
  RESET ROLE;
 END $fixture$;
 ROLLBACK;
