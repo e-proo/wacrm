@@ -15,6 +15,8 @@ on:
   push:
     branches: [main, refactor/service-platform-v2]
     paths:
+      - 'plans/outbound-policy/**'
+      - 'plans/sof-115/task-final-fence-smoke.sh'
       - 'supabase/**'
       - 'plans/sof-103/normal-owner-review-candidate.sql'
       - 'plans/sof-103/queued-owner-review-candidate.sql'
@@ -251,6 +253,9 @@ jobs:
         run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/sof103-recipient-consent-candidate-smoke.sql
       - name: SOF-103 installed Migration 246 normal-only reserve claim and dispatch (rollback fixtures)
         run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/sof103-normal-test-policy-candidate-smoke.sql
+      - name: Verify one exact reviewed task on disposable PostgreSQL
+        if: github.event_name == 'push' && github.ref == 'refs/heads/refactor/service-platform-v2' && hashFiles('plans/outbound-policy/task-text-exact-claim-candidate.sql') != ''
+        run: bash plans/sof-115/task-final-fence-smoke.sh
       - name: SOF-103 real two-session consent write races (local CI only)
         run: bash supabase/ci/sof103-recipient-consent-race.sh
       - name: SOF-103A/B real two-session W07 dispatch and claim/finalizer races
