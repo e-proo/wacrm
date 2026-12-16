@@ -9,6 +9,7 @@ on:
       - 'plans/sof-115/*.sql'
       - 'supabase/**'
       - 'plans/sof-103/normal-owner-review-candidate.sql'
+      - 'plans/sof-103/queued-owner-review-candidate.sql'
       - 'plans/sof-104/**'
       - '.github/workflows/migrations.yml'
   push:
@@ -16,6 +17,7 @@ on:
     paths:
       - 'supabase/**'
       - 'plans/sof-103/normal-owner-review-candidate.sql'
+      - 'plans/sof-103/queued-owner-review-candidate.sql'
       - 'plans/sof-104/**'
       - '.github/workflows/migrations.yml'
 
@@ -255,5 +257,7 @@ jobs:
         run: bash supabase/ci/sof103-dispatch-finalizer-races.sh
       - name: SOF-103 owner scope review candidate (no activation, rollback only)
         run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/sof103-owner-review-candidate-smoke.sql
+      - name: Queued task owner review without a send permit (rollback only)
+        run: psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 -f supabase/ci/sof103-queued-owner-review-smoke.sql
       - name: SOF-104 real two-session account cutover and outbound ownership races (local CI only)
         run: bash supabase/ci/sof104-account-outbound-cutover-races.sh
