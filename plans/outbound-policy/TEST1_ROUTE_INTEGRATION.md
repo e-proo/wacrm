@@ -45,3 +45,30 @@ separate security flows.
 4. Only then trial the approved release on `test1` with explicitly test-owned
    recipients. This document and the denial checks are not evidence of a live
    delivery, permission to publish the policy, or authorization to replay work.
+
+## Acceptance gates for the automated routes
+
+A green regression run is not positive acceptance for a path that always
+denies. Keep the route closed until its existing send code proves the permit
+without a test-only bypass. Mocks replace only the provider and fixture
+storage; they must not replace the provider-bound decision being tested.
+
+- **Agent tasks (immediate/scheduled):** bind the owner's approval to the
+  current policy, exact content and target, and task or schedule revision. For a
+  schedule, also verify the durable occurrence and cutoff. The existing
+  bounded task finalizer is evidence for its specific SQL path only.
+- **Broadcast/campaign:** bind the owner's approval to immutable campaign
+  content, channel and audience. Verify current purpose consent and
+  suppression per recipient and consume only that recipient's attempt.
+- **Automation:** bind the owner-approved rule revision, audience, purpose and
+  exact outbound step to the occurrence. Recheck after a wait; a resumed step
+  is not a new grant.
+- **API:** require a server-resolved owner grant covering the API key and
+  purpose, exact current target and channel. A scoped key, a caller's claim of
+  approval, and an idempotency key together are not recipient permission.
+
+Manual-review bindings include the resolved provider as well as connection,
+recipient, attempt and content. Synthetic transport tests cover refusing a
+binding from another provider and refusing to reuse the same in-memory
+binding after a provider timeout. These are boundary checks, not proof that a
+separately constructed request cannot replay a durable attempt.

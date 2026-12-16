@@ -1,6 +1,6 @@
 import { isOpenWATestProject } from './transport/openwa/environment'
 import { OpenWAPreDispatchDenied } from './transport/openwa/pre-dispatch-denied'
-import type { WhatsAppTransportSendRequest } from './transport/types'
+import type { WhatsAppProvider, WhatsAppTransportSendRequest } from './transport/types'
 
 export function isOutboundPolicyReviewEnabled(): boolean {
   return process.env.WACRM_OUTBOUND_POLICY_REVIEW === 'true' && isOpenWATestProject()
@@ -11,11 +11,11 @@ export function isOutboundPolicyReviewEnabled(): boolean {
 // on its durable original work and invokes it at the provider boundary.
 const boundManualFences = new WeakMap<() => Promise<void>, string>()
 
-function manualScope(request: WhatsAppTransportSendRequest): string | null {
+function manualScope(provider: WhatsAppProvider, request: WhatsAppTransportSendRequest): string | null {
   if (request.workload !== 'manual' || !request.idempotencyKey ||
       !request.accountId || !request.connectionId || !request.recipient) return null
   return JSON.stringify([
-    request.accountId, request.connectionId, request.recipient, request.idempotencyKey,
+    provider, request.accountId, request.connectionId, request.recipient, request.idempotencyKey,
     request.replyToProviderMessageId ?? null, request.content,
   ])
 }
@@ -26,10 +26,11 @@ const denied = () => new OpenWAPreDispatchDenied(
 )
 
 export function bindReviewedManualOutboundFence(
+  provider: WhatsAppProvider,
   request: WhatsAppTransportSendRequest,
   verify: () => Promise<void>,
 ): () => Promise<void> {
-  const scope = manualScope(request)
+  const scope = manualScope(provider, request)
   if (!scope) throw denied()
   let started = false
   const callback = async () => {
@@ -44,9 +45,9 @@ export function bindReviewedManualOutboundFence(
 /** Admission by the deployed provider policies is still separate. Until a
  * route can present a server-verified binding, review mode is a known-unsent
  * denial. In particular a generic callback is not evidence. */
-export function assertOutboundPolicyReviewProviderScope(request: WhatsAppTransportSendRequest): void {
+export function assertOutboundPolicyReviewProviderScope(provider: WhatsAppProvider, request: WhatsAppTransportSendRequest): void {
   if (!isOutboundPolicyReviewEnabled()) return
   const callback = request.beforeProviderDispatch
-  const scope = manualScope(request)
+  const scope = manualScope(provider, request)
   if (!scope || !callback || boundManualFences.get(callback) !== scope) throw denied()
 }

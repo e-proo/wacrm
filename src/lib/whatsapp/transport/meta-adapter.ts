@@ -58,9 +58,9 @@ class MetaWhatsAppTransport implements WhatsAppTransport {
     }
 
     const attempt = async (recipient: string): Promise<string> => {
-      assertOutboundPolicyReviewProviderScope(request)
+      assertOutboundPolicyReviewProviderScope('meta_cloud', request)
       await request.beforeProviderDispatch?.()
-      assertOutboundPolicyReviewProviderScope(request)
+      assertOutboundPolicyReviewProviderScope('meta_cloud', request)
       const contextMessageId = request.replyToProviderMessageId
       const content = request.content
       if (content.kind === 'template') {

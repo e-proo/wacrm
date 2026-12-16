@@ -17,21 +17,21 @@ describe('isolated deployment review binding', () => {
   it('does not change current behavior when not configured on a known TEST deployment', () => {
     vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://not-test.example.test')
     expect(isOutboundPolicyReviewEnabled()).toBe(false)
-    expect(() => assertOutboundPolicyReviewProviderScope(request)).not.toThrow()
+    expect(() => assertOutboundPolicyReviewProviderScope('meta_cloud', request)).not.toThrow()
   })
   it('rejects unbound callbacks', () => {
-    expect(() => assertOutboundPolicyReviewProviderScope({...request, beforeProviderDispatch: async () => {}}))
+    expect(() => assertOutboundPolicyReviewProviderScope('meta_cloud', {...request, beforeProviderDispatch: async () => {}}))
       .toThrow(expect.objectContaining({providerDispatchAttempted: false, denialReason: 'outbound_policy_review_unverified_route'}))
   })
   it('checks exact scope/content and executes the route verifier once per bound callback', async () => {
     const verify = vi.fn(async () => {})
-    const callback = bindReviewedManualOutboundFence(request, verify)
-    expect(() => assertOutboundPolicyReviewProviderScope({...request, beforeProviderDispatch:callback})).not.toThrow()
+    const callback = bindReviewedManualOutboundFence('meta_cloud', request, verify)
+    expect(() => assertOutboundPolicyReviewProviderScope('meta_cloud', {...request, beforeProviderDispatch:callback})).not.toThrow()
     for (const change of [
       { accountId:'other' }, {connectionId:'other'}, {recipient:'other'}, {idempotencyKey:'another'},
       {workload:'agent'} as const, {content:{kind:'text',text:'changed'}} as const,
     ]) {
-      expect(() => assertOutboundPolicyReviewProviderScope({...request,...change,beforeProviderDispatch:callback})).toThrow()
+      expect(() => assertOutboundPolicyReviewProviderScope('meta_cloud', {...request,...change,beforeProviderDispatch:callback})).toThrow()
     }
     await callback()
     await expect(callback()).rejects.toMatchObject({ providerDispatchAttempted:false })

@@ -126,7 +126,7 @@ describe.each<Provider>(['meta_cloud', 'openwa'])('%s provider-bound all-path re
   it('runs the bound manual cutoff check and sends a verified request only once per bound attempt', async () => {
     const { transport } = await fixture(provider)
     const rpc = guardRpc()
-    const beforeProviderDispatch = bindReviewedManualOutboundFence(request,
+    const beforeProviderDispatch = bindReviewedManualOutboundFence(provider, request,
       () => assertWhatsAppOutreachDispatchAllowed({ rpc }, { accountId, contactId, workCreatedAt:newWork }))
     const bound = {...request,beforeProviderDispatch}
     await expect(transport.send({...bound,recipient:'15551234568'})).rejects.toMatchObject({providerDispatchAttempted:false})
@@ -137,10 +137,35 @@ describe.each<Provider>(['meta_cloud', 'openwa'])('%s provider-bound all-path re
     expect(provider === 'meta_cloud' ? openwaText : metaText).not.toHaveBeenCalled()
   })
 
+  it('denies an attempt bound to a different provider before invoking the verifier', async () => {
+    const { transport } = await fixture(provider)
+    const other = provider === 'meta_cloud' ? 'openwa' : 'meta_cloud'
+    const verify = vi.fn(async () => {})
+    const beforeProviderDispatch = bindReviewedManualOutboundFence(other, request, verify)
+    await expect(transport.send({...request, beforeProviderDispatch})).rejects.toMatchObject({providerDispatchAttempted:false})
+    expect(verify).not.toHaveBeenCalled()
+    expect(metaText).not.toHaveBeenCalled()
+    expect(openwaText).not.toHaveBeenCalled()
+  })
+
+  it('does not retry a bound attempt after an uncertain provider outcome', async () => {
+    const { transport } = await fixture(provider)
+    const verify = vi.fn(async () => {})
+    const beforeProviderDispatch = bindReviewedManualOutboundFence(provider, request, verify)
+    const send = provider === 'meta_cloud' ? metaText : openwaText
+    const other = provider === 'meta_cloud' ? openwaText : metaText
+    send.mockRejectedValueOnce(new Error('timeout after transmission'))
+    await expect(transport.send({...request, beforeProviderDispatch})).rejects.toThrow()
+    await expect(transport.send({...request, beforeProviderDispatch})).rejects.toMatchObject({providerDispatchAttempted:false})
+    expect(verify).toHaveBeenCalledOnce()
+    expect(send).toHaveBeenCalledOnce()
+    expect(other).not.toHaveBeenCalled()
+  })
+
   it('passes a manual suppression denial through without calling the provider', async () => {
     const { transport } = await fixture(provider)
     const rpc = guardRpc()
-    const beforeProviderDispatch = bindReviewedManualOutboundFence(request,
+    const beforeProviderDispatch = bindReviewedManualOutboundFence(provider, request,
       () => assertWhatsAppOutreachDispatchAllowed({ rpc }, { accountId, contactId, workCreatedAt:previousWork }))
     await expect(transport.send({...request,beforeProviderDispatch})).rejects.toMatchObject({code:'OUTREACH_SUPPRESSED_OR_OLD_WORK'})
     expect(metaText).not.toHaveBeenCalled()
