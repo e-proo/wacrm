@@ -4,7 +4,7 @@ import { ForbiddenError, UnauthorizedError, requireRole } from '@/lib/auth/accou
 import { supabaseAdmin } from '@/lib/flows/admin-client'
 import { getApprovedOpenWATerms, openWAPolicyTextDigest } from '@/lib/whatsapp/transport/openwa/approved-policy-catalog'
 import { isOpenWATestProject } from '@/lib/whatsapp/transport/openwa/environment'
-import { OPENWA_TEST_POLICY, isInternalOpenWATestPolicy } from '@/lib/whatsapp/transport/openwa/test-operational-policy'
+import { OPENWA_TEST_POLICY_V2, getInternalOpenWATestTerms, isInternalOpenWATestPolicy } from '@/lib/whatsapp/transport/openwa/test-operational-policy'
 import { openWAOperationalGateMode } from '@/lib/whatsapp/transport/openwa/operational-consent-gate'
 import {
   OPENWA_CONTROL_NO_STORE, canWriteOpenWAControl,
@@ -30,8 +30,8 @@ function errorResponse(error: unknown) {
 function reviewableTerms(version: string | null | undefined, digest: string | null | undefined) {
   if (!version || !digest) return null
   if (isInternalOpenWATestPolicy(version)) {
-    return isOpenWATestProject() && version === OPENWA_TEST_POLICY.version &&
-      digest === openWAPolicyTextDigest(OPENWA_TEST_POLICY) ? OPENWA_TEST_POLICY : null
+    const terms = getInternalOpenWATestTerms(version)
+    return isOpenWATestProject() && terms && digest === openWAPolicyTextDigest(terms) ? terms : null
   }
   return getApprovedOpenWATerms(version, digest)
 }
@@ -115,7 +115,7 @@ export async function GET() {
       provider: 'openwa',
       meta_remains_default: true,
       operational_gate: gateMode,
-      ...(isTest ? { internal_test_policy_preview: OPENWA_TEST_POLICY } : {}),
+      ...(isTest ? { internal_test_policy_preview: OPENWA_TEST_POLICY_V2 } : {}),
       deployment_release_enabled: gateMode === 'enforce_release' && releaseEnabled,
       // This read-only summary is NOT the recipient/workload-specific send gate.
       production_send_authorized: false,

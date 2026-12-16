@@ -3,7 +3,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { isAdditionalOpenWATestProject, isOpenWATestProject } from './environment'
 import type { WhatsAppSendWorkload } from '../types'
 import { openWAPilotRecipientHash } from './pilot-recipient-key'
-import { OPENWA_TEST_POLICY, isInternalOpenWATestPolicy } from './test-operational-policy'
+import { OPENWA_TEST_POLICY, getInternalOpenWATestTerms, isInternalOpenWATestPolicy } from './test-operational-policy'
 import { openWAPolicyTextDigest } from './approved-policy-catalog'
 import { OpenWAPreDispatchDenied } from './pre-dispatch-denied'
 
@@ -119,8 +119,9 @@ export async function assertOpenWAOperationalSendAllowed(
   const policy = approved as ApprovalRow
   const internalTestPolicy = isInternalOpenWATestPolicy(policy.version)
   if (internalTestPolicy) {
-    if (deploymentMode === 'enforce_release' || policy.version !== OPENWA_TEST_POLICY.version ||
-        policy.digest !== openWAPolicyTextDigest(OPENWA_TEST_POLICY)) deny('operational_policy_not_approved')
+    const terms = getInternalOpenWATestTerms(policy.version)
+    if (deploymentMode === 'enforce_release' || !terms ||
+        policy.digest !== openWAPolicyTextDigest(terms)) deny('operational_policy_not_approved')
     if (workload !== 'manual') deny('operational_test_policy_manual_only')
   }
 
@@ -183,7 +184,10 @@ export async function assertOpenWAOperationalSendAllowed(
       (expectedSessionId !== undefined && live.session_id !== expectedSessionId)) {
     deny('operational_connection_not_ready')
   }
-  if (internalTestPolicy && workload === 'manual') {
+  // The v1 text explicitly promised a test-number grant even with Pilot off.
+  // v2 has no second recipient list: the unchanged transport guard handles
+  // Pilot admission when enabled, plus pause and limits in either mode.
+  if (policy.version === OPENWA_TEST_POLICY.version && workload === 'manual') {
     const hash = recipient && openWAPilotRecipientHash(accountId, connectionId, recipient)
     if (!hash) deny('operational_test_recipient_not_approved')
     const { data: admission, error } = await db.from('whatsapp_openwa_pilot_allowlist')

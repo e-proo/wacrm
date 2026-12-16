@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { OPENWA_TEST_POLICY } from '@/lib/whatsapp/transport/openwa/test-operational-policy'
+import { OPENWA_TEST_POLICY, OPENWA_TEST_POLICY_V2 } from '@/lib/whatsapp/transport/openwa/test-operational-policy'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const h = vi.hoisted(() => ({
@@ -132,7 +132,7 @@ describe('W07-03 tenant/owner policy API', () => {
     const digest = createHash('sha256').update('wacrm:openwa-operational-policy:v1\n' +
       OPENWA_TEST_POLICY.ar + '\n---\n' + OPENWA_TEST_POLICY.en).digest('hex')
     expect(await (await GET()).json()).toMatchObject({policy:{approved:false},mutation_stage:{owner_accept_available:false},
-      internal_test_policy_preview:{version:OPENWA_TEST_POLICY.version}})
+      internal_test_policy_preview:{version:OPENWA_TEST_POLICY_V2.version}})
     policy = { version:OPENWA_TEST_POLICY.version,digest }
     expect(await (await GET()).json()).toMatchObject({policy:{approved:true,terms:{ar:OPENWA_TEST_POLICY.ar}},mutation_stage:{owner_accept_available:true}})
     expect((await POST(request(accept({policy_version:OPENWA_TEST_POLICY.version,policy_digest:digest})))).status).toBe(200)
@@ -142,6 +142,20 @@ describe('W07-03 tenant/owner policy API', () => {
     expect(await (await GET()).json()).not.toHaveProperty('internal_test_policy_preview')
     expect((await POST(request(accept({policy_version:OPENWA_TEST_POLICY.version,policy_digest:digest})))).status).toBe(409)
     expect(h.rpc).not.toHaveBeenCalled()
+  })
+
+  it('exposes the exact v2 text on registered TEST without treating published v1 consent as current', async () => {
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL','https://lsfrjqeqranzicjdupxt.supabase.co')
+    vi.stubEnv('WACRM_W07_CONTROL_WRITES_ENABLED','true')
+    const hash = (text: { ar: string; en: string }) => createHash('sha256').update(
+      'wacrm:openwa-operational-policy:v1\n' + text.ar + '\n---\n' + text.en).digest('hex')
+    policy = {version:OPENWA_TEST_POLICY_V2.version,digest:hash(OPENWA_TEST_POLICY_V2)}
+    consent = {status:'accepted',policy_version:OPENWA_TEST_POLICY.version,
+      policy_digest:hash(OPENWA_TEST_POLICY),accepted_event_id:EVENT,revision:1,updated_at:new Date().toISOString()}
+    expect(await (await GET()).json()).toMatchObject({
+      policy:{version:OPENWA_TEST_POLICY_V2.version,terms:{ar:OPENWA_TEST_POLICY_V2.ar}},
+      consent:{status:'accepted',current:false},production_send_authorized:false,
+    })
   })
 
   it('does not assert send authorization from an approved policy or a requested enabled connection', async () => {

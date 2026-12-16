@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { assertOpenWAOperationalSendAllowed, openWAOperationalGateMode } from './operational-consent-gate'
 import { openWAPolicyTextDigest } from './approved-policy-catalog'
-import { OPENWA_TEST_POLICY } from './test-operational-policy'
+import { OPENWA_TEST_POLICY, OPENWA_TEST_POLICY_V2 } from './test-operational-policy'
 import { OpenWAPreDispatchDenied } from './pre-dispatch-denied'
 
 const ACCOUNT = '11111111-1111-4111-8111-111111111111'
@@ -152,11 +152,13 @@ describe('W07-04 fail-closed outbound operational gate', () => {
     await expect(assertOpenWAOperationalSendAllowed(setup({...fixture,activation:{status:'enabled', consent_event_id:OTHER_EVENT}}).db, ACCOUNT, CONNECTION, undefined, 'manual', '15551234567'))
       .rejects.toMatchObject({denialReason:'operational_consent_changed',providerDispatchAttempted:false})
   })
-  it('cannot promote a copied internal test policy by enabling the production release gate', async () => {
-    vi.stubEnv('WACRM_OPENWA_PRODUCTION_RELEASE_ENABLED', 'true')
-    await denied(setup({policy:{version:OPENWA_TEST_POLICY.version,digest:openWAPolicyTextDigest(OPENWA_TEST_POLICY)}}).db,
-      'operational_policy_not_approved')
-  })
+  it.each([OPENWA_TEST_POLICY, OPENWA_TEST_POLICY_V2])(
+    'cannot promote copied TEST terms $version by enabling the production release gate', async terms => {
+      vi.stubEnv('WACRM_OPENWA_PRODUCTION_RELEASE_ENABLED', 'true')
+      await denied(setup({policy:{version:terms.version,digest:openWAPolicyTextDigest(terms)}}).db,
+        'operational_policy_not_approved')
+    },
+  )
 
   it('never applies the TEST carve-out to a spoofed, malformed or unknown Supabase URL', async () => {
     for (const url of [
