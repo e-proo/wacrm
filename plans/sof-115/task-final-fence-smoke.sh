@@ -139,6 +139,19 @@ if (bounded/'task-text-final-dispatch-candidate.sql').is_file():
     if fresh.is_file():
         import runpy
         smoke=runpy.run_path(str(fresh))['fresh_task_lifecycle'](smoke,receipt_seed,positive)
+schedule_candidate=bounded/'reviewed-task-occurrence-candidate.sql'
+schedule_fixture=bounded/'reviewed-task-occurrence-fixture.sql'
+if schedule_candidate.is_file():
+    anchor=r'\ir '+str(old/'sof103-recipient-consent-fixture.sql')
+    assert smoke.count(anchor)==1
+    includes=r'\ir '+str(schedule_candidate)+'\n'
+    reviewed_attempt=bounded/'reviewed-agent-task-text-attempt-candidate.sql'
+    if reviewed_attempt.is_file():
+        includes+=r'\ir '+str(reviewed_attempt)+'\n'
+    smoke=smoke.replace(anchor,includes+anchor)
+    anchor=" result:=public.record_agent_task_recipient_consent(a,c,conn,ch,m,actor,'grant',gen_random_uuid(),2,fp,"
+    assert smoke.count(anchor)==1
+    smoke=smoke.replace(anchor,schedule_fixture.read_text()+'\n'+anchor)
 (scratch/'sof115-task-final-fence-smoke.sql').write_text(smoke)
 PY
 psql -X -v ON_ERROR_STOP=1 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -f "$dir/sof115-task-final-fence-smoke.sql"

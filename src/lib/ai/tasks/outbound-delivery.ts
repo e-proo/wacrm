@@ -1,10 +1,11 @@
-import { isOutboundPolicyReviewEnabled } from '@/lib/whatsapp/outbound-policy-review-mode'
+import { isOutboundPolicyReviewEnabled, reviewedOutboundPayloadDigest } from '@/lib/whatsapp/outbound-policy-review-mode'
 import { OutreachDispatchDenied } from '@/lib/whatsapp/outreach-dispatch-guard'
 import { assertSof115BoundTaskTextDispatch, sof115TaskTextBindingEnabled } from './sof115-task-text-binding'
 import { engineSendTemplate, engineSendText } from '@/lib/automations/meta-send'
 import { preflightAgentTaskConnection } from './outbound-connection'
 import { OpenWAPreDispatchDenied } from '@/lib/whatsapp/transport/guardrails'
 import { supabaseAdmin } from '../admin-client'
+import { resolveFrozenTaskConsentScope } from './recipient-consent-evidence'
 import {normalTestReservationMarked,resolveNormalTestExecutionEvidence,beginNormalTestDispatch} from './normal-test-execution'
 import {
   assertRuntimeCircuitClosed,
@@ -39,6 +40,7 @@ interface OutboundTransport {
     workload: 'agent'
     beforeOpenWATaskDispatch?: (recipient:string)=>Promise<void>
     beforeScopedTaskTextDispatch?: ()=>Promise<void>
+    reviewedTaskOutbound?: {path: 'agent' | 'scheduled'; approvalId: string}
   }): Promise<{ whatsapp_message_id: string; local_message_id: string }>
   sendTemplate(input: {
     accountId: string
@@ -53,6 +55,12 @@ interface OutboundTransport {
     workload: 'agent'
   }): Promise<{ whatsapp_message_id: string }>
 }
+
+type ReviewedTaskReservation =
+  | { path: 'agent'; approvalId: string; accountId: string; taskId: string; runId: string }
+  | { path: 'scheduled'; approvalId: string; accountId: string; taskId: string; runId: string; occurrenceId: string }
+
+const DURABLE_UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 
 const DEFAULT_TRANSPORT: OutboundTransport = {
   sendText: engineSendText,
@@ -72,6 +80,8 @@ export async function deliverAgentTaskOutboundReservation(input: {
   inputTokens?: number
   outputTokens?: number
   transport?: OutboundTransport
+  /** Exact reservation scope supplied only by a server-side trusted caller. */
+  reviewed?: ReviewedTaskReservation
 }): Promise<AgentTaskOutboundDeliveryResult> {
   if (!input.workerId.trim()) {
     throw new Error('AGENT_OUTBOUND_WORKER_ID_REQUIRED')
@@ -80,13 +90,15 @@ export async function deliverAgentTaskOutboundReservation(input: {
   const db = supabaseAdmin()
   const transport = input.transport ?? DEFAULT_TRANSPORT
 
-  const { data: reservation, error: reservationError } = await db
+  const reservationQuery = db
     .from('ai_agent_task_outbound_messages')
     .select(
       'id, account_id, task_id, task_target_id, run_id, status, message_kind, candidate_text, template_name, template_language, template_params, idempotency_key, local_message_id, whatsapp_message_id, provider, connection_id',
     )
     .eq('id', input.reservationId)
-    .maybeSingle()
+  const { data: reservation, error: reservationError } = await (
+    input.reviewed ? reservationQuery.eq('account_id', input.reviewed.accountId) : reservationQuery
+  ).maybeSingle()
   if (reservationError) throw reservationError
   if (!reservation) {
     return {
@@ -117,7 +129,7 @@ export async function deliverAgentTaskOutboundReservation(input: {
     connection_id: string | null
   }
 
-  if (row.status === 'sent') {
+  if (row.status === 'sent' && (!input.reviewed || (input.reviewed.taskId === row.task_id && input.reviewed.runId === row.run_id))) {
     return {
       status: 'already_sent',
       reason: 'already_sent',
@@ -127,19 +139,22 @@ export async function deliverAgentTaskOutboundReservation(input: {
     }
   }
 
-  // Immediate and scheduled tasks converge here. The existing SOF-103 and
-  // SOF-115 fences cannot prove an approval for the proposed policy revision
-  // plus exact work/schedule revision and outbound content. Do not turn their
-  // existing, narrower permission into an all-path review send grant.
-  if (isOutboundPolicyReviewEnabled()) {
-    return {
-      status: row.status === 'reserved' ? 'denied' : 'requires_reconciliation',
-      reason: 'outbound_policy_task_authority_unavailable',
-      reservationId: row.id,
-      localMessageId: row.local_message_id,
-      whatsappMessageId: row.whatsapp_message_id,
-    }
-  }
+  // Immediate tasks and scheduled occurrences use the same delivery code but
+  // distinct approval lanes. A generic worker cannot upgrade its reservation
+  // into either reviewed path, and review cannot fall back to legacy claim.
+  const reviewed = input.reviewed
+  const reviewMode = isOutboundPolicyReviewEnabled()
+  const denyReview = (): AgentTaskOutboundDeliveryResult => ({
+    status: row.status === 'reserved' ? 'denied' : 'requires_reconciliation',
+    reason: 'outbound_policy_task_authority_unavailable',
+    reservationId: row.id,
+    localMessageId: row.local_message_id,
+    whatsappMessageId: row.whatsapp_message_id,
+  })
+  if ((reviewMode && !reviewed) || (reviewed && (!reviewMode || row.status !== 'reserved' ||
+      row.account_id !== reviewed.accountId || row.task_id !== reviewed.taskId || row.run_id !== reviewed.runId ||
+      row.provider !== 'openwa' || row.message_kind !== 'text' || !row.candidate_text?.trim() || !DURABLE_UUID.test(reviewed.approvalId) ||
+      (reviewed.path === 'scheduled' && !DURABLE_UUID.test(reviewed.occurrenceId))))) return denyReview()
 
   let marked = false
   if (row.provider === 'openwa') {
@@ -182,6 +197,7 @@ export async function deliverAgentTaskOutboundReservation(input: {
   }
 
   const finalizeKnownPreclaimDenial = async (reason: string): Promise<AgentTaskOutboundDeliveryResult> => {
+    if (reviewed) return denyReview()
     const result = { reservationId: row.id, localMessageId: null, whatsappMessageId: null }
     if (!marked) return { ...result, status: 'denied', reason }
 
@@ -244,6 +260,7 @@ export async function deliverAgentTaskOutboundReservation(input: {
     })
   } catch (error) {
     if (error instanceof RuntimeCircuitOpenError) {
+      if (reviewed) return denyReview()
       if (marked) return finalizeKnownPreclaimDenial('runtime_circuit_open')
       const { error: cancelError } = await db
         .from('ai_agent_task_outbound_messages')
@@ -278,26 +295,35 @@ export async function deliverAgentTaskOutboundReservation(input: {
 
   const normalInput = {accountId:row.account_id,contactId:target.contact_id,
     conversationId:target.conversation_id,connectionId:row.connection_id!}
-  const normalScope=marked?await resolveNormalTestExecutionEvidence(db,normalInput):null
-  if(marked && (typeof normalScope==='string'||!normalScope)) {
+  const normalScope=reviewed?await resolveFrozenTaskConsentScope(db,normalInput):marked?await resolveNormalTestExecutionEvidence(db,normalInput):null
+  if((marked || reviewed) && (typeof normalScope==='string'||!normalScope)) {
     return finalizeKnownPreclaimDenial(
       typeof normalScope==='string'?normalScope:'recipient_consent_unavailable',
     )
   }
   const reviewTaskText = row.message_kind === 'text' && sof115TaskTextBindingEnabled()
   const { data: claimed, error: claimError } = await db.rpc(
-    reviewTaskText ? 'claim_sof115_agent_task_text_v1' :
+    reviewed ? 'claim_reviewed_agent_outbound_reservation_v1' :
+      reviewTaskText ? 'claim_sof115_agent_task_text_v1' :
       marked ? 'claim_normal_test_agent_task_outbound_message_v1' : 'claim_bound_agent_task_outbound_message',
     {
       p_reservation_id: row.id,
       p_worker_id: input.workerId,
       p_lease_secs: 180,
-      ...(reviewTaskText ? { p_normal: marked } : {}),
+      ...(reviewed ? {
+        p_approval_id: reviewed.approvalId, p_path: reviewed.path,
+        p_account_id: reviewed.accountId, p_task_id: reviewed.taskId, p_run_id: reviewed.runId,
+        p_occurrence_id: reviewed.path === 'scheduled' ? reviewed.occurrenceId : null,
+        p_payload_digest: reviewedOutboundPayloadDigest({
+          content: { kind: 'text', text: row.candidate_text! },
+        }),
+      } : reviewTaskText ? { p_normal: marked } : {}),
       ...(normalScope&&typeof normalScope!=='string'?{p_channel:normalScope.p_channel,p_membership:normalScope.p_membership,
         p_identity_fingerprint:normalScope.p_identity_fingerprint}:{}),
     },
   )
   if (claimError) {
+    if (reviewed && (claimError.code === 'PGRST202' || claimError.code === '42883')) return denyReview()
     if (marked) {
       await persistUnknownPreclaimState('normal_test_claim_outcome_unknown', 'Normal TEST outbound claim RPC outcome was not confirmed.')
       return {
@@ -346,6 +372,9 @@ export async function deliverAgentTaskOutboundReservation(input: {
       }
     }
 
+    // The reviewed claim RPC is responsible for a no-op when the grant does
+    // not match. An unrelated review must never terminalize the actual row.
+    if (reviewed) return denyReview()
     if (marked) return finalizeKnownPreclaimDenial(reason)
     return {
       status: 'denied',
@@ -376,7 +405,8 @@ export async function deliverAgentTaskOutboundReservation(input: {
         connectionId: row.connection_id!,
         expectedProvider: row.provider!,
         workload: 'agent',
-        ...(marked?{beforeOpenWATaskDispatch:(actualRecipient:string)=>beginNormalTestDispatch(db,{
+        ...(reviewed ? { reviewedTaskOutbound: { path: reviewed.path, approvalId: reviewed.approvalId } } :
+          marked?{beforeOpenWATaskDispatch:(actualRecipient:string)=>beginNormalTestDispatch(db,{
           ...normalInput,runId:row.run_id,reservationId:row.id,workerId:input.workerId,actualRecipient,
         })}:reviewTaskText?{beforeScopedTaskTextDispatch:async()=>{
           try {

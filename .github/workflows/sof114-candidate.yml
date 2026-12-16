@@ -212,6 +212,12 @@ jobs:
       - name: API exact outbound authorization (disposable PostgreSQL, rollback only)
         if: hashFiles('plans/outbound-policy/api-text-exact-attempt-smoke.sql') != ''
         run: psql -X -v ON_ERROR_STOP=1 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -f plans/outbound-policy/api-text-exact-attempt-smoke.sql
+      - name: Automation exact outbound authorization (disposable PostgreSQL, rollback only)
+        if: hashFiles('supabase/ci/outbound-automation-reviewed-attempt-smoke.sql') != ''
+        run: psql -X -v ON_ERROR_STOP=1 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -f supabase/ci/outbound-automation-reviewed-attempt-smoke.sql
+      - name: Campaign exact outbound authorization (disposable PostgreSQL, rollback only)
+        if: hashFiles('plans/outbound-policy/campaign-exact-attempt-smoke.sql') != ''
+        run: psql -X -v ON_ERROR_STOP=1 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -f plans/outbound-policy/campaign-exact-attempt-smoke.sql
       - name: Record synthetic owner approval without activation (rollback only)
         shell: bash
         run: |

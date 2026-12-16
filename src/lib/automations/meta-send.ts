@@ -14,6 +14,7 @@ interface SendTextArgs {
   connectionId?: string; expectedProvider?: WhatsAppProvider
   beforeOpenWATaskDispatch?: (recipient:string)=>Promise<void>
   beforeScopedTaskTextDispatch?: ()=>Promise<void>
+  reviewedTaskOutbound?: {path: 'agent' | 'scheduled'; approvalId: string}
 }
 interface SendTemplateArgs {
   accountId: string; userId: string; conversationId: string; contactId: string; templateName: string
@@ -63,6 +64,7 @@ async function sendViaBoundTransport(db: ReturnType<typeof supabaseAdmin>, input
     pauseActiveFlows: false,
     workload: input.workload ?? (input.kind === 'text' && input.aiAgentRunId ? 'agent' : 'automation'),
     ...(input.kind==='text'&&input.beforeOpenWATaskDispatch?{beforeOpenWATaskDispatch:input.beforeOpenWATaskDispatch}:{}),
+    ...(input.kind==='text'&&input.reviewedTaskOutbound?{reviewedOutbound:input.reviewedTaskOutbound}:{}),
     ...(input.kind==='text'&&input.beforeScopedTaskTextDispatch?{
       beforeScopedTaskTextDispatch:input.beforeScopedTaskTextDispatch, expectedTaskTextProvider:input.expectedProvider,
     }:{}),

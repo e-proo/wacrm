@@ -11,7 +11,8 @@ const mocked = vi.hoisted(() => ({
   reservationOverrides: {} as Record<string, unknown>,
 }))
 
-vi.mock('@/lib/whatsapp/outbound-policy-review-mode', () => ({
+vi.mock('@/lib/whatsapp/outbound-policy-review-mode', async original => ({
+  ...(await original<typeof import('@/lib/whatsapp/outbound-policy-review-mode')>()),
   isOutboundPolicyReviewEnabled: mocked.reviewEnabled,
 }))
 
@@ -59,6 +60,10 @@ vi.mock('../admin-client', () => ({
     },
     rpc: mocked.rpc,
   }),
+}))
+
+vi.mock('./recipient-consent-evidence', () => ({
+  resolveFrozenTaskConsentScope: mocked.resolveEvidence,
 }))
 
 vi.mock('./normal-test-execution', () => ({
@@ -382,6 +387,51 @@ describe('Legacy normal-test evidence is not approval under the new policy', () 
     const result = await deliver()
     expect(result).toMatchObject({ status: 'denied', reason: 'outbound_policy_task_authority_unavailable' })
     expect(mocked.rpc).not.toHaveBeenCalled()
+    expect(transport.sendText).not.toHaveBeenCalled()
+  })
+})
+
+describe('reviewed exact task and schedule reservation boundary', () => {
+  const approvalId = '47000000-0000-4000-8000-000000000001'
+  const occurrenceId = '47000000-0000-4000-8000-000000000002'
+  const scope = { approvalId, accountId: 'account', taskId: 'task', runId: 'run' }
+  const use = (reviewed: NonNullable<Parameters<typeof deliverAgentTaskOutboundReservation>[0]['reviewed']>) =>
+    deliverAgentTaskOutboundReservation({ reservationId: 'reservation', workerId: 'worker', reviewed, transport })
+
+  beforeEach(() => mocked.reviewEnabled.mockReturnValue(true))
+  it.each(['agent', 'scheduled'] as const)('claims only the reviewed %s origin, then delegates exact text and settles', async path => {
+    mocked.rpc.mockImplementation(async (name: string) => ({
+      data: name === 'claim_reviewed_agent_outbound_reservation_v1' ? { claimed: true } : true, error: null,
+    }))
+    await expect(use(path === 'agent' ? { ...scope, path } : { ...scope, path, occurrenceId }))
+      .resolves.toMatchObject({ status: 'sent' })
+    expect(mocked.rpc).toHaveBeenCalledWith('claim_reviewed_agent_outbound_reservation_v1', expect.objectContaining({
+      p_path: path, p_account_id: 'account', p_task_id: 'task', p_run_id: 'run',
+      p_occurrence_id: path === 'agent' ? null : occurrenceId, p_reservation_id: 'reservation', p_approval_id: approvalId,
+      p_payload_digest: expect.stringMatching(/^[a-f0-9]{64}$/),
+    }))
+    expect(transport.sendText).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      reviewedTaskOutbound: { path, approvalId }, text: 'A permitted test message',
+      engineIdempotencyKey: 'task:target:attempt:1', connectionId: 'connection',
+    }))
+    expect(transport.sendText.mock.calls[0][0]).not.toHaveProperty('beforeOpenWATaskDispatch')
+    expect(mocked.rpc).toHaveBeenCalledWith('complete_agent_task_outbound_message', expect.objectContaining({
+      p_reservation_id: 'reservation', p_whatsapp_message_id: 'provider-message',
+    }))
+  })
+  it('does not claim an old or different reservation and has no legacy fallback', async () => {
+    await expect(use({ ...scope, path: 'agent', taskId: 'other' })).resolves.toMatchObject({ status: 'denied' })
+    await expect(use({ ...scope, path: 'scheduled', occurrenceId: 'not-an-occurrence' })).resolves.toMatchObject({ status: 'denied' })
+    mocked.reviewEnabled.mockReturnValue(false)
+    await expect(use({ ...scope, path: 'agent' })).resolves.toMatchObject({ status: 'denied' })
+    expect(mocked.rpc).not.toHaveBeenCalled()
+    expect(transport.sendText).not.toHaveBeenCalled()
+  })
+  it('does not consume, terminalize, or dispatch a reservation with an absent approval RPC', async () => {
+    mocked.rpc.mockResolvedValue({ data: null, error: { code: 'PGRST202' } })
+    await expect(use({ ...scope, path: 'agent' })).resolves.toMatchObject({ status: 'denied' })
+    expect(mocked.rpc).toHaveBeenCalledTimes(1)
+    expect(mocked.rpc.mock.calls[0][0]).toBe('claim_reviewed_agent_outbound_reservation_v1')
     expect(transport.sendText).not.toHaveBeenCalled()
   })
 })

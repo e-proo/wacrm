@@ -104,10 +104,20 @@ returns true or that trusts input claims.
   the pending→sending compare-and-set; the existing queued worker stays
   blocked in review mode. No UI or worker supplies a grant yet. Campaign
   permission needs independent recipient evidence, not task consent.
-- Agents, schedules and automation still need a trusted producer and actual
-  route inserts/calls. The old Flow rejection is not an implementation of an
-  automation permit. The task SQL fixture is still a bounded rehearsal, not
-  an application/provider acceptance test.
+- The Task delivery entry point can use reviewed text for an exact
+  reservation. It has separate immediate/scheduled scope, no queue-wide
+  claim, and no fallback. The scheduled predicate checks the recorded firing,
+  approved revision and current pause/edits; one-off and recurring occurrences
+  are never inferred from a caller timestamp. No worker/UI supplies these
+  reviewed grants yet, and the previous Normal TEST grant stays manual-only.
+- Reviewed automation text binds the exact original log and rule/step. Its
+  fixture creates an explicitly synthetic occurrence. Real approval still
+  needs to park and resume the same original occurrence, not a fresh trigger
+  replay. Legacy Flow prompts need their own audited workflow before use.
+- The API, campaign and automation SQL are isolated review candidates, not
+  hosted migrations. The API smoke test verifies exact one-shot consumption
+  in PostgreSQL. A live publisher, consent writer or owner permission is not
+  created by a test fixture.
 - Synthetic provider tests replace W07 and RPC data at explicit boundaries.
   They verify exact payload, no handler bypass, wrong scope, revoke before
   dispatch and one in-process callback attempt. A real PostgreSQL acceptance
