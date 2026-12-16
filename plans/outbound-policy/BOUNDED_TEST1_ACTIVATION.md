@@ -66,3 +66,10 @@ SOF-115 finalizer and records one simulated provider handoff. Before acceptance,
 exercise the candidate on the full existing SOF-115 database fixture and wire its
 digest to the actual adapter input, after a targeted new-task claim (not the
 global worker). The real task remains unclaimed.
+
+The exact GitHub database check now exercises the real SOF-115/W07 finalizer.
+On the application side OpenWA freezes its text payload before the final
+checks, and the bounded fence hashes that same payload. The adapter test uses
+a fake RPC and a fake provider; the code does not register a new sender or
+change all-path review admission. A targeted fresh-task lifecycle, with an
+explicit single-task claim and no global worker activation, remains required.
