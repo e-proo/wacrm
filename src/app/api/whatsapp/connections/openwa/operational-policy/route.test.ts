@@ -134,6 +134,14 @@ describe('W07-03 tenant/owner policy API', () => {
     expect(await (await GET()).json()).toMatchObject({policy:{approved:false},mutation_stage:{owner_accept_available:false},
       internal_test_policy_preview:{version:OPENWA_TEST_POLICY.version}})
     policy = { version:OPENWA_TEST_POLICY.version,digest }
+    vi.stubEnv('WACRM_W07_CONTROL_WRITES_ENABLED','false')
+    expect(await (await GET()).json()).toMatchObject({
+      policy:{approved:true,terms:{ar:OPENWA_TEST_POLICY.ar}},
+      mutation_stage:{owner_accept_available:false,connection_enable_available:false},
+    })
+    expect((await POST(request(accept({policy_version:OPENWA_TEST_POLICY.version,policy_digest:digest})))).status).toBe(409)
+    expect(h.rpc).not.toHaveBeenCalled()
+    vi.stubEnv('WACRM_W07_CONTROL_WRITES_ENABLED','true')
     expect(await (await GET()).json()).toMatchObject({policy:{approved:true,terms:{ar:OPENWA_TEST_POLICY.ar}},mutation_stage:{owner_accept_available:true}})
     expect((await POST(request(accept({policy_version:OPENWA_TEST_POLICY.version,policy_digest:digest})))).status).toBe(200)
     expect(h.rpc).toHaveBeenCalledWith('set_openwa_operational_consent',expect.objectContaining({p_actor:USER,p_account_id:ACCOUNT,p_policy_version:OPENWA_TEST_POLICY.version}))

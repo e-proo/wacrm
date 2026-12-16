@@ -40,6 +40,17 @@ describe('W07-05 operator administration UX', () => {
     expect(connections.match(/<OpenWAReconciliation /g)).toHaveLength(1)
   })
 
+  it('places acknowledgement beside the terms and gives the owner a reason when activation is blocked', () => {
+    const center = readFileSync('src/components/settings/openwa-operational-control-center.tsx', 'utf8')
+    const review = center.slice(center.indexOf('id="openwa-policy-review"'), center.indexOf('</section>}', center.indexOf('id="openwa-policy-review"')))
+    expect(review).toContain('checked={reviewedCurrentPolicy}')
+    expect(review).toContain('WACRM_W07_CONTROL_WRITES_ENABLED=true')
+    expect(review).toContain('disabled={!reviewedCurrentPolicy || saving}')
+    expect(review).toContain('aria-describedby={!canAccept')
+    expect(center).toContain('confirmation.policyReviewKey === policyReviewKey')
+    expect(center).toContain('[accountId, data.policy.version, data.policy.digest, data.consent.revision]')
+  })
+
   it('never treats an accepted draft/TEST Pilot as production opt-in', () => {
     const center = readFileSync('src/components/settings/openwa-operational-control-center.tsx', 'utf8')
     const catalog = readFileSync('src/lib/whatsapp/transport/openwa/approved-policy-catalog.ts', 'utf8')

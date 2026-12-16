@@ -20,8 +20,9 @@ export function reviewCoverageForm(input: CoverageFormReviewInput) {
     input.targetIds.length <= input.maxTargets &&
     input.targetIds.every(id => id.trim().length > 0) &&
     new Set(input.targetIds).size === input.targetIds.length
-  const step1 = input.catalogFresh && input.agentValid && input.requestValid
-  const step2 = step1 && input.routeSelected && input.routeReady && input.providerCompatible && selectionValid
+  const step1 = input.catalogFresh && input.agentValid && input.requestValid &&
+    input.routeSelected && input.routeReady && input.providerCompatible
+  const step2 = step1 && selectionValid
   const step3 = step2 && input.selectionChecked === true
   const attemptsValid = Number.isInteger(input.attempts) && input.attempts >= 1 && input.attempts <= 20
   return {
