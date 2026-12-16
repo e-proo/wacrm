@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 const h = vi.hoisted(() => ({
@@ -86,6 +86,8 @@ function fakeDb(fixture: Fixture = {}) {
 describe('durable campaign queue + recovery', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    vi.stubEnv('WACRM_TEST_SUPABASE_URLS', '')
+    vi.stubEnv('WACRM_OUTBOUND_POLICY_REVIEW', '')
     h.template.mockResolvedValue({ malformed: false, language: 'en', row: { body_text: 'Hello {{1}}' } })
     h.send.mockResolvedValue([{ status: 'sent', recipientId: 'recipient-1' }])
   })
@@ -99,6 +101,30 @@ describe('durable campaign queue + recovery', () => {
       args: { p_account_id: 'account-1', p_broadcast_id: 'broadcast-1', p_scope: 'pending', p_header_media_url: null },
     }])
     expect(h.send).not.toHaveBeenCalled()
+  })
+
+  afterEach(() => vi.unstubAllEnvs())
+
+  it('does not claim or quarantine prior work in registered TEST review mode', async () => {
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://lsfrjqeqranzicjdupxt.supabase.co')
+    vi.stubEnv('WACRM_OUTBOUND_POLICY_REVIEW', 'true')
+    const { db, calls } = fakeDb({ inFlight: true })
+    expect(await processBroadcastDeliveryTick('worker-1', db)).toEqual({
+      claimed: 0, sent: 0, paused: 0, completed: 0, queued: 0,
+      outcome: 'campaign_outbound_authority_unavailable',
+    })
+    expect(calls.rpc).toEqual([])
+    expect(calls.updates).toEqual([])
+    expect(h.template).not.toHaveBeenCalled()
+    expect(h.send).not.toHaveBeenCalled()
+  })
+
+  it('does not enable review behavior on an unregistered project', async () => {
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://unregistered.supabase.co')
+    vi.stubEnv('WACRM_OUTBOUND_POLICY_REVIEW', 'true')
+    const { db, calls } = fakeDb({ claim: null })
+    expect(await processBroadcastDeliveryTick('worker-1', db)).toMatchObject({ outcome: 'idle' })
+    expect(calls.rpc.map(call => call.name)).toEqual(['claim_broadcast_delivery_job'])
   })
 
   it('idles safely when no SQL claim is available', async () => {
