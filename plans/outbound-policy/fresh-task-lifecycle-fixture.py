@@ -42,7 +42,6 @@ GRANT SELECT, INSERT ON synthetic_openwa_provider_receipts TO service_role;""")
     # Move prerequisite synthetic scope creation after real target materialization.
     scope_start = sql.index(' INSERT INTO wacrm_internal.agent_task_normal_test_scope(', begin)
     scope_end = sql.index(' -- The policy registry', scope_start)
-    old_scope = sql[scope_start:scope_end]
     sql = sql[:scope_start] + sql[scope_end:]
     replace_once(""" RESET ROLE;
  IF public.preview_agent_task_normal_test_stage('preclaim',a,run,NULL,NULL,c,cv,conn,ch,m,fp)""", """ reviewed:=public.review_queued_agent_task_v1(a,actor,task,NULL);
@@ -58,20 +57,17 @@ GRANT SELECT, INSERT ON synthetic_openwa_provider_receipts TO service_role;""")
  IF public.claim_exact_reviewed_task_text_v1(a,actor,task,repeat('e',64),
    encode(sha256(convert_to('changed','UTF8')),'hex'),'sof103-ci-worker')
     IS DISTINCT FROM 'current_review_required' THEN RAISE EXCEPTION 'changed text claimed a task'; END IF;
- IF public.claim_exact_reviewed_task_text_v1(a,actor,task,repeat('e',64),
-   encode(sha256(convert_to('synthetic no-send fixture','UTF8')),'hex'),'sof103-ci-worker')
-    IS DISTINCT FROM 'claimed_exact_task' THEN RAISE EXCEPTION 'fresh task was not claimed by exact id'; END IF;
+ reviewed:=public.prepare_exact_reviewed_task_text_v1(a,actor,task,repeat('e',64),
+   encode(sha256(convert_to('synthetic no-send fixture','UTF8')),'hex'),'sof103-ci-worker');
+ IF reviewed->>'code' IS DISTINCT FROM 'prepared_exact_task' OR reviewed->>'sendAuthorized' IS DISTINCT FROM 'false'
+   THEN RAISE EXCEPTION 'fresh task was not prepared by exact id: %',reviewed; END IF;
+ run:=(reviewed->>'runId')::uuid; target:=(reviewed->>'targetId')::uuid;
+ IF run IS NULL OR target IS NULL THEN RAISE EXCEPTION 'missing target or run from exact preparation'; END IF;
  IF public.claim_exact_reviewed_task_text_v1(a,actor,task,repeat('e',64),
    encode(sha256(convert_to('synthetic no-send fixture','UTF8')),'hex'),'sof103-ci-worker')
     IS DISTINCT FROM 'task_not_fresh' THEN RAISE EXCEPTION 'second exact claim was accepted'; END IF;
  RESET ROLE;
- INSERT INTO public.ai_agent_task_targets(id,account_id,task_id,contact_id,counterparty_role,status,conversation_id,attempt_count,idempotency_key)
- VALUES(target,a,task,c,'supplier','eligible',cv,0,'sof103-target-'||target::text);
- IF public.claim_next_agent_task_target(task,'sof103-ci-worker',120) IS DISTINCT FROM target THEN
-   RAISE EXCEPTION 'sole target could not be claimed'; END IF;
- run:=public.create_claimed_agent_task_execution(task,target,'sof103-ci-worker');
- IF run IS NULL THEN RAISE EXCEPTION 'claimed run was not created'; END IF;
-""" + old_scope + """ IF public.preview_agent_task_normal_test_stage('preclaim',a,run,NULL,NULL,c,cv,conn,ch,m,fp)""")
+ IF public.preview_agent_task_normal_test_stage('preclaim',a,run,NULL,NULL,c,cv,conn,ch,m,fp)""")
 
     # The encompassing rollback transaction gives SQL default now() the same
     # timestamp for all steps. Model the later reservation transaction's

@@ -97,3 +97,48 @@ REVOKE ALL ON FUNCTION public.claim_exact_reviewed_task_text_v1(uuid,uuid,uuid,t
   FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION public.claim_exact_reviewed_task_text_v1(uuid,uuid,uuid,text,text,text)
   TO service_role;
+
+-- Materialize the only selected contact and the first run atomically. A
+-- blocked/failed target rolls the exact task lease back with the transaction.
+-- No general worker or provider call is used.
+CREATE FUNCTION public.prepare_exact_reviewed_task_text_v1(
+  p_account uuid,p_actor uuid,p_task uuid,p_preview_digest text,p_text_digest text,p_worker text
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $fn$
+DECLARE
+  r wacrm_internal.bounded_task_text_reviews_v1%ROWTYPE;
+  v_result text; v_target uuid; v_run uuid; v_slot smallint; v_abort boolean:=false;
+BEGIN
+  BEGIN
+    v_result:=public.claim_exact_reviewed_task_text_v1(p_account,p_actor,p_task,p_preview_digest,p_text_digest,p_worker);
+    IF v_result IS DISTINCT FROM 'claimed_exact_task' THEN RETURN pg_catalog.jsonb_build_object('code',v_result); END IF;
+    SELECT * INTO STRICT r FROM wacrm_internal.bounded_task_text_reviews_v1
+      WHERE account_id=p_account AND task_id=p_task AND actor_id=p_actor AND preview_digest=p_preview_digest;
+    SELECT n::smallint INTO v_slot FROM pg_catalog.generate_series(1,3) n
+      WHERE NOT EXISTS (SELECT 1 FROM wacrm_internal.agent_task_normal_test_scope s WHERE s.account_id=p_account AND s.slot=n)
+      ORDER BY n LIMIT 1;
+    IF v_slot IS NULL THEN
+      v_abort:=true; v_result:='bounded_slot_unavailable';
+      RAISE EXCEPTION USING ERRCODE='WBR02',MESSAGE='bounded task preparation denied';
+    END IF;
+    INSERT INTO public.ai_agent_task_targets(
+      account_id,task_id,contact_id,counterparty_role,status,conversation_id,attempt_count,idempotency_key)
+      VALUES(p_account,p_task,r.contact_id,'supplier','eligible',r.conversation_id,0,'bounded-task-target:'||p_task::text)
+      RETURNING id INTO v_target;
+    IF public.claim_next_agent_task_target(p_task,p_worker,120) IS DISTINCT FROM v_target THEN
+      v_abort:=true; v_result:='bounded_target_unavailable';
+      RAISE EXCEPTION USING ERRCODE='WBR02',MESSAGE='bounded task preparation denied';
+    END IF;
+    v_run:=public.create_claimed_agent_task_execution(p_task,v_target,p_worker);
+    INSERT INTO wacrm_internal.agent_task_normal_test_scope(
+      account_id,slot,task_id,target_id,contact_id,conversation_id,connection_id,channel_id,membership_id,approved_by,expires_at)
+      VALUES(p_account,v_slot,p_task,v_target,r.contact_id,r.conversation_id,r.connection_id,r.channel_id,r.membership_id,p_actor,r.expires_at);
+    RETURN pg_catalog.jsonb_build_object('code','prepared_exact_task','runId',v_run,'targetId',v_target,'sendAuthorized',false);
+  EXCEPTION WHEN SQLSTATE 'WBR02' THEN
+    IF NOT v_abort THEN RAISE; END IF;
+    RETURN pg_catalog.jsonb_build_object('code',v_result);
+  END;
+END $fn$;
+REVOKE ALL ON FUNCTION public.prepare_exact_reviewed_task_text_v1(uuid,uuid,uuid,text,text,text)
+  FROM PUBLIC,anon,authenticated,service_role;
+GRANT EXECUTE ON FUNCTION public.prepare_exact_reviewed_task_text_v1(uuid,uuid,uuid,text,text,text)
+  TO service_role;
