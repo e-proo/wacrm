@@ -371,3 +371,17 @@ describe('all-path policy review cannot dispatch an unproved Agent Task', () => 
     expect(transport.sendTemplate).not.toHaveBeenCalled()
   })
 })
+
+describe('Legacy normal-test evidence is not approval under the new policy', () => {
+  it('reaches the stub provider only under the legacy contract; a new-policy permit is still required', async () => {
+    expect(await deliver()).toMatchObject({ status: 'sent' })
+    expect(transport.sendText).toHaveBeenCalledTimes(1)
+    transport.sendText.mockClear()
+    mocked.rpc.mockClear()
+    mocked.reviewEnabled.mockReturnValue(true)
+    const result = await deliver()
+    expect(result).toMatchObject({ status: 'denied', reason: 'outbound_policy_task_authority_unavailable' })
+    expect(mocked.rpc).not.toHaveBeenCalled()
+    expect(transport.sendText).not.toHaveBeenCalled()
+  })
+})
