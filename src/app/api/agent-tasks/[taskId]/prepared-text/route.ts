@@ -100,8 +100,15 @@ export async function POST(request: Request, context: Context) {
       recipientIdentityFingerprint: evidence.p_identity_fingerprint.slice(2), text: body.text,
     })
     if (!fingerprint) return reply({ code: 'preview_unavailable' }, 503)
+    if (body.confirmFingerprint && body.confirmFingerprint !== fingerprint) {
+      return reply({ code: 'review_changed' }, 409)
+    }
+    // PostgreSQL btrim(text) strips ASCII space at both ends at reservation
+    // time. Ask for explicit corrected text, never silently review different bytes.
+    if (body.text.startsWith(' ') || body.text.endsWith(' ')) {
+      return reply({ code: 'review_text_changes_on_reservation' }, 409)
+    }
     if (!body.confirmFingerprint) return reply({ previewFingerprint: fingerprint }, 200)
-    if (body.confirmFingerprint !== fingerprint) return reply({ code: 'review_changed' }, 409)
 
     const confirmation = await db.rpc('record_bounded_task_text_review_v1', {
       ...evidence, p_actor: actor.userId, p_task: taskId, p_task_digest: initial.data.scopeDigest,

@@ -113,6 +113,13 @@ describe('explicit owner confirmation without dispatch', () => {
     }])
   })
 
+  it('refuses preview when legacy reservation would strip outer ASCII spaces', async () => {
+    const result = await call({ text: ' رسالة تجريبية ' })
+    expect(result.status).toBe(409)
+    expect(await result.json()).toEqual({ code: 'review_text_changes_on_reservation', sendAuthorized: false })
+    expect(h.rpc.mock.calls.map(call => call[0])).not.toContain('record_bounded_task_text_review_v1')
+  })
+
   it('refuses an edited text with the old preview without attempting to confirm', async () => {
     const { previewFingerprint } = await (await call()).json()
     const result = await call({ confirmFingerprint: previewFingerprint, text: 'رسالة تجريبية ' })

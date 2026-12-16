@@ -55,3 +55,14 @@ This is not a substitute for full database and stub-provider acceptance.
 The dispatch slice still must carry the frozen revision across the queued-to-run
 transition; compare the exact adapter payload and current authoritative evidence
 before atomically consuming any approval alongside the existing reservation.
+
+The isolated final-dispatch SQL candidate composes the existing Normal TEST
+SOF-115 finalizer with an additional veto in the same transaction. It compares
+the receipt to both reservation bytes and the wire payload digest, and records
+at most one attempt per task. A veto rolls back the provisional dispatch marker.
+It does not call or register a provider and is deliberately not referenced by a
+worker or the live adapter. The disposable PostgreSQL smoke uses a **fixture**
+SOF-115 finalizer and records one simulated provider handoff. Before acceptance,
+exercise the candidate on the full existing SOF-115 database fixture and wire its
+digest to the actual adapter input, after a targeted new-task claim (not the
+global worker). The real task remains unclaimed.
