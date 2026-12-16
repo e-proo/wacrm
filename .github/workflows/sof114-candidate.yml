@@ -203,6 +203,12 @@ jobs:
         if: hashFiles('plans/sof-115/task-final-fence-smoke.sh') != ''
         shell: bash
         run: bash plans/sof-115/task-final-fence-smoke.sh
+      - name: Record synthetic owner approval without activation (rollback only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          db='postgresql://postgres:postgres@127.0.0.1:54322/postgres'
+          psql -X -v ON_ERROR_STOP=1 "$db" -f supabase/ci/sof103-owner-review-candidate-smoke.sql
       - name: Pinned SOF-103 and SOF-104 SQL integration (loopback only)
         shell: bash
         run: bash plans/sof-114/integrated-sql-verification.sh
