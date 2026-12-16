@@ -2,7 +2,8 @@ import { describe, expect, it, vi, beforeEach } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { OpenWAPreDispatchDenied } from './transport/guardrails'
 import { WhatsAppTransportError } from './transport/types'
-const h = vi.hoisted(() => ({ resolve: vi.fn() }))
+const h = vi.hoisted(() => ({ resolve: vi.fn(), review: vi.fn() }))
+vi.mock('./outbound-policy-review-mode', () => ({ isOutboundPolicyReviewEnabled: h.review }))
 vi.mock('./transport/router', () => ({ resolveWhatsAppTransport: h.resolve }))
 import { deliverBroadcast, type BroadcastPlan } from './broadcast-core'
 function setupDatabase() {
@@ -30,7 +31,19 @@ function plan(): BroadcastPlan {
   }
 }
 describe('provider-neutral durable campaign delivery', () => {
-  beforeEach(() => vi.clearAllMocks())
+  beforeEach(() => { vi.clearAllMocks(); h.review.mockReturnValue(false) })
+  it.each(['openwa', 'meta_cloud'] as const)('denies %s campaign authority before any reservation or provider call', async provider => {
+    const { db, writes } = setupDatabase()
+    const send = vi.fn()
+    h.review.mockReturnValue(true)
+    h.resolve.mockResolvedValue({ connectionId: 'connection-1', transport: { provider, send } })
+    await expect(deliverBroadcast(db, { ...plan(), provider })).rejects.toMatchObject({
+      code: 'campaign_outbound_authority_unavailable', status: 409,
+    })
+    expect(writes).toEqual([])
+    expect(h.resolve).not.toHaveBeenCalled()
+    expect(send).not.toHaveBeenCalled()
+  })
   it('claims the target before the provider call and records native identity', async () => {
     const { db, writes } = setupDatabase()
     const send = vi.fn(async (request: unknown) => {

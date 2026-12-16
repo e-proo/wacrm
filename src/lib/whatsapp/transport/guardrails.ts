@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { assertOutboundPolicyReviewProviderScope } from '@/lib/whatsapp/outbound-policy-review-mode'
 import { OpenWAPreDispatchDenied } from './openwa/pre-dispatch-denied'
 import { isOpenWATestProject } from './openwa/environment'
 import { assertCanonicalRoute } from '@/lib/inbox/canonical-route-context'
@@ -72,6 +73,7 @@ export class GuardedOpenWATransport implements WhatsAppTransport {
     await assertCanonicalRoute(this.db, request.accountId, request.connectionId)
     const workload = request.workload ?? 'manual'
     await assertOpenWAOperationalSendAllowed(this.db, request.accountId, request.connectionId, undefined, request.workload ?? 'api', request.recipient)
+    assertOutboundPolicyReviewProviderScope(request)
     const hash = recipientHash(request.accountId, request.connectionId, request.recipient)
     const pilotEnforced = await this.pilotEnforcedFor(request)
 

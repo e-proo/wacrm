@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { assertOutboundPolicyReviewProviderScope } from '@/lib/whatsapp/outbound-policy-review-mode'
 
 import {
   WhatsAppTransportError,
@@ -25,7 +26,9 @@ class OpenWAWhatsAppTransport implements WhatsAppTransport {
     // observes revocation, policy upgrades, stop or disconnect during pacing.
     await assertOpenWAOperationalSendAllowed(this.db, request.accountId, request.connectionId, this.sessionId, request.workload ?? 'api', request.recipient)
 
+    assertOutboundPolicyReviewProviderScope(request)
     await request.beforeProviderDispatch?.()
+    assertOutboundPolicyReviewProviderScope(request)
     const result = request.content.kind === 'text'
       ? await this.client.sendText({ sessionId: this.sessionId, to: request.recipient, text: request.content.text, replyToProviderMessageId: request.replyToProviderMessageId, idempotencyKey: request.idempotencyKey }, request.idempotencyKey)
       : await this.client.sendMedia({ sessionId: this.sessionId, to: request.recipient, kind: request.content.mediaKind, link: request.content.link, caption: request.content.caption, filename: request.content.filename, replyToProviderMessageId: request.replyToProviderMessageId, idempotencyKey: request.idempotencyKey }, request.idempotencyKey)

@@ -1,3 +1,4 @@
+import { isOutboundPolicyReviewEnabled } from '@/lib/whatsapp/outbound-policy-review-mode'
 import { NextResponse } from 'next/server'
 
 // Video sends can wait on OpenWA's media fetch/processing. Keep the HTTP
@@ -49,6 +50,11 @@ export async function POST(request: Request) {
     // failed to record it (surfacing as "sent to Meta but failed to save
     // to DB"). RLS can't un-send that, so the role check belongs here.
     const { supabase, accountId, userId } = await requireRole('agent')
+    const requestKey = request.headers.get('idempotency-key')
+    if (isOutboundPolicyReviewEnabled() &&
+        (!requestKey || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestKey))) {
+      return NextResponse.json({ error: 'A stable Idempotency-Key UUID is required', code: 'invalid_request' }, { status: 400 })
+    }
 
     // Per-user rate limit. Bucket key is scoped to this route so
     // `/broadcast` has an independent budget.
@@ -194,6 +200,9 @@ export async function POST(request: Request) {
     try {
       const result = await sendMessageToConversation(supabase, accountId, {
         conversationId,
+        manualActorId: userId,
+        expectedContactId: contact_id || undefined,
+        ...(isOutboundPolicyReviewEnabled() ? { idempotencyKey: 'manual-action:' + userId + ':' + requestKey } : {}),
         connectionId: selectedConnectionId,
         messageType: message_type,
         contentText: content_text,

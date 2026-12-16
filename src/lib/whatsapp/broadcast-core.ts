@@ -5,6 +5,7 @@ import { resolveWhatsAppTransport } from '@/lib/whatsapp/transport/router'
 import { WhatsAppTransportError, type WhatsAppProvider, type WhatsAppTransportContent, type WhatsAppTemplateSendParams } from '@/lib/whatsapp/transport/types'
 import type { MessageTemplate } from '@/types'
 import { OpenWAPreDispatchDenied } from '@/lib/whatsapp/transport/guardrails'
+import { isOutboundPolicyReviewEnabled } from '@/lib/whatsapp/outbound-policy-review-mode'
 import { findOrCreateContact } from '@/lib/api/v1/contacts'
 export class BroadcastError extends Error { readonly code: string; readonly status: number; constructor(code: string, message: string, status: number) { super(message); this.name = 'BroadcastError'; this.code = code; this.status = status } }
 export interface BroadcastRecipientInput { to: string; params?: string[] }
@@ -56,6 +57,12 @@ export interface BroadcastDeliveryResult {
 }
 /** Reserve once, dispatch once, settle once. Unknown outcomes never become automatic retries. */
 export async function deliverBroadcast(db: SupabaseClient, plan: BroadcastPlan): Promise<BroadcastDeliveryResult[]> {
+  // All campaign send variants converge here. A pinned recipient and a Meta
+  // template do not prove recipient consent or approval of this campaign revision.
+  // In review mode stop before transport resolution and recipient reservation.
+  if (isOutboundPolicyReviewEnabled()) {
+    throw new BroadcastError('campaign_outbound_authority_unavailable', 'Campaign outbound authority is not available in review mode', 409)
+  }
   const resolved = await resolveWhatsAppTransport(db, plan.accountId, plan.connectionId)
   if (resolved.connectionId !== plan.connectionId || resolved.transport.provider !== plan.provider) {
     throw new BroadcastError('connection_changed', 'WhatsApp connection changed after planning', 409)

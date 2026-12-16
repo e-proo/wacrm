@@ -170,6 +170,20 @@ beforeEach(() => {
 })
 
 describe('TEST outbound transport binding, separate from AI model provider', () => {
+  it('does not read or claim the general queue in policy review mode', async () => {
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://lsfrjqeqranzicjdupxt.supabase.co')
+    vi.stubEnv('WACRM_OUTBOUND_POLICY_REVIEW', 'true')
+    try {
+      expect(await processAgentTaskOutboundRunQueue({ workerId: 'review-only' })).toEqual({
+        scanned: 0, gated: 0, attempted: 0, reserved: 0, sent: 0, reconciliation: 0, denied: 0, failed: 0,
+      })
+      expect(mocked.rpc).not.toHaveBeenCalled()
+      expect(mocked.loadPolicy).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
   it('never claims a queued Run while the account Task worker is disabled', async () => {
     mocked.isTest.mockReturnValue(true)
     mocked.workerEnabled.mockResolvedValue(false)

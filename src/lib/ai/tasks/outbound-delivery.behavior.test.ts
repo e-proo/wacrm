@@ -7,6 +7,12 @@ const mocked = vi.hoisted(() => ({
   preflight: vi.fn(),
   assertCircuit: vi.fn(),
   recordCircuit: vi.fn(),
+  reviewEnabled: vi.fn(),
+  reservationOverrides: {} as Record<string, unknown>,
+}))
+
+vi.mock('@/lib/whatsapp/outbound-policy-review-mode', () => ({
+  isOutboundPolicyReviewEnabled: mocked.reviewEnabled,
 }))
 
 vi.mock('../admin-client', () => ({
@@ -30,6 +36,7 @@ vi.mock('../admin-client', () => ({
           whatsapp_message_id: null,
           provider: 'openwa',
           connection_id: 'connection',
+          ...mocked.reservationOverrides,
         },
         ai_agent_task_targets: {
           contact_id: 'contact',
@@ -95,6 +102,8 @@ const transport = {
 beforeEach(() => {
   vi.stubEnv('WACRM_SOF115_TASK_FINAL_FENCE_REVIEW','')
   vi.clearAllMocks()
+  mocked.reviewEnabled.mockReturnValue(false)
+  mocked.reservationOverrides = {}
   transport.sendText.mockReset().mockResolvedValue({local_message_id:'local-message',whatsapp_message_id:'provider-message'})
 
   mocked.isMarked.mockResolvedValue(true)
@@ -324,5 +333,41 @@ describe('SOF-115 scoped Task text claim and last-boundary wiring', () => {
     expect(await deliver()).toMatchObject({status:'sent'})
     expect(mocked.rpc).toHaveBeenCalledWith('claim_normal_test_agent_task_outbound_message_v1',expect.anything())
     expect(mocked.rpc).not.toHaveBeenCalledWith('claim_sof115_agent_task_text_v1',expect.anything())
+  })
+})
+
+describe('all-path policy review cannot dispatch an unproved Agent Task', () => {
+  it.each([
+    { message_kind: 'text', provider: 'openwa' },
+    { message_kind: 'text', provider: 'meta_cloud' },
+    { message_kind: 'template', provider: 'meta_cloud' },
+  ])('denies $provider $message_kind before any claim or provider call', async (row) => {
+    mocked.reviewEnabled.mockReturnValue(true)
+    mocked.reservationOverrides = row
+    expect(await deliver()).toMatchObject({
+      status: 'denied', reason: 'outbound_policy_task_authority_unavailable',
+    })
+    expect(mocked.rpc).not.toHaveBeenCalled()
+    expect(mocked.preflight).not.toHaveBeenCalled()
+    expect(transport.sendText).not.toHaveBeenCalled()
+    expect(transport.sendTemplate).not.toHaveBeenCalled()
+  })
+
+  it('does not reclassify an in-flight outcome as known unsent', async () => {
+    mocked.reviewEnabled.mockReturnValue(true)
+    mocked.reservationOverrides = { status: 'sending' }
+    expect(await deliver()).toMatchObject({ status: 'requires_reconciliation' })
+    expect(mocked.rpc).not.toHaveBeenCalled()
+    expect(transport.sendText).not.toHaveBeenCalled()
+    expect(transport.sendTemplate).not.toHaveBeenCalled()
+  })
+
+  it('preserves an existing successful receipt without resending', async () => {
+    mocked.reviewEnabled.mockReturnValue(true)
+    mocked.reservationOverrides = { status: 'sent', whatsapp_message_id: 'existing' }
+    expect(await deliver()).toMatchObject({ status: 'already_sent', whatsappMessageId: 'existing' })
+    expect(mocked.rpc).not.toHaveBeenCalled()
+    expect(transport.sendText).not.toHaveBeenCalled()
+    expect(transport.sendTemplate).not.toHaveBeenCalled()
   })
 })
