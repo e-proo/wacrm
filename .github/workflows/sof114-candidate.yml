@@ -221,6 +221,105 @@ jobs:
       - name: Campaign exact outbound authorization (disposable PostgreSQL, rollback only)
         if: hashFiles('plans/outbound-policy/campaign-exact-attempt-smoke.sql') != ''
         run: psql -X -v ON_ERROR_STOP=1 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -f plans/outbound-policy/campaign-exact-attempt-smoke.sql
+      - name: Rehearse combined outbound candidates (loopback, rollback only)
+        if: hashFiles('plans/outbound-policy/automation-verified-occurrence-park-candidate.sql') != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          sql="$(mktemp "$RUNNER_TEMP/outbound-composed.XXXXXX.sql")"
+          trap 'rm -f "$sql"' EXIT
+          cat > "$sql" <<'SQL'
+          BEGIN;
+          SET LOCAL lock_timeout = '5s';
+          SET LOCAL statement_timeout = '60s';
+          CREATE TEMP TABLE prior_functions AS SELECT oid FROM pg_proc;
+          CREATE TEMP TABLE prior_relations AS SELECT oid FROM pg_class;
+          SQL
+          candidates=(
+            plans/sof-115/ingress-evidence-candidate.sql
+            plans/sof-115/outreach-release-candidate.sql
+            plans/sof-115/task-origin-candidate.sql
+            plans/sof-115/task-reserve-claim-candidate.sql
+            plans/sof-115/task-final-fence-candidate.sql
+            plans/outbound-policy/task-text-owner-confirmation-candidate.sql
+            plans/outbound-policy/task-text-final-dispatch-candidate.sql
+            plans/outbound-policy/task-text-exact-claim-candidate.sql
+            plans/outbound-policy/reviewed-task-occurrence-candidate.sql
+            plans/outbound-policy/reviewed-agent-task-text-attempt-candidate.sql
+            plans/outbound-policy/api-text-exact-attempt-candidate.sql
+            plans/outbound-policy/automation-text-exact-attempt-candidate.sql
+            plans/outbound-policy/automation-verified-occurrence-park-candidate.sql
+            plans/outbound-policy/campaign-exact-attempt-candidate.sql
+            plans/outbound-policy/campaign-owner-confirmation-candidate.sql
+          )
+          for f in "${candidates[@]}"; do
+            test -s "$f"
+            if grep -Eiq '^[[:space:]]*(\\|(begin|commit|abort|rollback|start transaction|prepare transaction)[[:space:]]*;)' "$f"; then
+              echo "Unexpected psql or transaction command in $f" >&2
+              exit 1
+            fi
+            printf '\\i %s\n' "$f" >> "$sql"
+          done
+          cat >> "$sql" <<'SQL'
+          DO $check$
+          DECLARE problems text;
+          BEGIN
+            SELECT string_agg(required.name, ', ' ORDER BY required.name) INTO problems
+            FROM unnest(ARRAY[
+              'check_whatsapp_outreach_dispatch_v1', 'begin_reviewed_agent_outbound_attempt_v1',
+              'begin_reviewed_scheduled_outbound_attempt_v1', 'begin_reviewed_api_outbound_attempt_v1',
+              'begin_reviewed_automation_outbound_attempt_v1', 'park_reviewed_automation_openwa_occurrence_v1',
+              'review_bounded_openwa_campaign_v1', 'begin_reviewed_campaign_outbound_attempt_v1'
+            ]) AS required(name)
+            WHERE NOT EXISTS (
+              SELECT 1 FROM pg_proc p
+              WHERE p.pronamespace = 'public'::regnamespace AND p.proname = required.name
+                AND NOT EXISTS (SELECT 1 FROM prior_functions b WHERE b.oid = p.oid)
+            );
+            IF problems IS NOT NULL THEN RAISE EXCEPTION 'Missing outbound endpoint(s): %', problems; END IF;
+
+            SELECT string_agg(p.proname, ', ' ORDER BY p.proname) INTO problems
+            FROM pg_proc p
+            WHERE p.pronamespace IN ('public'::regnamespace, 'wacrm_internal'::regnamespace)
+              AND NOT EXISTS (SELECT 1 FROM prior_functions b WHERE b.oid = p.oid)
+              AND (has_function_privilege('anon', p.oid, 'EXECUTE')
+                OR has_function_privilege('authenticated', p.oid, 'EXECUTE')
+                OR (p.pronamespace = 'public'::regnamespace
+                  AND NOT has_function_privilege('service_role', p.oid, 'EXECUTE')));
+            IF problems IS NOT NULL THEN RAISE EXCEPTION 'Unexpected function ACL: %', problems; END IF;
+
+            SELECT string_agg(c.relname, ', ' ORDER BY c.relname) INTO problems
+            FROM pg_class c
+            WHERE c.relnamespace IN ('public'::regnamespace, 'wacrm_internal'::regnamespace)
+              AND c.relkind IN ('r', 'p')
+              AND NOT EXISTS (SELECT 1 FROM prior_relations b WHERE b.oid = c.oid)
+              AND (NOT c.relrowsecurity
+                OR has_table_privilege('anon', c.oid, 'INSERT,UPDATE,DELETE,TRUNCATE')
+                OR has_table_privilege('authenticated', c.oid, 'INSERT,UPDATE,DELETE,TRUNCATE'));
+            IF problems IS NOT NULL THEN RAISE EXCEPTION 'Unexpected table ACL/RLS: %', problems; END IF;
+          END
+          $check$;
+          SET LOCAL ROLE service_role;
+          DO $check$
+          BEGIN
+            IF public.check_whatsapp_outreach_dispatch_v1(
+                '00000000-0000-0000-0000-000000000000', '00000000-0000-0000-0000-000000000000', now())
+                IS DISTINCT FROM false
+            THEN RAISE EXCEPTION 'Unknown account/contact unexpectedly passed'; END IF;
+          END
+          $check$;
+          RESET ROLE;
+          ROLLBACK;
+          DO $check$
+          BEGIN
+            IF to_regprocedure('public.check_whatsapp_outreach_dispatch_v1(uuid,uuid,timestamptz)') IS NOT NULL
+              OR to_regclass('wacrm_internal.reviewed_automation_text_occurrences_v1') IS NOT NULL
+              OR to_regclass('wacrm_internal.reviewed_campaign_attempts_v1') IS NOT NULL
+            THEN RAISE EXCEPTION 'Outbound candidate objects survived rollback'; END IF;
+          END
+          $check$;
+          SQL
+          psql -X -v ON_ERROR_STOP=1 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -f "$sql"
       - name: Record synthetic owner approval without activation (rollback only)
         shell: bash
         run: |
