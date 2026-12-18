@@ -32,6 +32,7 @@ CREATE TABLE wacrm_internal.reviewed_api_text_grants_v1 (
  expires_at timestamptz NOT NULL,
  revoked_at timestamptz,
  UNIQUE(account_id,api_key_id,attempt_key),
+ UNIQUE(consent_id),
  CHECK (attempt_key ~ '^api:[0-9a-f-]{36}:[A-Za-z0-9._:-]{1,128}$' AND
         split_part(attempt_key,':',2)=api_key_id::text),
  CHECK (expires_at > approved_at AND expires_at <= approved_at + interval '15 minutes')
@@ -149,3 +150,99 @@ REVOKE ALL ON FUNCTION public.inspect_reviewed_api_outbound_attempt_v1(uuid,uuid
 GRANT EXECUTE ON FUNCTION public.inspect_reviewed_api_outbound_attempt_v1(uuid,uuid,text,text,text),
  public.begin_reviewed_api_outbound_attempt_v1(text,uuid,uuid,uuid,text,text,text,text) TO service_role;
 
+-- Exact single-attempt owner writer. Existing independent API-purpose consent is
+-- selected by server scope; neither a client-supplied consent ID nor a task
+-- opt-in can establish it. This never queues work or writes a message.
+CREATE FUNCTION wacrm_internal.approve_reviewed_api_text_v1(
+ p_account_id uuid,p_owner_id uuid,p_key_id uuid,p_conversation_id uuid,
+ p_connection_id uuid,p_e164 text,p_client_attempt_key text,p_payload_digest text
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $fn$
+DECLARE
+ v_scope record; v_existing wacrm_internal.reviewed_api_text_grants_v1%ROWTYPE;
+ v_approval_id uuid; v_attempt text; v_now timestamptz; v_exp timestamptz;
+BEGIN
+ IF p_account_id IS NULL OR p_owner_id IS NULL OR p_key_id IS NULL OR p_conversation_id IS NULL
+   OR p_connection_id IS NULL OR p_e164 IS NULL OR p_e164 !~ '^[+][1-9][0-9]{7,14}$'
+   OR p_payload_digest IS NULL OR p_payload_digest !~ '^[0-9a-f]{64}$'
+   OR p_client_attempt_key IS NULL OR p_client_attempt_key !~ '^[A-Za-z0-9._:-]{1,128}$'
+ THEN RETURN NULL; END IF;
+ v_attempt:='api:'||p_key_id::text||':'||p_client_attempt_key;
+
+ PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('w07-operational:'||p_account_id::text));
+ PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('sof103-evidence:'||p_account_id::text));
+ v_now:=pg_catalog.clock_timestamp();
+ SELECT c.id AS contact_id, k.expires_at AS key_expires, w.session_id, w.instance_id,
+        e.id AS consent_id, e.expires_at AS consent_expires, policy.digest
+ INTO STRICT v_scope
+ FROM public.profiles o
+ JOIN public.api_keys k ON k.account_id=o.account_id AND k.id=p_key_id
+ JOIN public.conversations cv ON cv.account_id=o.account_id AND cv.id=p_conversation_id
+ JOIN public.contacts c ON c.account_id=cv.account_id AND c.id=cv.contact_id
+ JOIN public.whatsapp_connections w ON w.account_id=o.account_id AND w.id=p_connection_id
+ JOIN wacrm_internal.reviewed_api_text_consents_v1 e ON e.account_id=o.account_id
+   AND e.contact_id=c.id AND e.connection_id=w.id AND e.e164=p_e164 AND e.purpose='api_text_once'
+ JOIN public.whatsapp_openwa_policy_versions policy ON policy.is_current
+   AND policy.version='openwa-internal-test-v4-all-path-review' AND policy.approved_at<=v_now
+ JOIN public.whatsapp_openwa_consent_state wc ON wc.account_id=o.account_id AND wc.status='accepted'
+   AND wc.policy_version=policy.version AND wc.policy_digest=policy.digest
+ JOIN public.whatsapp_openwa_activation_state wa ON wa.account_id=o.account_id AND wa.connection_id=w.id
+   AND wa.status='enabled' AND wa.consent_event_id=wc.accepted_event_id
+ JOIN public.whatsapp_openwa_consent_audit ev ON ev.account_id=o.account_id AND ev.id=wc.accepted_event_id
+   AND ev.action='accept' AND ev.revision=wc.revision AND ev.policy_version=policy.version AND ev.policy_digest=policy.digest
+ JOIN public.whatsapp_openwa_activation_audit aa ON aa.account_id=o.account_id AND aa.connection_id=w.id
+   AND aa.revision=wa.revision AND aa.new_status='enabled' AND aa.consent_event_id=wc.accepted_event_id
+ WHERE o.account_id=p_account_id AND o.user_id=p_owner_id AND o.account_role::text='owner'
+   AND k.revoked_at IS NULL AND 'messages:send'=ANY(k.scopes) AND (k.expires_at IS NULL OR k.expires_at>v_now)
+   AND c.phone IN (p_e164,substr(p_e164,2))
+   AND w.provider='openwa' AND w.archived_at IS NULL AND w.status IN ('ready','connected')
+   AND nullif(btrim(w.session_id),'') IS NOT NULL AND nullif(btrim(w.instance_id),'') IS NOT NULL
+   AND e.revoked_at IS NULL AND e.verified_at<=v_now AND e.expires_at>v_now
+ FOR SHARE OF o,k,cv,c,w,e,policy,wc,wa,ev,aa NOWAIT;
+ IF public.check_whatsapp_outreach_dispatch_v1(p_account_id,v_scope.contact_id,v_now) IS DISTINCT FROM true
+ THEN RETURN NULL; END IF;
+
+ SELECT * INTO v_existing FROM wacrm_internal.reviewed_api_text_grants_v1 g
+ WHERE g.account_id=p_account_id AND g.api_key_id=p_key_id AND g.attempt_key=v_attempt
+ FOR SHARE NOWAIT;
+ IF FOUND THEN
+   -- Idempotent retries may read only the same unconsumed, still-current
+   -- grant. Never refresh approval time or revive an expired/revoked attempt.
+   IF v_existing.owner_id=p_owner_id AND v_existing.conversation_id=p_conversation_id
+      AND v_existing.connection_id=p_connection_id AND v_existing.e164=p_e164
+      AND v_existing.payload_digest=p_payload_digest
+      AND EXISTS (SELECT 1 FROM wacrm_internal.reviewed_api_text_current_v1 g
+        WHERE g.id=v_existing.id AND public.check_whatsapp_outreach_dispatch_v1(g.account_id,g.contact_id,g.approved_at) IS TRUE
+          AND NOT EXISTS (SELECT 1 FROM wacrm_internal.reviewed_api_text_attempts_v1 a WHERE a.grant_id=g.id))
+   THEN
+     RETURN pg_catalog.jsonb_build_object('approved',true,'expiresAt',v_existing.expires_at);
+   END IF;
+   RETURN NULL;
+ END IF;
+ IF EXISTS (SELECT 1 FROM public.messages m
+   WHERE m.conversation_id=p_conversation_id AND m.outbound_idempotency_key=v_attempt)
+ THEN RETURN NULL; END IF;
+
+ v_exp:=least(v_now+interval '15 minutes',v_scope.consent_expires,v_scope.key_expires);
+ INSERT INTO wacrm_internal.reviewed_api_text_grants_v1
+ (account_id,owner_id,api_key_id,contact_id,conversation_id,connection_id,
+  session_snapshot,instance_snapshot,consent_id,attempt_key,e164,policy_digest,payload_digest,approved_at,expires_at)
+ VALUES(p_account_id,p_owner_id,p_key_id,v_scope.contact_id,p_conversation_id,p_connection_id,
+  v_scope.session_id,v_scope.instance_id,v_scope.consent_id,v_attempt,p_e164,v_scope.digest,p_payload_digest,v_now,v_exp)
+ ON CONFLICT DO NOTHING RETURNING id INTO v_approval_id;
+ IF v_approval_id IS NULL THEN RETURN NULL; END IF;
+ RETURN pg_catalog.jsonb_build_object('approved',true,'expiresAt',v_exp);
+EXCEPTION WHEN no_data_found OR too_many_rows OR lock_not_available THEN RETURN NULL;
+END $fn$;
+
+CREATE FUNCTION public.approve_reviewed_api_text_v1(
+ p_account_id uuid,p_owner_id uuid,p_key_id uuid,p_conversation_id uuid,
+ p_connection_id uuid,p_e164 text,p_client_attempt_key text,p_payload_digest text
+) RETURNS jsonb LANGUAGE sql SECURITY INVOKER SET search_path='' AS $fn$
+ SELECT wacrm_internal.approve_reviewed_api_text_v1(
+   p_account_id,p_owner_id,p_key_id,p_conversation_id,p_connection_id,p_e164,p_client_attempt_key,p_payload_digest)
+$fn$;
+REVOKE ALL ON FUNCTION public.approve_reviewed_api_text_v1(uuid,uuid,uuid,uuid,uuid,text,text,text),
+ wacrm_internal.approve_reviewed_api_text_v1(uuid,uuid,uuid,uuid,uuid,text,text,text)
+ FROM PUBLIC,anon,authenticated,service_role;
+GRANT EXECUTE ON FUNCTION public.approve_reviewed_api_text_v1(uuid,uuid,uuid,uuid,uuid,text,text,text),
+ wacrm_internal.approve_reviewed_api_text_v1(uuid,uuid,uuid,uuid,uuid,text,text,text) TO service_role;

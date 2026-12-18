@@ -195,3 +195,77 @@ REVOKE ALL ON FUNCTION public.inspect_reviewed_automation_outbound_attempt_v1(uu
 GRANT EXECUTE ON FUNCTION public.inspect_reviewed_automation_outbound_attempt_v1(uuid,uuid,uuid,uuid,uuid,text,text),
  public.begin_reviewed_automation_outbound_attempt_v1(text,uuid,uuid,uuid,text,text,text,text) TO service_role;
 
+-- Explicit same-owner resume. Never read trigger context or synthesize a log.
+-- Only static text with the original granted wire digest may be resumed.
+CREATE FUNCTION wacrm_internal.load_reviewed_automation_text_resume_v1(
+ p_account_id uuid,p_owner_id uuid,p_log_id uuid
+) RETURNS jsonb LANGUAGE sql SECURITY DEFINER SET search_path='' AS $fn$
+ WITH exact AS (
+  SELECT g.*,s.step_config->>'text' AS wire
+  FROM wacrm_internal.reviewed_automation_text_current_v1 g
+  JOIN public.automation_steps s ON s.id=g.step_id AND s.automation_id=g.rule_id
+  WHERE g.account_id=p_account_id AND g.owner_id=p_owner_id AND g.log_id=p_log_id
+    AND pg_catalog.jsonb_typeof(s.step_config->'text')='string'
+ )
+ SELECT pg_catalog.jsonb_build_object(
+  'approvalId',g.id,'contactId',g.contact_id,'conversationId',g.conversation_id,
+  'connectionId',g.connection_id,'stepId',g.step_id,'text',g.wire,'payloadDigest',g.payload_digest)
+ FROM exact g
+ WHERE g.wire IS NOT NULL AND length(g.wire) BETWEEN 1 AND 4096 AND pg_catalog.btrim(g.wire)<>''
+   AND g.payload_digest=pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
+     '["wacrm-reviewed-outbound-content-v1",null,{"kind":"text","text":'||pg_catalog.to_json(g.wire)::text||'}]',
+     'UTF8')),'hex')
+   AND wacrm_internal.inspect_reviewed_automation_outbound_attempt_v1(
+       g.account_id,g.rule_id,g.step_id,g.log_id,g.contact_id,g.attempt_key,g.payload_digest) IS NOT NULL
+$fn$;
+
+CREATE FUNCTION public.load_reviewed_automation_text_resume_v1(
+ p_account_id uuid,p_owner_id uuid,p_log_id uuid
+) RETURNS jsonb LANGUAGE sql SECURITY INVOKER SET search_path='' AS $fn$
+ SELECT wacrm_internal.load_reviewed_automation_text_resume_v1(p_account_id,p_owner_id,p_log_id)
+$fn$;
+
+REVOKE ALL ON FUNCTION wacrm_internal.load_reviewed_automation_text_resume_v1(uuid,uuid,uuid),
+ public.load_reviewed_automation_text_resume_v1(uuid,uuid,uuid) FROM PUBLIC,anon,authenticated,service_role;
+GRANT EXECUTE ON FUNCTION wacrm_internal.load_reviewed_automation_text_resume_v1(uuid,uuid,uuid),
+ public.load_reviewed_automation_text_resume_v1(uuid,uuid,uuid) TO service_role;
+
+-- Reflect success on the original log only when the consumed grant's durable
+-- message actually has a provider receipt. This does not grant or retry sends.
+CREATE FUNCTION wacrm_internal.finish_reviewed_automation_text_resume_v1(
+ p_account_id uuid,p_owner_id uuid,p_log_id uuid,p_approval_id uuid,p_message_id uuid
+) RETURNS boolean LANGUAGE sql SECURITY DEFINER SET search_path='' AS $fn$
+ WITH receipt AS (
+  SELECT o.rule_id,o.step_id,o.log_id,g.contact_id
+  FROM wacrm_internal.reviewed_automation_text_grants_v1 g
+  JOIN wacrm_internal.reviewed_automation_text_occurrences_v1 o ON o.id=g.occurrence_id
+    AND o.account_id=g.account_id AND o.contact_id=g.contact_id
+  JOIN wacrm_internal.reviewed_automation_text_attempts_v1 a ON a.grant_id=g.id
+  JOIN public.messages m ON m.id=a.message_id AND m.id=p_message_id
+    AND m.conversation_id=g.conversation_id AND m.connection_id=g.connection_id
+    AND m.outbound_idempotency_key=g.attempt_key AND m.engine_idempotency_key=g.attempt_key
+    AND m.provider='openwa' AND m.status='sent' AND m.provider_message_id IS NOT NULL
+  WHERE g.account_id=p_account_id AND g.owner_id=p_owner_id AND g.id=p_approval_id AND o.log_id=p_log_id
+ ), finalized AS (
+  UPDATE public.automation_logs l SET status='success',
+    steps_executed=pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object(
+     'step_id',r.step_id,'step_type','send_message','status','success','detail','reviewed message sent'))
+  FROM receipt r
+  WHERE l.id=r.log_id AND l.account_id=p_account_id AND l.automation_id=r.rule_id AND l.contact_id=r.contact_id
+    AND l.status='failed' AND l.error_message IS NULL AND l.steps_executed='[]'::jsonb
+  RETURNING l.id
+ )
+ SELECT EXISTS(SELECT 1 FROM finalized)
+$fn$;
+
+CREATE FUNCTION public.finish_reviewed_automation_text_resume_v1(
+ p_account_id uuid,p_owner_id uuid,p_log_id uuid,p_approval_id uuid,p_message_id uuid
+) RETURNS boolean LANGUAGE sql SECURITY INVOKER SET search_path='' AS $fn$
+ SELECT wacrm_internal.finish_reviewed_automation_text_resume_v1(
+  p_account_id,p_owner_id,p_log_id,p_approval_id,p_message_id)
+$fn$;
+
+REVOKE ALL ON FUNCTION wacrm_internal.finish_reviewed_automation_text_resume_v1(uuid,uuid,uuid,uuid,uuid),
+ public.finish_reviewed_automation_text_resume_v1(uuid,uuid,uuid,uuid,uuid) FROM PUBLIC,anon,authenticated,service_role;
+GRANT EXECUTE ON FUNCTION wacrm_internal.finish_reviewed_automation_text_resume_v1(uuid,uuid,uuid,uuid,uuid),
+ public.finish_reviewed_automation_text_resume_v1(uuid,uuid,uuid,uuid,uuid) TO service_role;

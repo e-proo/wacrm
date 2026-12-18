@@ -1,10 +1,11 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { isAdditionalOpenWATestProject, isOpenWATestProject } from './environment'
-import type { WhatsAppSendWorkload } from '../types'
+import type { WhatsAppSendWorkload, WhatsAppTransportSendRequest } from '../types'
 import { openWAPilotRecipientHash } from './pilot-recipient-key'
-import { OPENWA_TEST_POLICY, getInternalOpenWATestTerms, isInternalOpenWATestPolicy } from './test-operational-policy'
+import { OPENWA_TEST_POLICY, OPENWA_TEST_POLICY_V4, getInternalOpenWATestTerms, isInternalOpenWATestPolicy } from './test-operational-policy'
 import { openWAPolicyTextDigest } from './approved-policy-catalog'
+import { assertOutboundPolicyReviewProviderScope, isOutboundPolicyReviewEnabled } from '../../outbound-policy-review-mode'
 import { OpenWAPreDispatchDenied } from './pre-dispatch-denied'
 
 /**
@@ -25,6 +26,7 @@ export type OpenWAOperationalDenialReason =
   | 'operational_evidence_unavailable'
   | 'operational_policy_not_approved'
   | 'operational_test_policy_manual_only'
+  | 'operational_test_exact_review_required'
   | 'operational_test_recipient_not_approved'
   | 'operational_consent_required'
   | 'operational_consent_outdated'
@@ -92,6 +94,7 @@ export async function assertOpenWAOperationalSendAllowed(
   expectedSessionId?: string,
   workload?: WhatsAppSendWorkload,
   recipient?: string,
+  exactRequest?: WhatsAppTransportSendRequest,
 ): Promise<OpenWAOperationalGateMode> {
   const deploymentMode = openWAOperationalGateMode()
   assertReleaseGate(deploymentMode)
@@ -122,7 +125,20 @@ export async function assertOpenWAOperationalSendAllowed(
     const terms = getInternalOpenWATestTerms(policy.version)
     if (deploymentMode === 'enforce_release' || !terms ||
         policy.digest !== openWAPolicyTextDigest(terms)) deny('operational_policy_not_approved')
-    if (workload !== 'manual') deny('operational_test_policy_manual_only')
+    if (policy.version === OPENWA_TEST_POLICY_V4.version) {
+      // Do not turn a persisted V4 decision into legacy admission by removing
+      // the review flag. Producer-side readiness checks never admit automation.
+      if (!isOutboundPolicyReviewEnabled()) deny('operational_test_exact_review_required')
+      if (exactRequest !== undefined) {
+        if (exactRequest.accountId !== accountId || exactRequest.connectionId !== connectionId ||
+            exactRequest.workload !== workload || exactRequest.recipient !== recipient) {
+          deny('operational_test_exact_review_required')
+        }
+        assertOutboundPolicyReviewProviderScope('openwa', exactRequest)
+      } else if (workload !== 'manual') {
+        deny('operational_test_exact_review_required')
+      }
+    } else if (workload !== 'manual') deny('operational_test_policy_manual_only')
   }
 
   const { data: consent, error: consentError } = legacyDecision ?? await loadConsent()

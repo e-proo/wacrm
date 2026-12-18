@@ -44,8 +44,25 @@ export const OPENWA_TEST_POLICY_V2 = Object.freeze({
   ].join('\n\n'),
 })
 
+// A new version, never a reinterpretation of an existing acceptance.
+export const OPENWA_TEST_POLICY_V4 = Object.freeze({
+  version: OPENWA_TEST_POLICY_PREFIX + 'v4-all-path-review',
+  ar: [
+    'سياسة اختبار مسارات الإرسال عبر OpenWA. هذه السياسة للاختبار فقط، وليست إذن تشغيل للإنتاج.',
+    'يعتمد المالك نسخة العمل ونطاقه قبل الإرسال الآلي. يحتاج كل مستلم إذنًا صالحًا لهذا الغرض. لا تلغي الموافقة الحظر أو سحب الإذن، ولا يؤدي إيقاف Pilot إلى منح إذن.',
+    'تحتاج كل جلسة إلى تفعيل مستقل بعد قبول الإصدار. يُتحقق من التفويض والاتصال والحظر وحدود الإرسال قبل كل محاولة. لا تُستأنف الأعمال القديمة ولا تُكرر محاولة نتيجتها غير مؤكدة.',
+    'OpenWA اتصال غير رسمي عبر جهاز مرتبط. قد تنقطع الجلسة أو تُقيّد، ولا يُضمن وصول الرسالة. لا يرسل OpenWA قوالب Meta ولا يستبدل مزوّد الإرسال تلقائيًا.',
+  ].join('\n\n'),
+  en: [
+    'OpenWA outbound path review policy. This applies to testing only and is not a production release.',
+    'The owner approves the exact work revision and scope before automated dispatch. Each recipient needs current permission for its purpose. Approval does not override suppression or withdrawal; switching Pilot off does not grant permission.',
+    'Each session requires separate activation after accepting this version. Authorization, connection, suppression and limits are checked before each attempt. Old work does not resume and uncertain attempts are not retried.',
+    'OpenWA is an unofficial linked-device connection. The session may disconnect or be restricted and delivery is not guaranteed. OpenWA cannot send Meta templates and does not switch providers automatically.',
+  ].join('\n\n'),
+})
+
 export function getInternalOpenWATestTerms(version: string) {
-  return [OPENWA_TEST_POLICY, OPENWA_TEST_POLICY_V2].find(terms => terms.version === version) ?? null
+  return [OPENWA_TEST_POLICY, OPENWA_TEST_POLICY_V2, OPENWA_TEST_POLICY_V4].find(terms => terms.version === version) ?? null
 }
 
 export function isInternalOpenWATestPolicy(version: unknown): boolean {

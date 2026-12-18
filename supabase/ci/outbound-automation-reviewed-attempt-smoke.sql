@@ -29,6 +29,7 @@ DECLARE
  attempt_key text := 'automation:'||log_id::text||':'||step_id::text;
  now_at timestamptz := clock_timestamp();
  preview jsonb;
+ local_message_id uuid := gen_random_uuid();
 BEGIN
  IF EXISTS (SELECT 1 FROM public.whatsapp_openwa_policy_versions WHERE is_current) THEN
   RAISE EXCEPTION 'Fixture requires disposable database with no current policy';
@@ -36,6 +37,8 @@ BEGIN
  IF has_function_privilege('anon','public.inspect_reviewed_automation_outbound_attempt_v1(uuid,uuid,uuid,uuid,uuid,text,text)','EXECUTE')
  OR has_function_privilege('authenticated','public.begin_reviewed_automation_outbound_attempt_v1(text,uuid,uuid,uuid,text,text,text,text)','EXECUTE')
  OR NOT has_function_privilege('service_role','public.begin_reviewed_automation_outbound_attempt_v1(text,uuid,uuid,uuid,text,text,text,text)','EXECUTE')
+ OR has_function_privilege('authenticated','public.load_reviewed_automation_text_resume_v1(uuid,uuid,uuid)','EXECUTE')
+ OR has_function_privilege('authenticated','public.finish_reviewed_automation_text_resume_v1(uuid,uuid,uuid,uuid,uuid)','EXECUTE')
  OR has_table_privilege('service_role','wacrm_internal.reviewed_automation_text_occurrences_v1','INSERT')
  OR has_table_privilege('service_role','wacrm_internal.reviewed_automation_text_grants_v1','INSERT') THEN
   RAISE EXCEPTION 'Unsafe approval or occurrence ACL';
@@ -81,10 +84,18 @@ BEGIN
  OR public.inspect_reviewed_automation_outbound_attempt_v1(a,rule_id,step_id,log_id,contact_id,attempt_key,repeat('a',64)) IS NOT NULL
  OR public.begin_reviewed_automation_outbound_attempt_v1('automation',grant_id,a,connection_id,'openwa',native,attempt_key,payload_digest)
  THEN RAISE EXCEPTION 'New log, foreign scope, mutated payload, or absent reservation passed'; END IF;
+ preview:=public.load_reviewed_automation_text_resume_v1(a,owner_id,log_id);
+ IF preview->>'approvalId' IS DISTINCT FROM grant_id::text OR preview->>'stepId' IS DISTINCT FROM step_id::text
+ OR preview->>'text' IS DISTINCT FROM wire_text OR preview->>'payloadDigest' IS DISTINCT FROM payload_digest
+ OR public.load_reviewed_automation_text_resume_v1(b,owner_id,log_id) IS NOT NULL
+ OR public.load_reviewed_automation_text_resume_v1(a,gen_random_uuid(),log_id) IS NOT NULL
+ OR public.load_reviewed_automation_text_resume_v1(a,owner_id,new_log) IS NOT NULL
+ OR public.finish_reviewed_automation_text_resume_v1(a,owner_id,log_id,grant_id,local_message_id)
+ THEN RAISE EXCEPTION 'Incorrect or unbounded original log resume'; END IF;
  RESET ROLE;
- INSERT INTO public.messages(conversation_id,sender_type,content_type,content_text,provider,connection_id,status,
+ INSERT INTO public.messages(id,conversation_id,sender_type,content_type,content_text,provider,connection_id,status,
    outbound_idempotency_key,engine_idempotency_key)
- VALUES(conversation_id,'bot','text',wire_text,'openwa',connection_id,'sending',attempt_key,attempt_key);
+ VALUES(local_message_id,conversation_id,'bot','text',wire_text,'openwa',connection_id,'sending',attempt_key,attempt_key);
 
  -- A pending approval cannot silently permit edits or a newly inserted sibling.
  BEGIN
@@ -131,7 +142,22 @@ BEGIN
  IF public.begin_reviewed_automation_outbound_attempt_v1('automation',grant_id,a,connection_id,'openwa',native,attempt_key,payload_digest)
  OR public.inspect_reviewed_automation_outbound_attempt_v1(a,rule_id,step_id,log_id,contact_id,attempt_key,payload_digest) IS NOT NULL
  THEN RAISE EXCEPTION 'Exact automation authorization replayed'; END IF;
+ IF public.load_reviewed_automation_text_resume_v1(a,owner_id,log_id) IS NOT NULL
+ OR public.finish_reviewed_automation_text_resume_v1(a,owner_id,log_id,grant_id,local_message_id)
+ THEN RAISE EXCEPTION 'Consumed authority replayed or finalized without provider receipt'; END IF;
  RESET ROLE;
+ UPDATE public.messages m SET status='sent',provider_message_id='synthetic-receipt' WHERE m.id=local_message_id;
+ SET LOCAL ROLE service_role;
+ IF public.finish_reviewed_automation_text_resume_v1(a,gen_random_uuid(),log_id,grant_id,local_message_id)
+ OR public.finish_reviewed_automation_text_resume_v1(a,owner_id,new_log,grant_id,local_message_id)
+ OR public.finish_reviewed_automation_text_resume_v1(a,owner_id,log_id,grant_id,local_message_id) IS DISTINCT FROM true
+ THEN RAISE EXCEPTION 'Receipt did not finalize just the original log'; END IF;
+ IF public.finish_reviewed_automation_text_resume_v1(a,owner_id,log_id,grant_id,local_message_id)
+ THEN RAISE EXCEPTION 'Original log finalized twice'; END IF;
+ RESET ROLE;
+ IF NOT EXISTS(SELECT 1 FROM public.automation_logs l WHERE l.id=log_id AND l.status='success')
+ OR NOT EXISTS(SELECT 1 FROM public.automation_logs l WHERE l.id=new_log AND l.status='failed')
+ THEN RAISE EXCEPTION 'Wrong automation run finalized'; END IF;
  IF (SELECT count(*) FROM wacrm_internal.reviewed_automation_text_attempts_v1)<>1 THEN
   RAISE EXCEPTION 'Expected exactly one disposable automation attempt';
  END IF;

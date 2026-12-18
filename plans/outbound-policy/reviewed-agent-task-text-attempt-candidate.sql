@@ -192,3 +192,29 @@ REVOKE ALL ON FUNCTION public.claim_reviewed_agent_outbound_reservation_v1(uuid,
 GRANT EXECUTE ON FUNCTION public.claim_reviewed_agent_outbound_reservation_v1(uuid,text,integer,uuid,text,uuid,uuid,uuid,uuid,text,uuid,uuid,bytea),
  public.begin_reviewed_agent_outbound_attempt_v1(text,uuid,uuid,uuid,text,text,text,text),
  public.begin_reviewed_scheduled_outbound_attempt_v1(text,uuid,uuid,uuid,text,text,text,text) TO service_role;
+
+-- Owner-only exact handoff. Inspection is not a lease or an approval. The
+-- claim and last-provider fence still verify the durable grant independently.
+CREATE FUNCTION public.inspect_reviewed_task_delivery_v1(
+ p_account uuid,p_actor uuid,p_task uuid,p_reservation uuid,p_payload_digest text
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $fn$
+DECLARE g wacrm_internal.reviewed_task_text_grants_v1%ROWTYPE;
+BEGIN
+ PERFORM 1 FROM public.ai_agent_task_outbound_messages m
+ WHERE m.id=p_reservation AND m.account_id=p_account AND m.task_id=p_task AND m.status='reserved'
+ FOR UPDATE NOWAIT;
+ IF NOT FOUND THEN RETURN NULL; END IF;
+ PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('w07-operational:'||p_account::text));
+ PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('sof103-evidence:'||p_account::text));
+ SELECT t.* INTO g FROM wacrm_internal.reviewed_task_text_grants_v1 t
+  WHERE t.reservation_id=p_reservation AND t.account_id=p_account AND t.task_id=p_task
+  AND t.owner_id=p_actor AND t.payload_digest=p_payload_digest;
+ IF NOT FOUND OR wacrm_internal.reviewed_task_text_allowed_v1(g.id) IS DISTINCT FROM TRUE THEN
+  RETURN NULL;
+ END IF;
+ RETURN pg_catalog.jsonb_build_object('approvalId',g.id,'runId',g.run_id,'path',g.path,'occurrenceId',g.occurrence_id);
+EXCEPTION WHEN lock_not_available THEN RETURN NULL;
+END $fn$;
+REVOKE ALL ON FUNCTION public.inspect_reviewed_task_delivery_v1(uuid,uuid,uuid,uuid,text)
+ FROM PUBLIC,anon,authenticated,service_role;
+GRANT EXECUTE ON FUNCTION public.inspect_reviewed_task_delivery_v1(uuid,uuid,uuid,uuid,text) TO service_role;

@@ -39,7 +39,7 @@ class OpenWAWhatsAppTransport implements WhatsAppTransport {
     // Existing W07 still observes revocation and disconnect after pacing.
     const beforeDispatch = request.beforeProviderDispatch
     await assertOpenWAOperationalSendAllowed(this.db, request.accountId, request.connectionId, this.sessionId,
-      request.workload ?? 'api', textPayload?.recipient ?? request.recipient)
+      request.workload ?? 'api', textPayload?.recipient ?? request.recipient, request)
 
     assertOutboundPolicyReviewProviderScope('openwa', request)
     await beforeDispatch?.(textPayload)

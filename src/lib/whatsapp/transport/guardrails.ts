@@ -72,7 +72,7 @@ export class GuardedOpenWATransport implements WhatsAppTransport {
     // before any guardrail reservation, for every outbound workload.
     await assertCanonicalRoute(this.db, request.accountId, request.connectionId)
     const workload = request.workload ?? 'manual'
-    await assertOpenWAOperationalSendAllowed(this.db, request.accountId, request.connectionId, undefined, request.workload ?? 'api', request.recipient)
+    await assertOpenWAOperationalSendAllowed(this.db, request.accountId, request.connectionId, undefined, request.workload ?? 'api', request.recipient, request)
     assertOutboundPolicyReviewProviderScope('openwa', request)
     const hash = recipientHash(request.accountId, request.connectionId, request.recipient)
     const pilotEnforced = await this.pilotEnforcedFor(request)

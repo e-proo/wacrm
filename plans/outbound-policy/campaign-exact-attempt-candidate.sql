@@ -105,7 +105,8 @@ $f$;
 
 CREATE FUNCTION wacrm_internal.reviewed_campaign_attempt_locked_v1(
  p_begin boolean,p_path text,p_approval_id uuid,p_account_id uuid,p_connection_id uuid,
- p_provider text,p_recipient text,p_attempt_key text,p_payload_digest text
+ p_provider text,p_recipient text,p_attempt_key text,p_payload_digest text,
+ p_preview wacrm_internal.reviewed_campaign_grants_v1 DEFAULT NULL
 ) RETURNS boolean LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $f$
 DECLARE
  v_grant wacrm_internal.reviewed_campaign_grants_v1%ROWTYPE;
@@ -126,11 +127,18 @@ BEGIN
    PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('w07-operational:'||p_account_id::text));
  END IF;
  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('sof103-evidence:'||p_account_id::text));
- SELECT * INTO v_grant FROM wacrm_internal.reviewed_campaign_grants_v1
-   WHERE id=p_approval_id AND account_id=p_account_id AND path=p_path AND payload_digest=p_payload_digest
-     AND revoked_at IS NULL FOR UPDATE NOWAIT;
- IF NOT FOUND OR p_attempt_key IS DISTINCT FROM ('broadcast:'||v_grant.broadcast_id::text||':'||v_grant.recipient_id::text)
-    THEN RETURN false; END IF;
+ IF p_preview.id IS NULL THEN
+   SELECT * INTO v_grant FROM wacrm_internal.reviewed_campaign_grants_v1
+     WHERE id=p_approval_id AND account_id=p_account_id AND path=p_path AND payload_digest=p_payload_digest
+       AND revoked_at IS NULL FOR UPDATE NOWAIT;
+   IF NOT FOUND THEN RETURN false; END IF;
+ ELSE
+   IF p_begin OR p_preview.id IS DISTINCT FROM p_approval_id OR p_preview.account_id IS DISTINCT FROM p_account_id
+      OR p_preview.path IS DISTINCT FROM p_path OR p_preview.payload_digest IS DISTINCT FROM p_payload_digest
+      OR p_preview.revoked_at IS NOT NULL THEN RETURN false; END IF;
+   v_grant:=p_preview;
+ END IF;
+ IF p_attempt_key IS DISTINCT FROM ('broadcast:'||v_grant.broadcast_id::text||':'||v_grant.recipient_id::text) THEN RETURN false; END IF;
  SELECT * INTO v_policy FROM wacrm_internal.reviewed_campaign_policy_v1
    WHERE id=v_grant.policy_id AND account_id=p_account_id AND path=p_path AND provider=p_provider
    AND connection_id=p_connection_id AND digest=v_grant.policy_digest AND revoked_at IS NULL FOR SHARE NOWAIT;
@@ -155,10 +163,12 @@ BEGIN
    THEN RETURN false; END IF;
  SELECT * INTO r FROM public.broadcast_recipients
    WHERE id=v_grant.recipient_id AND broadcast_id=b.id AND contact_id=v_consent.contact_id
-     AND provider=p_provider AND connection_id=p_connection_id AND recipient_phone_snapshot=p_recipient
+     AND provider=p_provider AND connection_id=p_connection_id
+     AND (recipient_phone_snapshot=p_recipient OR (p_preview.id IS NOT NULL AND recipient_phone_snapshot IS NULL))
      AND status=(CASE WHEN p_begin THEN 'sending' ELSE 'pending' END) FOR UPDATE NOWAIT;
  IF NOT FOUND OR EXISTS (SELECT 1 FROM public.broadcast_recipients rr WHERE rr.broadcast_id=b.id AND rr.id<>r.id)
    THEN RETURN false; END IF;
+ IF p_preview.id IS NOT NULL THEN r.recipient_phone_snapshot:=p_recipient; END IF;
  SELECT * INTO m FROM public.message_templates
    WHERE id=v_grant.template_id AND account_id=p_account_id AND name=b.template_name AND language=b.template_language
    AND (header_type IS NULL OR header_type='text')
@@ -221,6 +231,7 @@ BEGIN
    OR v_grant.confirmed_at>v_now OR least(v_policy.expires_at,v_consent.expires_at,v_grant.expires_at)<=v_now
    THEN RETURN false; END IF;
 
+ IF p_preview.id IS NOT NULL THEN RETURN true; END IF;
  IF p_begin THEN
    UPDATE wacrm_internal.reviewed_campaign_attempts_v1 SET consumed_at=v_now
      WHERE grant_id=v_grant.id AND attempt_key=p_attempt_key AND consumed_at IS NULL
@@ -256,7 +267,7 @@ $f$;
 
 REVOKE ALL ON FUNCTION wacrm_internal.reviewed_campaign_identity_digest_v1(uuid,uuid,text,uuid,uuid,text),
  wacrm_internal.reviewed_campaign_revision_digest_v1(public.broadcasts,public.broadcast_recipients,public.message_templates),
- wacrm_internal.reviewed_campaign_attempt_locked_v1(boolean,text,uuid,uuid,uuid,text,text,text,text)
+ wacrm_internal.reviewed_campaign_attempt_locked_v1(boolean,text,uuid,uuid,uuid,text,text,text,text,wacrm_internal.reviewed_campaign_grants_v1)
  FROM PUBLIC,anon,authenticated,service_role;
 REVOKE ALL ON FUNCTION public.reserve_reviewed_campaign_outbound_attempt_v1(text,uuid,uuid,uuid,text,text,text,text),
  public.begin_reviewed_campaign_outbound_attempt_v1(text,uuid,uuid,uuid,text,text,text,text)

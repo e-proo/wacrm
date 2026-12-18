@@ -1,7 +1,8 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { OPENWA_TEST_POLICY_V2 } from './test-operational-policy'
+import { bindReviewedAutomatedOutboundFence, bindReviewedManualOutboundFence } from '../../outbound-policy-review-mode'
+import { OPENWA_TEST_POLICY_V2, OPENWA_TEST_POLICY_V4 } from './test-operational-policy'
 import { openWAPolicyTextDigest } from './approved-policy-catalog'
 import { resolveOpenWATransport } from './adapter'
 import { resolveOpenWAClient } from './credentials'
@@ -26,12 +27,16 @@ type SetupOpts = {
   suspendAfterPreflight?: boolean
   pausedAtGuard?: boolean
   v2?: boolean
+  v4?: boolean
+  grantAvailable?: boolean
   pilotEnabled?: boolean
   capReached?: boolean
 }
 function setup(options: SetupOpts = {}) {
-  const version = options.v2 ? OPENWA_TEST_POLICY_V2.version : VERSION
-  const digest = options.v2 ? openWAPolicyTextDigest(OPENWA_TEST_POLICY_V2) : DIGEST
+  const terms = options.v4 ? OPENWA_TEST_POLICY_V4 : options.v2 ? OPENWA_TEST_POLICY_V2 : null
+  const version = terms?.version ?? VERSION
+  const digest = terms ? openWAPolicyTextDigest(terms) : DIGEST
+  const consumedAttempts = new Set<string>()
   const sendText = vi.fn(async () => ({ providerMessageId: 'native-123', raw: { accepted: true } }))
   const sendMedia = vi.fn(async () => ({ providerMessageId: 'native-image', raw: { accepted: true } }))
   vi.mocked(resolveOpenWAClient).mockResolvedValue({
@@ -45,6 +50,12 @@ function setup(options: SetupOpts = {}) {
       if (name === 'check_openwa_pilot_admission') return { data: { allowed: false, reason: 'not_allowlisted' }, error: null }
       if (name === 'reserve_openwa_guardrail_send') {
         return { data: { allowed: !options.capReached, reason: options.capReached ? 'daily_cap' : null, wait_ms: 0 }, error: null }
+      }
+      if (name.startsWith('begin_reviewed_')) {
+        const key = String(_args?.p_attempt_key)
+        if (options.grantAvailable !== true || consumedAttempts.has(key)) return { data: false, error: null }
+        consumedAttempts.add(key)
+        return { data: true, error: null }
       }
       if (name === 'record_openwa_guardrail_outcome') {
         return { data: null, error: null }
@@ -284,5 +295,82 @@ describe('W07-04 actual guarded adapter entry and last-chance provider-bound adm
     })
     expect(t.sendText).not.toHaveBeenCalled()
     expect(t.rpc).not.toHaveBeenCalled()
+  })
+})
+
+describe('W07 V4: exact reviewed authority at the actual OpenWA adapter', () => {
+  const testURL = 'https://lsfrjqeqranzicjdupxt.supabase.co'
+  const automatedCases = [
+    ['agent', 'agent', 'agent'],
+    ['scheduled', 'agent', 'scheduled'],
+    ['automation', 'automation', 'automation'],
+    ['broadcast', 'broadcast', 'campaign'],
+    ['campaign', 'broadcast', 'campaign'],
+    ['api', 'api', 'api'],
+  ] as const
+  beforeEach(() => {
+    vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', testURL)
+    vi.stubEnv('WACRM_OUTBOUND_POLICY_REVIEW', 'true')
+  })
+
+  it.each(automatedCases)('validates and consumes %s via its own exact RPC before fake provider I/O', async (path, workload, rpcPath) => {
+    const t = setup({v4: true, pilotEnabled: false, grantAvailable: true})
+    const raw = await resolveOpenWATransport(t.db, ACCOUNT, CONNECTION)
+    const transport = new GuardedOpenWATransport(t.db, raw.transport)
+    const wire = request(workload)
+    const bind = () => ({
+      ...wire,
+      beforeProviderDispatch: bindReviewedAutomatedOutboundFence(t.db, path, 'openwa', wire, EVENT),
+    })
+
+    await expect(transport.send(wire)).rejects.toMatchObject({providerDispatchAttempted: false})
+    expect(t.rpc).not.toHaveBeenCalled()
+    expect(t.sendText).not.toHaveBeenCalled()
+
+    await expect(transport.send(bind())).resolves.toMatchObject({providerMessageId: 'native-123'})
+    expect(t.rpc).toHaveBeenCalledWith(`begin_reviewed_${rpcPath}_outbound_attempt_v1`, expect.objectContaining({
+      p_path: path, p_approval_id: EVENT, p_account_id: ACCOUNT, p_connection_id: CONNECTION,
+      p_provider: 'openwa', p_recipient: wire.recipient, p_attempt_key: wire.idempotencyKey,
+      p_payload_digest: expect.stringMatching(/^[a-f0-9]{64}$/),
+    }))
+    // A fresh closure is not fresh authority. The fake DB models the durable
+    // finalizer refusing the already-consumed exact attempt.
+    await expect(transport.send(bind())).rejects.toMatchObject({providerDispatchAttempted: false})
+    expect(t.sendText).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not fall back to V2 or legacy when review is switched off', async () => {
+    vi.stubEnv('WACRM_OUTBOUND_POLICY_REVIEW', '')
+    const t = setup({v4: true, pilotEnabled: false})
+    const raw = await resolveOpenWATransport(t.db, ACCOUNT, CONNECTION)
+    await expect(new GuardedOpenWATransport(t.db, raw.transport).send(request('manual')))
+      .rejects.toMatchObject({denialReason: 'operational_test_exact_review_required'})
+    expect(t.rpc).not.toHaveBeenCalled()
+    expect(t.sendText).not.toHaveBeenCalled()
+  })
+
+  it('continues to enforce the route checks for manual sends without a second Pilot list', async () => {
+    const t = setup({v4: true, pilotEnabled: false})
+    const raw = await resolveOpenWATransport(t.db, ACCOUNT, CONNECTION)
+    const transport = new GuardedOpenWATransport(t.db, raw.transport)
+    const wire = request('manual')
+    const verify = vi.fn(async () => {})
+    await expect(transport.send({
+      ...wire, beforeProviderDispatch: bindReviewedManualOutboundFence('openwa', wire, verify),
+    })).resolves.toMatchObject({providerMessageId: 'native-123'})
+    expect(verify).toHaveBeenCalledOnce()
+    expect(t.sendText).toHaveBeenCalledOnce()
+    expect(t.rpc.mock.calls.map(([name]) => name)).toEqual(['reserve_openwa_guardrail_send', 'record_openwa_guardrail_outcome'])
+  })
+
+  it('does not send when owner consent is withdrawn after capacity reservation', async () => {
+    const t = setup({v4: true, pilotEnabled: false, grantAvailable: true, revokeAfterPreflight: true})
+    const raw = await resolveOpenWATransport(t.db, ACCOUNT, CONNECTION)
+    const wire = request('agent')
+    await expect(new GuardedOpenWATransport(t.db, raw.transport).send({
+      ...wire, beforeProviderDispatch: bindReviewedAutomatedOutboundFence(t.db, 'agent', 'openwa', wire, EVENT),
+    })).rejects.toMatchObject({denialReason: 'operational_consent_required'})
+    expect(t.rpc.mock.calls.map(([name]) => name)).toEqual(['reserve_openwa_guardrail_send'])
+    expect(t.sendText).not.toHaveBeenCalled()
   })
 })

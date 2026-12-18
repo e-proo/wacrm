@@ -15,7 +15,9 @@ DECLARE
  cv uuid:=current_setting('sof103.conversation_a')::uuid;
  conn uuid:=current_setting('sof103.conn_a')::uuid;
  key_id uuid:=gen_random_uuid();
- grant_id uuid:=gen_random_uuid();
+ grant_id uuid;
+ approved jsonb;
+ viewer uuid:=current_setting('sof103.viewer_a')::uuid;
  consent_id uuid:=gen_random_uuid();
  work_time timestamptz:=clock_timestamp();
  payload text:=E'Fixture عربي "نص"\nline 2';
@@ -29,6 +31,8 @@ BEGIN
  IF payload_digest <> '8620d9bae74b3a77b5002eb9b518aece8911c4662ec893dac9d95f745d42e596' THEN RAISE EXCEPTION 'SQL/JavaScript digests differ'; END IF;
  IF has_function_privilege('authenticated','public.inspect_reviewed_api_outbound_attempt_v1(uuid,uuid,text,text,text)','EXECUTE') OR
     has_function_privilege('anon','public.begin_reviewed_api_outbound_attempt_v1(text,uuid,uuid,uuid,text,text,text,text)','EXECUTE') OR
+    has_function_privilege('authenticated','public.approve_reviewed_api_text_v1(uuid,uuid,uuid,uuid,uuid,text,text,text)','EXECUTE') OR
+    has_function_privilege('anon','public.approve_reviewed_api_text_v1(uuid,uuid,uuid,uuid,uuid,text,text,text)','EXECUTE') OR
     has_table_privilege('service_role','wacrm_internal.reviewed_api_text_grants_v1','INSERT')
  THEN RAISE EXCEPTION 'reviewed API proof writable by an untrusted role'; END IF;
 
@@ -45,17 +49,28 @@ BEGIN
   IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'synthetic W07 activation failed'; END IF;
  RESET ROLE;
 
- -- Only the privileged fixture supplies synthetic independent consent.
- -- This SQL exercises dispatch admission but does not provision real grants.
+ SET LOCAL ROLE service_role;
+ IF public.approve_reviewed_api_text_v1(a,actor,key_id,cv,conn,'+12025550101','synthetic',payload_digest) IS NOT NULL
+ THEN RAISE EXCEPTION 'approval without independent consent accepted'; END IF;
+ RESET ROLE;
+ -- Only the privileged rollback fixture supplies synthetic independent consent.
+ -- The owner approval below uses the same restricted RPC as the application.
  INSERT INTO wacrm_internal.reviewed_api_text_consents_v1
  (id,account_id,contact_id,connection_id,e164,purpose,evidence_ref,verified_at,expires_at)
  VALUES(consent_id,a,c,conn,'+12025550101','api_text_once',gen_random_uuid(),work_time,work_time+interval '10 minutes');
- INSERT INTO wacrm_internal.reviewed_api_text_grants_v1
- (id,account_id,owner_id,api_key_id,contact_id,conversation_id,connection_id,session_snapshot,instance_snapshot,
-  consent_id,attempt_key,e164,policy_digest,payload_digest,approved_at,expires_at)
- VALUES(grant_id,a,actor,key_id,c,cv,conn,'sof103-ci-a','synthetic-api-instance',
-  consent_id,attempt_key,'+12025550101',policy_digest,payload_digest,clock_timestamp(),work_time+interval '10 minutes');
  SET LOCAL ROLE service_role;
+ IF public.approve_reviewed_api_text_v1(a,viewer,key_id,cv,conn,'+12025550101','synthetic',payload_digest) IS NOT NULL OR
+    public.approve_reviewed_api_text_v1(b,actor,key_id,cv,conn,'+12025550101','synthetic',payload_digest) IS NOT NULL OR
+    public.approve_reviewed_api_text_v1(a,actor,key_id,cv,conn,'+12025550102','synthetic',payload_digest) IS NOT NULL
+ THEN RAISE EXCEPTION 'foreign or non-owner approval accepted'; END IF;
+ approved:=public.approve_reviewed_api_text_v1(a,actor,key_id,cv,conn,'+12025550101','synthetic',payload_digest);
+ IF approved->>'approved' IS DISTINCT FROM 'true' OR
+    public.approve_reviewed_api_text_v1(a,actor,key_id,cv,conn,'+12025550101','synthetic',payload_digest) IS DISTINCT FROM approved OR
+    public.approve_reviewed_api_text_v1(a,actor,key_id,cv,conn,'+12025550101','synthetic',repeat('8',64)) IS NOT NULL OR
+    public.approve_reviewed_api_text_v1(a,actor,key_id,cv,conn,'+12025550101','different',payload_digest) IS NOT NULL
+ THEN RAISE EXCEPTION 'approval idempotency, digest, or one-consent limit failed'; END IF;
+ grant_id:=(public.inspect_reviewed_api_outbound_attempt_v1(a,key_id,attempt_key,'+12025550101',payload_digest)->>'approvalId')::uuid;
+ IF grant_id IS NULL THEN RAISE EXCEPTION 'owner approval did not create exact grant'; END IF;
  IF (public.inspect_reviewed_api_outbound_attempt_v1(a,key_id,attempt_key,'+12025550101',payload_digest)->>'approvalId')::uuid
    IS DISTINCT FROM grant_id THEN RAISE EXCEPTION 'exact grant lookup failed'; END IF;
  IF public.inspect_reviewed_api_outbound_attempt_v1(b,key_id,attempt_key,'+12025550101',payload_digest) IS NOT NULL OR
@@ -97,6 +112,7 @@ BEGIN
   IS DISTINCT FROM true THEN RAISE EXCEPTION 'fresh exact API attempt not admitted'; END IF;
  IF public.begin_reviewed_api_outbound_attempt_v1('api',grant_id,a,conn,'openwa','12025550101@c.us',attempt_key,payload_digest)
  OR public.inspect_reviewed_api_outbound_attempt_v1(a,key_id,attempt_key,'+12025550101',payload_digest) IS NOT NULL
+ OR public.approve_reviewed_api_text_v1(a,actor,key_id,cv,conn,'+12025550101','synthetic',payload_digest) IS NOT NULL
  THEN RAISE EXCEPTION 'API attempt was allowed twice'; END IF;
  RESET ROLE;
 

@@ -6,6 +6,7 @@ BEGIN;
 \ir ../sof-115/ingress-evidence-candidate.sql
 \ir ../sof-115/outreach-release-candidate.sql
 \ir campaign-exact-attempt-candidate.sql
+\ir campaign-owner-confirmation-candidate.sql
 
 DO $smoke$
 DECLARE
@@ -20,8 +21,14 @@ DECLARE
  simulated_dispatches integer:=0;
  rpc1 text:='public.reserve_reviewed_campaign_outbound_attempt_v1(text,uuid,uuid,uuid,text,text,text,text)';
  rpc2 text:='public.begin_reviewed_campaign_outbound_attempt_v1(text,uuid,uuid,uuid,text,text,text,text)';
+ rpc3 text:='public.review_bounded_openwa_campaign_v1(uuid,uuid,uuid,text,text)';
+ rpc4 text:='public.inspect_owner_openwa_campaign_dispatch_v1(uuid,uuid,uuid,uuid)';
 BEGIN
- IF has_function_privilege('anon',rpc1,'EXECUTE') OR has_function_privilege('authenticated',rpc1,'EXECUTE')
+ IF has_function_privilege('anon',rpc3,'EXECUTE') OR has_function_privilege('authenticated',rpc3,'EXECUTE')
+    OR NOT has_function_privilege('service_role',rpc3,'EXECUTE')
+    OR has_function_privilege('anon',rpc4,'EXECUTE') OR has_function_privilege('authenticated',rpc4,'EXECUTE')
+    OR NOT has_function_privilege('service_role',rpc4,'EXECUTE')
+    OR has_function_privilege('anon',rpc1,'EXECUTE') OR has_function_privilege('authenticated',rpc1,'EXECUTE')
     OR has_function_privilege('anon',rpc2,'EXECUTE') OR has_function_privilege('authenticated',rpc2,'EXECUTE')
     OR NOT has_function_privilege('service_role',rpc1,'EXECUTE') OR NOT has_function_privilege('service_role',rpc2,'EXECUTE')
     OR has_table_privilege('service_role','wacrm_internal.reviewed_campaign_grants_v1','INSERT')
@@ -137,6 +144,7 @@ DECLARE
  policy2 text:=repeat('2',64); policy4 text:=repeat('4',64); scope_hash text:=repeat('5',64); payload_hash text:=repeat('6',64);
  accepted2 uuid:=pg_catalog.gen_random_uuid(); accepted4 uuid:=pg_catalog.gen_random_uuid();
  ts timestamptz:=pg_catalog.clock_timestamp(); approved uuid; proof uuid; permit uuid; k text;
+ pre jsonb; conf jsonb; repeated jsonb;
  b public.broadcasts%ROWTYPE; r public.broadcast_recipients%ROWTYPE; m public.message_templates%ROWTYPE;
 BEGIN
  UPDATE public.whatsapp_openwa_policy_versions SET is_current=false WHERE is_current;
@@ -173,6 +181,7 @@ BEGIN
    RETURNING id INTO permit;
  SET LOCAL ROLE service_role;
  IF public.reserve_reviewed_campaign_outbound_attempt_v1('broadcast',permit,a,conn,'openwa',wire,k,payload_hash)
+   OR public.review_bounded_openwa_campaign_v1(a,own,b.id,'broadcast',NULL)->>'code' IS DISTINCT FROM 'campaign_not_eligible'
    THEN RAISE EXCEPTION 'Manual-only policy permitted OpenWA broadcast with Pilot disabled'; END IF;
  RESET ROLE;
  UPDATE public.whatsapp_openwa_policy_versions SET is_current=false WHERE version=v2;
@@ -184,9 +193,47 @@ BEGIN
  INSERT INTO public.whatsapp_openwa_activation_audit(account_id,connection_id,actor_id,request_id,previous_status,new_status,consent_event_id,prior_revision,revision,recorded_at)
    VALUES(a,conn,own,gen_random_uuid(),'enabled','enabled',accepted4,1,2,ts);
  UPDATE wacrm_internal.reviewed_campaign_policy_v1 SET w07_policy_digest=policy4 WHERE id=approved;
+ DELETE FROM wacrm_internal.reviewed_campaign_grants_v1 WHERE id=permit;
+ UPDATE public.broadcast_recipients SET recipient_phone_snapshot=NULL WHERE id=r.id;
  SET LOCAL ROLE service_role;
+ IF public.review_bounded_openwa_campaign_v1(a,gen_random_uuid(),b.id,'broadcast',NULL)->>'code' IS DISTINCT FROM 'owner_required'
+   THEN RAISE EXCEPTION 'Foreign actor obtained a bounded campaign preview'; END IF;
+ pre:=public.review_bounded_openwa_campaign_v1(a,own,b.id,'broadcast',NULL);
+ IF pre->>'previewFingerprint' IS NULL OR pre->>'bodyText' IS DISTINCT FROM m.body_text OR pre->>'recipient' IS DISTINCT FROM wire
+   THEN RAISE EXCEPTION 'Fresh OpenWA draft did not preview under matching V4: %',pre->>'code'; END IF;
+ IF public.review_bounded_openwa_campaign_v1(a,own,b.id,'broadcast',repeat('f',64))->>'code' IS DISTINCT FROM 'review_changed'
+   THEN RAISE EXCEPTION 'Arbitrary preview fingerprint confirmed'; END IF;
+ RESET ROLE;
+ IF EXISTS(SELECT 1 FROM wacrm_internal.reviewed_campaign_grants_v1 WHERE broadcast_id=b.id)
+   OR (SELECT recipient_phone_snapshot FROM public.broadcast_recipients WHERE id=r.id) IS NOT NULL
+   THEN RAISE EXCEPTION 'Preview modified campaign rows'; END IF;
+ UPDATE wacrm_internal.reviewed_campaign_recipient_consent_v1 SET revoked_at=pg_catalog.clock_timestamp() WHERE id=proof;
+ SET LOCAL ROLE service_role;
+ IF public.review_bounded_openwa_campaign_v1(a,own,b.id,'broadcast',pre->>'previewFingerprint')->>'code'
+   IS DISTINCT FROM 'campaign_not_eligible' THEN RAISE EXCEPTION 'Revoked consent could still be confirmed'; END IF;
+ RESET ROLE;
+ UPDATE wacrm_internal.reviewed_campaign_recipient_consent_v1 SET revoked_at=NULL WHERE id=proof;
+ SET LOCAL ROLE service_role;
+ conf:=public.review_bounded_openwa_campaign_v1(a,own,b.id,'broadcast',pre->>'previewFingerprint');
+ repeated:=public.review_bounded_openwa_campaign_v1(a,own,b.id,'broadcast',pre->>'previewFingerprint');
+ IF conf->>'recorded' IS DISTINCT FROM 'true' OR conf IS DISTINCT FROM repeated
+   THEN RAISE EXCEPTION 'Owner did not record a single expiring approval: %',conf->>'code'; END IF;
+ permit:=(conf->>'grantId')::uuid;
+ payload_hash:=pre->>'payloadDigest';
+ RESET ROLE;
+ IF (SELECT recipient_phone_snapshot FROM public.broadcast_recipients WHERE id=r.id) IS DISTINCT FROM wire
+   OR (SELECT status FROM public.broadcast_recipients WHERE id=r.id) IS DISTINCT FROM 'pending'
+   OR EXISTS(SELECT 1 FROM wacrm_internal.reviewed_campaign_attempts_v1 WHERE grant_id=permit)
+   THEN RAISE EXCEPTION 'Owner approval did not only freeze the recipient'; END IF;
+ SET LOCAL ROLE service_role;
+ IF public.inspect_owner_openwa_campaign_dispatch_v1(a,gen_random_uuid(),b.id,permit)->>'code'
+     IS DISTINCT FROM 'campaign_not_eligible'
+   OR public.inspect_owner_openwa_campaign_dispatch_v1(a,own,b.id,permit)->>'payloadDigest' IS DISTINCT FROM payload_hash
+   THEN RAISE EXCEPTION 'Dispatch lookup was not confined to the exact grant and owner'; END IF;
  IF NOT public.reserve_reviewed_campaign_outbound_attempt_v1('broadcast',permit,a,conn,'openwa',wire,k,payload_hash)
    THEN RAISE EXCEPTION 'Exact OpenWA fixture did not reserve under matching V4'; END IF;
+ IF public.inspect_owner_openwa_campaign_dispatch_v1(a,own,b.id,permit)->>'code'
+   IS DISTINCT FROM 'campaign_not_eligible' THEN RAISE EXCEPTION 'In-progress attempt became re-admissible'; END IF;
  RESET ROLE;
  UPDATE public.whatsapp_connection_guardrails SET pilot_enabled=true WHERE connection_id=conn;
  SET LOCAL ROLE service_role;
