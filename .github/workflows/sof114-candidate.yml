@@ -4,6 +4,7 @@ on:
     branches: [refactor/service-platform-v2]
     paths:
       - 'plans/outbound-policy/**'
+      - 'supabase/ci/outbound-automation-*.sql'
       - 'plans/sof-115/task-final-fence-smoke.sh'
       - '.github/workflows/sof114-candidate.yml'
   pull_request:
