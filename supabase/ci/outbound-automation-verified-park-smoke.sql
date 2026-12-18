@@ -8,7 +8,7 @@ BEGIN;
 DO $test$
 DECLARE u uuid:=gen_random_uuid(); a uuid; c uuid; p uuid; w uuid; sd timestamptz; cv timestamptz;
  r uuid:=gen_random_uuid(); tok uuid:=gen_random_uuid(); at_source timestamptz;
- n uuid; wire jsonb; log_id uuid; event_key text:='synthetic-automation-park';
+ n uuid; wire jsonb; v_parked_log_id uuid; event_key text:='synthetic-automation-park';
  native text:='false_15550000247@c.us_3EB0ABCE';
 BEGIN
  INSERT INTO auth.users(id,email,raw_user_meta_data)
@@ -43,17 +43,17 @@ BEGIN
  IF public.park_reviewed_automation_openwa_occurrence_v1(gen_random_uuid(),r,n) IS NOT NULL
  OR public.park_reviewed_automation_openwa_occurrence_v1(a,r,gen_random_uuid()) IS NOT NULL
  THEN RAISE EXCEPTION 'Foreign or nonexistent source parked'; END IF;
- log_id:=public.park_reviewed_automation_openwa_occurrence_v1(a,r,n);
- IF log_id IS NULL OR public.park_reviewed_automation_openwa_occurrence_v1(a,r,n) IS DISTINCT FROM log_id
+ v_parked_log_id:=public.park_reviewed_automation_openwa_occurrence_v1(a,r,n);
+ IF v_parked_log_id IS NULL OR public.park_reviewed_automation_openwa_occurrence_v1(a,r,n) IS DISTINCT FROM v_parked_log_id
  THEN RAISE EXCEPTION 'Exact source was not parked idempotently'; END IF;
- IF public.load_reviewed_automation_text_resume_v1(a,u,log_id) IS NOT NULL
+ IF public.load_reviewed_automation_text_resume_v1(a,u,v_parked_log_id) IS NOT NULL
  THEN RAISE EXCEPTION 'Parking granted a send'; END IF;
  RESET ROLE;
- IF NOT EXISTS(SELECT 1 FROM public.automation_logs l WHERE l.id=log_id AND l.created_at=at_source
+ IF NOT EXISTS(SELECT 1 FROM public.automation_logs l WHERE l.id=v_parked_log_id AND l.created_at=at_source
      AND l.status='failed' AND l.steps_executed='[]'::jsonb AND l.error_message IS NULL)
  OR (SELECT count(*) FROM public.automation_logs WHERE automation_id=r)<>1
  OR NOT EXISTS(SELECT 1 FROM wacrm_internal.reviewed_automation_text_occurrences_v1 o
-   WHERE o.log_id=log_id AND o.source_message_id=n AND o.source_connection_id=w
+   WHERE o.log_id=v_parked_log_id AND o.source_message_id=n AND o.source_connection_id=w
     AND o.source_conversation_id=c AND o.original_work_at=at_source)
  OR EXISTS(SELECT 1 FROM wacrm_internal.reviewed_automation_text_grants_v1)
  OR EXISTS(SELECT 1 FROM wacrm_internal.reviewed_automation_text_attempts_v1)
