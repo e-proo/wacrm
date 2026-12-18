@@ -1,0 +1,391 @@
+name: SOF-114 isolated candidate verification
+on:
+  push:
+    branches: [refactor/service-platform-v2]
+    paths:
+      - 'plans/outbound-policy/**'
+      - 'supabase/ci/outbound-automation-*.sql'
+      - 'plans/sof-115/task-final-fence-smoke.sh'
+      - '.github/workflows/sof114-candidate.yml'
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
+    branches: [refactor/service-platform-v2, review/ops-simple-consent-task-integration]
+    paths:
+      - 'plans/sof-115/**'
+      - 'plans/sof-114/**'
+      - 'plans/sof-109/**'
+      - 'supabase/migrations/25[1-5]_sof109_*.sql'
+      - 'src/lib/ai/runtime/recovery*.ts'
+      - 'src/lib/ai/runtime/inbound-run-claim*.ts'
+      - 'src/lib/ai/runtime/runtime-budget*.ts'
+      - 'src/lib/ai/runtime/agent-loop*.ts'
+      - 'src/lib/ai/runtime/execution.ts'
+      - 'src/lib/ai/tasks/outbound-*.ts'
+      - 'src/lib/ai/runtime/worker.ts'
+      - 'src/lib/ai/runtime/dispatch.ts'
+      - 'plans/sof-113/**'
+      - 'src/app/api/ai/runtime-policy/**'
+      - 'src/app/api/agent-tasks/outreach-suppression/**'
+      - 'src/app/api/agent-tasks/preflight/**'
+      - 'src/app/api/agent-tasks/submission/**'
+      - 'src/lib/ai/tasks/task-draft-workspace*.ts'
+      - 'src/lib/ai/tasks/submission-outcome*.ts'
+      - 'src/lib/ai/tasks/task-inbox-route*.ts'
+      - 'src/lib/ai/tasks/outbound-message-connection*.ts'
+      - 'src/app/api/agent-tasks/**/progress/**'
+      - 'src/app/api/agent-tasks/triggers/**'
+      - 'src/lib/ai/tasks/coverage-preflight*.ts'
+      - 'src/lib/ai/runtime/runtime-policy-patch.ts'
+      - 'scripts/sof114-inventory.sh'
+      - 'tests/runtime-policy-patch.test.mjs'
+      - '.github/workflows/sof114-candidate.yml'
+      - '.github/actions/download-exact-artifact/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: sof114-candidate-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  no-send:
+    name: Disposable PostgreSQL candidate and writer inventory
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - name: Validate candidate shell scripts before database setup
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash -n plans/sof-114/integrated-migration-rehearsal.sh
+          bash -n plans/sof-114/restore-drill.sh
+          bash -n plans/sof-114/integrated-sql-verification.sh
+          bash -n plans/sof-114/disposable-race-cleanup.sh
+          bash -n plans/sof-109/inbox-rpc-benchmark.sh
+          bash -n plans/sof-109/recovery-only-rehearsal.sh
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Isolated parser tests
+        run: node --experimental-strip-types --test tests/runtime-policy-patch.test.mjs
+      - name: Validate pinned A/B/D cutover manifest and fail-closed comparator
+        run: node --test tests/sof114-abd-cutover.test.mjs
+      - name: Capture exact checkout reference inventory
+        run: |
+          bash scripts/sof114-inventory.sh > sof114-inventory.txt
+          wc -l sof114-inventory.txt
+          # File names only: expose a compact exact-checkout application census in job logs.
+          git grep -l -I -E 'ai_runtime_policies|ai_agent_tasks|ai_agent_runs|ai_agent_task_targets|ai_outreach_contact_controls' -- src scripts || test "$?" -eq 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sof114-reference-inventory
+          path: sof114-inventory.txt
+          retention-days: 7
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 2.113.0
+      - name: Isolate checked-in Supabase link metadata (runner only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${GITHUB_ACTIONS:-}" = true
+          test -n "${RUNNER_TEMP:-}" && test -d "$RUNNER_TEMP"
+          # The repository tracks .temp link metadata. Move it out of the
+          # disposable checkout without reading its values or changing Git.
+          if [[ -e supabase/.temp || -L supabase/.temp ]]; then
+            quarantine=$(mktemp -d "$RUNNER_TEMP/sof114-link.XXXXXXXX")
+            mv -- supabase/.temp "$quarantine/"
+            echo 'Checked-in Supabase metadata isolated from CLI workdir'
+          fi
+          test ! -e supabase/.temp/project-ref
+          test ! -e supabase/.temp/linked-project.json
+          test -z "$(git status --porcelain -- supabase/migrations)"
+      - name: Replay existing migrations on disposable runner database
+        run: |
+          set -euo pipefail
+          test ! -e supabase/.temp/project-ref
+          test ! -e supabase/.temp/linked-project.json
+          supabase db start
+          supabase db reset --local --no-seed
+          test ! -e supabase/.temp/project-ref
+          test ! -e supabase/.temp/linked-project.json
+      - name: Verify tracked recovery 251-255 incremental upgrade from 250 and clean replay
+        shell: bash
+        run: bash plans/sof-109/recovery-only-rehearsal.sh
+      - uses: actions/upload-artifact@v4
+        id: recovery_evidence
+        with:
+          name: sof109-recovery-only-REVIEW-ONLY-attempt-${{ github.run_attempt }}
+          path: sof109-recovery-only-review/
+          if-no-files-found: error
+          retention-days: 7
+      - uses: ./.github/actions/download-exact-artifact
+        with:
+          artifact-id: ${{ steps.recovery_evidence.outputs.artifact-id }}
+          path: ${{ runner.temp }}/sof109-recovery-verified-download
+      - name: Verify downloaded tracked recovery evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          diff -r sof109-recovery-only-review "$RUNNER_TEMP/sof109-recovery-verified-download"
+          cmp sof109-recovery-only-review/incremental-catalog.sha sof109-recovery-only-review/clean-catalog.sha
+          for f in "$RUNNER_TEMP/sof109-recovery-verified-download/migrations/"*.sql; do cmp "$f" "supabase/migrations/$(basename "$f")"; done
+      - name: Rehearse synthetic backup restore and A/B/D on separate local database
+        shell: bash
+        run: bash plans/sof-114/restore-drill.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sof114-restore-evidence-SYNTHETIC-ONLY
+          path: sof114-restore-review/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Capture unchanged suppression catalog before A/B/D (loopback only)
+        shell: bash
+        run: bash plans/sof-114/integrated-migration-rehearsal.sh capture-abd-baseline
+      - name: Rehearse SOF-114A migration promotion (disposable loopback only)
+        shell: bash
+        run: bash plans/sof-114/runtime-settings-migration-rehearsal.sh
+      - name: Verify candidate only on loopback PostgreSQL (no hosted database)
+        shell: bash
+        run: |
+          set -euo pipefail
+          db='postgresql://postgres:postgres@127.0.0.1:54322/postgres'
+          bash -n plans/sof-114/runtime-settings-races.sh
+          # A is already applied once by the CLI rehearsal above.
+          psql -X -v ON_ERROR_STOP=1 "$db" -1 -f plans/sof-114/runtime-settings-fixture.sql
+          a=$(psql -X -qAt -v ON_ERROR_STOP=1 "$db" -c "select account_id from public.profiles where user_id='00000000-0000-4000-8000-000000001141'")
+          b=$(psql -X -qAt -v ON_ERROR_STOP=1 "$db" -c "select account_id from public.profiles where user_id='00000000-0000-4000-8000-000000001142'")
+          test -n "$a" && test -n "$b" && test "$a" != "$b"
+          psql -X -v ON_ERROR_STOP=1 "$db" -v account_a="$a" -v account_b="$b" -v admin_a=00000000-0000-4000-8000-000000001141 -v low_role_a=00000000-0000-4000-8000-000000001143 -f plans/sof-114/runtime-settings-smoke.sql
+          psql -X -v ON_ERROR_STOP=1 "$db" -v account_a="$a" -v account_b="$b" -v admin_a=00000000-0000-4000-8000-000000001144 -v low_role_a=00000000-0000-4000-8000-000000001145 -f plans/sof-114/runtime-settings-smoke.sql
+          bash plans/sof-114/runtime-settings-races.sh
+      - name: Preserve baseline legacy Task/Run RLS contract before candidate upgrade
+        run: psql -X -v ON_ERROR_STOP=1 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -f supabase/ci/agent-task-rls-smoke.sql
+      - name: Rehearse independent A/B/D upgrade and clean replay without C (loopback only)
+        shell: bash
+        run: bash plans/sof-114/integrated-migration-rehearsal.sh upgrade-abd
+      - uses: actions/upload-artifact@v4
+        id: abd_evidence
+        with:
+          name: sof114-abd-only-REVIEW-ONLY-attempt-${{ github.run_attempt }}
+          path: sof114-abd-only-review/
+          if-no-files-found: error
+          retention-days: 7
+      - uses: ./.github/actions/download-exact-artifact
+        with:
+          artifact-id: ${{ steps.abd_evidence.outputs.artifact-id }}
+          path: ${{ runner.temp }}/sof114-abd-verified-download
+      - name: Verify downloaded independent A/B/D evidence before C
+        shell: bash
+        run: bash plans/sof-114/integrated-migration-rehearsal.sh verify-abd-artifact "$RUNNER_TEMP/sof114-abd-verified-download"
+      - name: Rehearse full integrated candidate migration upgrade (loopback only)
+        shell: bash
+        run: bash plans/sof-114/integrated-migration-rehearsal.sh upgrade
+      - name: Verify Task and Run state-machine ACL candidate (loopback only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          db='postgresql://postgres:postgres@127.0.0.1:54322/postgres'
+          # The integrated upgrade installed the candidates through the CLI ledger.
+          # The prior step preserved the legacy baseline before that upgrade.
+          psql -X -v ON_ERROR_STOP=1 "$db" -f plans/sof-114/task-run-control-smoke.sql
+          # Existing SQL-only creation and lifecycle regression, rollback fixtures.
+          psql -X -v ON_ERROR_STOP=1 "$db" -c BEGIN -f supabase/ci/agent-task-creation-smoke.sql -c ROLLBACK
+          psql -X -v ON_ERROR_STOP=1 "$db" -c BEGIN -f supabase/ci/agent-task-orchestrator-smoke.sql -c ROLLBACK
+          psql -X -v ON_ERROR_STOP=1 "$db" -c BEGIN -f supabase/ci/agent-target-resolution-smoke.sql -c ROLLBACK
+      - name: Verify monotonic outreach suppression candidate (loopback only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          db='postgresql://postgres:postgres@127.0.0.1:54322/postgres'
+          psql -X -v ON_ERROR_STOP=1 "$db" -f plans/sof-114/outreach-suppression-smoke.sql
+      - name: SOF-115 new-only outreach candidate (rollback only)
+        if: hashFiles('plans/sof-115/outreach-release-smoke.sql') != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          db='postgresql://postgres:postgres@127.0.0.1:54322/postgres'
+          psql -X -v ON_ERROR_STOP=1 "$db" -f plans/sof-115/outreach-release-smoke.sql
+      - name: SOF-115 bounded Task final dispatch veto (rollback only)
+        if: hashFiles('plans/sof-115/task-final-fence-smoke.sh') != ''
+        shell: bash
+        run: bash plans/sof-115/task-final-fence-smoke.sh
+      - name: API exact outbound authorization (disposable PostgreSQL, rollback only)
+        if: hashFiles('plans/outbound-policy/api-text-exact-attempt-smoke.sql') != ''
+        run: psql -X -v ON_ERROR_STOP=1 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -f plans/outbound-policy/api-text-exact-attempt-smoke.sql
+      - name: Automation exact outbound authorization (disposable PostgreSQL, rollback only)
+        if: hashFiles('supabase/ci/outbound-automation-reviewed-attempt-smoke.sql') != ''
+        run: psql -X -v ON_ERROR_STOP=1 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -f supabase/ci/outbound-automation-reviewed-attempt-smoke.sql
+      - name: Verified OpenWA automation occurrence parking (disposable PostgreSQL, rollback only)
+        run: psql -X -v ON_ERROR_STOP=1 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -f supabase/ci/outbound-automation-verified-park-smoke.sql
+      - name: Campaign exact outbound authorization (disposable PostgreSQL, rollback only)
+        if: hashFiles('plans/outbound-policy/campaign-exact-attempt-smoke.sql') != ''
+        run: psql -X -v ON_ERROR_STOP=1 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -f plans/outbound-policy/campaign-exact-attempt-smoke.sql
+      - name: Rehearse combined outbound candidates (loopback, rollback only)
+        if: hashFiles('plans/outbound-policy/automation-verified-occurrence-park-candidate.sql') != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          sql="$(mktemp "$RUNNER_TEMP/outbound-composed.XXXXXX.sql")"
+          trap 'rm -f "$sql"' EXIT
+          cat > "$sql" <<'SQL'
+          BEGIN;
+          SET LOCAL lock_timeout = '5s';
+          SET LOCAL statement_timeout = '60s';
+          CREATE TEMP TABLE prior_functions AS SELECT oid FROM pg_proc;
+          CREATE TEMP TABLE prior_relations AS SELECT oid FROM pg_class;
+          SQL
+          candidates=(
+            plans/sof-115/ingress-evidence-candidate.sql
+            plans/sof-115/outreach-release-candidate.sql
+            plans/sof-115/task-origin-candidate.sql
+            plans/sof-115/task-reserve-claim-candidate.sql
+            plans/sof-115/task-final-fence-candidate.sql
+            plans/outbound-policy/task-text-owner-confirmation-candidate.sql
+            plans/outbound-policy/task-text-final-dispatch-candidate.sql
+            plans/outbound-policy/task-text-exact-claim-candidate.sql
+            plans/outbound-policy/reviewed-task-occurrence-candidate.sql
+            plans/outbound-policy/reviewed-agent-task-text-attempt-candidate.sql
+            plans/outbound-policy/api-text-exact-attempt-candidate.sql
+            plans/outbound-policy/automation-text-exact-attempt-candidate.sql
+            plans/outbound-policy/automation-verified-occurrence-park-candidate.sql
+            plans/outbound-policy/campaign-exact-attempt-candidate.sql
+            plans/outbound-policy/campaign-owner-confirmation-candidate.sql
+          )
+          for f in "${candidates[@]}"; do
+            test -s "$f"
+            if grep -Eiq '^[[:space:]]*(\\|(begin|commit|abort|rollback|start transaction|prepare transaction)[[:space:]]*;)' "$f"; then
+              echo "Unexpected psql or transaction command in $f" >&2
+              exit 1
+            fi
+            printf '\\i %s\n' "$f" >> "$sql"
+          done
+          cat >> "$sql" <<'SQL'
+          DO $check$
+          DECLARE problems text;
+          BEGIN
+            SELECT string_agg(required.name, ', ' ORDER BY required.name) INTO problems
+            FROM unnest(ARRAY[
+              'check_whatsapp_outreach_dispatch_v1', 'begin_reviewed_agent_outbound_attempt_v1',
+              'begin_reviewed_scheduled_outbound_attempt_v1', 'begin_reviewed_api_outbound_attempt_v1',
+              'begin_reviewed_automation_outbound_attempt_v1', 'park_reviewed_automation_openwa_occurrence_v1',
+              'review_bounded_openwa_campaign_v1', 'begin_reviewed_campaign_outbound_attempt_v1'
+            ]) AS required(name)
+            WHERE NOT EXISTS (
+              SELECT 1 FROM pg_proc p
+              WHERE p.pronamespace = 'public'::regnamespace AND p.proname = required.name
+                AND NOT EXISTS (SELECT 1 FROM prior_functions b WHERE b.oid = p.oid)
+            );
+            IF problems IS NOT NULL THEN RAISE EXCEPTION 'Missing outbound endpoint(s): %', problems; END IF;
+
+            SELECT string_agg(p.proname, ', ' ORDER BY p.proname) INTO problems
+            FROM pg_proc p
+            WHERE p.pronamespace IN ('public'::regnamespace, 'wacrm_internal'::regnamespace)
+              AND NOT EXISTS (SELECT 1 FROM prior_functions b WHERE b.oid = p.oid)
+              AND (has_function_privilege('anon', p.oid, 'EXECUTE')
+                OR has_function_privilege('authenticated', p.oid, 'EXECUTE')
+                OR (p.pronamespace = 'public'::regnamespace
+                  AND NOT has_function_privilege('service_role', p.oid, 'EXECUTE')));
+            IF problems IS NOT NULL THEN RAISE EXCEPTION 'Unexpected function ACL: %', problems; END IF;
+
+            SELECT string_agg(c.relname, ', ' ORDER BY c.relname) INTO problems
+            FROM pg_class c
+            WHERE c.relnamespace IN ('public'::regnamespace, 'wacrm_internal'::regnamespace)
+              AND c.relkind IN ('r', 'p')
+              AND NOT EXISTS (SELECT 1 FROM prior_relations b WHERE b.oid = c.oid)
+              AND (NOT c.relrowsecurity
+                OR has_table_privilege('anon', c.oid, 'INSERT,UPDATE,DELETE,TRUNCATE')
+                OR has_table_privilege('authenticated', c.oid, 'INSERT,UPDATE,DELETE,TRUNCATE'));
+            IF problems IS NOT NULL THEN RAISE EXCEPTION 'Unexpected table ACL/RLS: %', problems; END IF;
+          END
+          $check$;
+          SET LOCAL ROLE service_role;
+          DO $check$
+          BEGIN
+            IF public.check_whatsapp_outreach_dispatch_v1(
+                '00000000-0000-0000-0000-000000000000', '00000000-0000-0000-0000-000000000000', now())
+                IS DISTINCT FROM false
+            THEN RAISE EXCEPTION 'Unknown account/contact unexpectedly passed'; END IF;
+          END
+          $check$;
+          RESET ROLE;
+          ROLLBACK;
+          DO $check$
+          BEGIN
+            IF to_regprocedure('public.check_whatsapp_outreach_dispatch_v1(uuid,uuid,timestamptz)') IS NOT NULL
+              OR to_regclass('wacrm_internal.reviewed_automation_text_occurrences_v1') IS NOT NULL
+              OR to_regclass('wacrm_internal.reviewed_campaign_attempts_v1') IS NOT NULL
+            THEN RAISE EXCEPTION 'Outbound candidate objects survived rollback'; END IF;
+          END
+          $check$;
+          SQL
+          psql -X -v ON_ERROR_STOP=1 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -f "$sql"
+      - name: Record synthetic owner approval without activation (rollback only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          db='postgresql://postgres:postgres@127.0.0.1:54322/postgres'
+          psql -X -v ON_ERROR_STOP=1 "$db" -f supabase/ci/sof103-owner-review-candidate-smoke.sql
+      - name: Pinned SOF-103 and SOF-104 SQL integration (loopback only)
+        shell: bash
+        run: bash plans/sof-114/integrated-sql-verification.sh
+      - name: SOF-109 legacy inbound recovery candidate (loopback only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          db='postgresql://postgres:postgres@127.0.0.1:54322/postgres'
+          psql -X -v ON_ERROR_STOP=1 "$db" -f plans/sof-109/inbound-recovery-claim-smoke.sql
+          psql -X -v ON_ERROR_STOP=1 "$db" -f supabase/ci/agent-task-crash-recovery-smoke.sql
+          psql -X -v ON_ERROR_STOP=1 "$db" -f plans/sof-109/atomic-recovery-smoke.sql
+      - name: Clean replay integrated review bundle and verify catalog/behavior
+        shell: bash
+        run: bash plans/sof-114/integrated-migration-rehearsal.sh replay
+      - name: Compare actual Inbox filtered RPC before and after migration 250 (rollback only)
+        shell: bash
+        run: bash plans/sof-109/inbox-rpc-benchmark.sh
+      - uses: actions/upload-artifact@v4
+        id: benchmark_evidence
+        with:
+          name: sof109-inbox-rpc-review-attempt-${{ github.run_attempt }}
+          path: sof109-inbox-rpc-review/
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        id: integrated_evidence
+        with:
+          name: sof114-integrated-migrations-REVIEW-ONLY-attempt-${{ github.run_attempt }}
+          path: sof114-integrated-migration-review/
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sof114-runtime-migration-REVIEW-ONLY
+          path: sof114-migration-review/
+          if-no-files-found: error
+          retention-days: 7
+      - uses: ./.github/actions/download-exact-artifact
+        with:
+          artifact-id: ${{ steps.integrated_evidence.outputs.artifact-id }}
+          path: ${{ runner.temp }}/sof114-verified-download
+      - name: Verify downloaded review migration artifact
+        shell: bash
+        run: bash plans/sof-114/integrated-migration-rehearsal.sh verify-artifact "$RUNNER_TEMP/sof114-verified-download"
+      - uses: ./.github/actions/download-exact-artifact
+        with:
+          artifact-id: ${{ steps.benchmark_evidence.outputs.artifact-id }}
+          path: ${{ runner.temp }}/sof109-verified-download
+      - name: Verify downloaded benchmark evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          diff -r sof109-inbox-rpc-review "$RUNNER_TEMP/sof109-verified-download"
+          grep -Fx "source_commit=$(git rev-parse HEAD)" "$RUNNER_TEMP/sof109-verified-download/manifest.txt"
+          test "$(wc -l < "$RUNNER_TEMP/sof109-verified-download/metrics.csv")" -eq 17
+          test -s "$RUNNER_TEMP/sof109-verified-download/diagnostics.txt"
+      - name: SOF-115 verified Meta and OpenWA ingress (loopback only)
+        if: hashFiles('plans/sof-115/ingress-evidence-smoke.sql') != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          db='postgresql://postgres:postgres@127.0.0.1:54322/postgres'
+          psql -X -v ON_ERROR_STOP=1 "$db" -f plans/sof-115/ingress-evidence-candidate.sql -f plans/sof-115/ingress-evidence-smoke.sql

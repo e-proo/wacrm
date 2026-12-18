@@ -21,6 +21,9 @@ import type {
 import { supabaseAdmin } from './admin-client'
 import { addContactTagIfAbsent } from '@/lib/contacts/tag-write'
 import { MAX_TAG_CHAIN_DEPTH, getTagChainDepth } from '@/lib/contacts/tag-chain'
+import { isOutboundPolicyReviewEnabled, reviewedOutboundPayloadDigest } from '@/lib/whatsapp/outbound-policy-review-mode'
+import { sendMessageToConversation } from '@/lib/whatsapp/send-message'
+import { OpenWAPreDispatchDenied } from '@/lib/whatsapp/transport/openwa/pre-dispatch-denied'
 import { engineSendText, engineSendTemplate, engineSendInteractive } from './meta-send'
 import { validateInteractivePayload } from '@/lib/whatsapp/interactive'
 import { isDeliverableUrl } from '@/lib/webhooks/ssrf'
@@ -54,6 +57,8 @@ export interface DispatchInput {
   triggerType: AutomationTriggerType
   contactId?: string | null
   context?: AutomationContext
+  /** Internal only: a persisted canonical OpenWA source, never request JSON/context. */
+  verifiedOpenWAInboundMessageId?: string
 }
 
 /**
@@ -143,11 +148,12 @@ export async function resumePendingExecution(pending: {
     .from('automations')
     .select('*')
     .eq('id', pending.automation_id)
+    .eq('account_id', pending.account_id)
     .single()
 
   if (error || !automation) {
     console.error('[automations] resume: missing automation', pending.automation_id, error)
-    await markPending(pending.id, 'failed')
+    await markPending(pending.id, pending.account_id, 'failed')
     return
   }
 
@@ -162,10 +168,13 @@ export async function resumePendingExecution(pending: {
       logId: pending.log_id,
       triggerEvent: 'resumed_wait',
     })
-    await markPending(pending.id, 'done')
+    await markPending(pending.id, pending.account_id, 'done')
   } catch (err) {
     console.error('[automations] resume failed:', err)
-    await markPending(pending.id, 'failed')
+    if (err instanceof AutomationOutboundApprovalRequired && pending.parent_step_id) {
+      await finalizeLog(pending.log_id, 'failed', err.message)
+    }
+    await markPending(pending.id, pending.account_id, 'failed')
   }
 }
 
@@ -175,6 +184,17 @@ export async function resumePendingExecution(pending: {
 
 async function executeAutomation(automation: Automation, input: DispatchInput) {
   const db = supabaseAdmin()
+  const sourceMessageId = input.verifiedOpenWAInboundMessageId
+  if (isOutboundPolicyReviewEnabled() && input.triggerType === 'new_message_received' &&
+      sourceMessageId && reviewedAutomationUuid.test(sourceMessageId)) {
+    const parked = await db.rpc('park_reviewed_automation_openwa_occurrence_v1', {
+      p_account_id: automation.account_id, p_rule_id: automation.id, p_source_message_id: sourceMessageId,
+    })
+    // Successful park or canonical replay of a parked occurrence never runs
+    // the rule now. Nothing sent, queued, or granted. Existing non-eligible
+    // rules continue only through their existing review-mode checks.
+    if (!parked.error && typeof parked.data === 'string' && reviewedAutomationUuid.test(parked.data)) return
+  }
 
   const { data: log, error: logErr } = await db
     .from('automation_logs')
@@ -241,6 +261,18 @@ interface ExecuteArgs {
   triggerEvent: string
 }
 
+class AutomationOutboundApprovalRequired extends Error {
+  constructor() {
+    super('AUTOMATION_OUTBOUND_RULE_APPROVAL_REQUIRED')
+  }
+}
+
+class AutomationReviewedOutboundUncertain extends Error {
+  constructor() { super('AUTOMATION_OUTBOUND_RECONCILIATION_REQUIRED') }
+}
+
+const reviewedOutboundSteps = new Set(['send_message', 'send_template', 'send_buttons', 'send_list'])
+
 async function executeStepsFrom(args: ExecuteArgs): Promise<void> {
   const db = supabaseAdmin()
 
@@ -272,6 +304,7 @@ async function executeStepsFrom(args: ExecuteArgs): Promise<void> {
   const results: AutomationLogStepResult[] = []
   let status: 'success' | 'partial' | 'failed' = 'success'
   let errorMessage: string | null = null
+  let outboundReviewDenied: AutomationOutboundApprovalRequired | AutomationReviewedOutboundUncertain | null = null
 
   for (const step of steps as AutomationStep[]) {
     // `wait` is the suspension point: enqueue and stop processing this
@@ -308,12 +341,6 @@ async function executeStepsFrom(args: ExecuteArgs): Promise<void> {
       if (step.step_type === 'condition') {
         const cfg = step.step_config as ConditionStepConfig
         const taken = await evaluateCondition(cfg, args)
-        results.push({
-          step_id: step.id,
-          step_type: 'condition',
-          status: 'success',
-          detail: `branch=${taken ? 'yes' : 'no'}`,
-        })
         // Recurse into the chosen branch at position 0 (children use their
         // own ordering within the branch scope).
         await executeStepsFrom({
@@ -322,6 +349,12 @@ async function executeStepsFrom(args: ExecuteArgs): Promise<void> {
           branch: taken ? 'yes' : 'no',
           startPosition: 0,
           logId: args.logId,
+        })
+        results.push({
+          step_id: step.id,
+          step_type: 'condition',
+          status: 'success',
+          detail: `branch=${taken ? 'yes' : 'no'}`,
         })
         continue
       }
@@ -334,6 +367,7 @@ async function executeStepsFrom(args: ExecuteArgs): Promise<void> {
         detail,
       })
     } catch (err) {
+      if (err instanceof AutomationOutboundApprovalRequired || err instanceof AutomationReviewedOutboundUncertain) outboundReviewDenied = err
       const msg = err instanceof Error ? err.message : String(err)
       results.push({
         step_id: step.id,
@@ -353,10 +387,55 @@ async function executeStepsFrom(args: ExecuteArgs): Promise<void> {
     // Nested branch — just append results; parent scope decides final status.
     await appendResults(args.logId, results, null, errorMessage)
   }
+  // Bubble through nested branches and the wait-resume caller so the denial
+  // cannot be reported as a successful outer execution or completed retry.
+  if (outboundReviewDenied) throw outboundReviewDenied
+}
+
+const reviewedAutomationUuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
+async function sendReviewedAutomationText(step: AutomationStep, args: ExecuteArgs): Promise<string> {
+  // A template approval, Flow state, mutable rule or active trigger is not
+  // an approval for an exact outbound occurrence. The reviewed route
+  // receives all route identifiers from a server lookup, not trigger context.
+  if (step.step_type !== 'send_message' || !args.contactId || !args.logId) {
+    throw new AutomationOutboundApprovalRequired()
+  }
+  const cfg = step.step_config as SendMessageStepConfig
+  const text = typeof cfg.text === 'string' ? interpolate(cfg.text, args) : ''
+  if (!text.trim() || text.length > 4096) throw new AutomationOutboundApprovalRequired()
+  const db = supabaseAdmin()
+  const attemptKey = 'automation:' + args.logId + ':' + step.id
+  const { data, error } = await Promise.resolve(db.rpc('inspect_reviewed_automation_outbound_attempt_v1', {
+    p_account_id: args.automation.account_id, p_rule_id: args.automation.id,
+    p_step_id: step.id, p_log_id: args.logId, p_contact_id: args.contactId, p_attempt_key: attemptKey,
+    p_payload_digest: reviewedOutboundPayloadDigest({ content: { kind: 'text', text } }),
+  })).catch(() => { throw new AutomationOutboundApprovalRequired() })
+  if (error || !data || typeof data !== 'object' || Array.isArray(data)) throw new AutomationOutboundApprovalRequired()
+  const { approvalId, conversationId, connectionId } = data as Record<string, unknown>
+  if (typeof approvalId !== 'string' || !reviewedAutomationUuid.test(approvalId) ||
+      typeof conversationId !== 'string' || !reviewedAutomationUuid.test(conversationId) ||
+      typeof connectionId !== 'string' || !reviewedAutomationUuid.test(connectionId)) throw new AutomationOutboundApprovalRequired()
+  try {
+    const result = await sendMessageToConversation(db, args.automation.account_id, {
+      conversationId, connectionId, expectedContactId: args.contactId, messageType: 'text',
+      contentText: text, idempotencyKey: attemptKey, engineIdempotencyKey: attemptKey,
+      workload: 'automation', senderType: 'bot', pauseActiveFlows: false, preservePreDispatchError: true,
+      reviewedOutbound: { path: 'automation', approvalId },
+    })
+    return `message sent (${result.whatsappMessageId})`
+  } catch (error) {
+    if (error instanceof OpenWAPreDispatchDenied) throw new AutomationOutboundApprovalRequired()
+    throw new AutomationReviewedOutboundUncertain()
+  }
 }
 
 async function runStep(step: AutomationStep, args: ExecuteArgs): Promise<string> {
+  if (isOutboundPolicyReviewEnabled() && reviewedOutboundSteps.has(step.step_type)) {
+    return sendReviewedAutomationText(step, args)
+  }
   const db = supabaseAdmin()
+  // The execution log is the durable event identity. No automated send may use an anonymous retry key.
+  const sendKey = () => { if (!args.logId) throw new Error('AUTOMATION_SEND_LOG_ID_REQUIRED'); return 'automation:' + args.logId + ':' + step.id }
 
   switch (step.step_type) {
     case 'send_message': {
@@ -371,8 +450,9 @@ async function runStep(step: AutomationStep, args: ExecuteArgs): Promise<string>
         conversationId,
         contactId: args.contactId,
         text,
+        engineIdempotencyKey: sendKey(),
       })
-      return `sent via Meta (${whatsapp_message_id})`
+      return `message sent (${whatsapp_message_id})`
     }
 
     case 'send_buttons':
@@ -391,8 +471,9 @@ async function runStep(step: AutomationStep, args: ExecuteArgs): Promise<string>
         conversationId,
         contactId: args.contactId,
         payload,
+        engineIdempotencyKey: sendKey(),
       })
-      return `interactive sent via Meta (${whatsapp_message_id})`
+      return `interactive sent (${whatsapp_message_id})`
     }
 
     case 'send_template': {
@@ -426,6 +507,7 @@ async function runStep(step: AutomationStep, args: ExecuteArgs): Promise<string>
         templateName: cfg.template_name,
         language: cfg.language,
         params,
+        engineIdempotencyKey: sendKey(),
       })
       return `template sent via Meta (${whatsapp_message_id})`
     }
@@ -837,9 +919,11 @@ async function finalizeLog(
     .eq('id', logId)
 }
 
-async function markPending(id: string, status: 'done' | 'failed') {
+async function markPending(id: string, accountId: string, status: 'done' | 'failed') {
   await supabaseAdmin()
     .from('automation_pending_executions')
     .update({ status })
     .eq('id', id)
+    .eq('account_id', accountId)
 }
+

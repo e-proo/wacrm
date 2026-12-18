@@ -1,7 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { NextIntlClientProvider } from 'next-intl';
 import { getLocale, getMessages } from 'next-intl/server';
-import { Inter, Noto_Sans_Arabic } from "next/font/google";
+import localFont from "next/font/local";
 import Script from "next/script";
 import "./globals.css";
 import { ThemeProvider } from "@/hooks/use-theme";
@@ -26,17 +26,23 @@ import {
 } from "@/lib/locale";
 
 // Latin UI font — drives --font-sans-latin. Applied for LTR locales.
-const inter = Inter({
+const inter = localFont({
+  src: "./fonts/inter.woff2",
   variable: "--font-sans-latin",
-  subsets: ["latin"],
+  weight: "100 900",
+  display: "swap",
+  preload: false,
 });
 
 // Arabic UI font — drives --font-sans-arabic. globals.css swaps
 // --font-sans over to this variable when <html dir="rtl">.
-const notoSansArabic = Noto_Sans_Arabic({
+const notoSansArabic = localFont({
+  src: "./fonts/noto-sans-arabic.woff2",
   variable: "--font-sans-arabic",
-  subsets: ["arabic"],
-  weight: ["400", "500", "600", "700"],
+  weight: "100 900",
+  display: "swap",
+  preload: false,
+  adjustFontFallback: false,
 });
 
 export const metadata: Metadata = {

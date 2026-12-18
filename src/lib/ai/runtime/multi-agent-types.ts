@@ -13,6 +13,16 @@ export type Uuid = string
 
 export type AgentPurpose = 'customer_support' | 'admin_operations' | 'custom'
 
+/**
+ * Security posture of an agent identity. V1 keeps runtime planes as
+ * customer/admin, but trust class is deliberately separate from purpose so a
+ * future business-role name cannot silently widen privileges.
+ *
+ * Custom agents are external by default until an explicit persisted trust
+ * assignment exists in a later migration.
+ */
+export type AgentTrustClass = 'external' | 'admin' | 'internal'
+
 export type AgentStatus = 'draft' | 'active' | 'paused' | 'archived'
 
 export type RevisionStatus = 'draft' | 'published' | 'superseded' | 'rejected'
@@ -37,6 +47,8 @@ export type RunStatus =
   | 'skipped'
 
 export type RunPlane = 'admin' | 'customer'
+
+export type AgentRunMode = 'inbound' | 'outbound' | 'simulation'
 
 export type TrustedIdentityStatus =
   | 'pending_verification'
@@ -158,13 +170,19 @@ export interface AiAgentRun {
   id: Uuid
   accountId: AccountId
   conversationId: Uuid
-  inboundMessageId: Uuid
+  inboundMessageId: Uuid | null
   aiAgentId: Uuid
   agentRevisionId: Uuid
   providerConnectionId: Uuid
   routeId: Uuid | null
   routeReason: string | null
   plane: RunPlane
+  runMode: AgentRunMode
+  taskId: Uuid | null
+  taskTargetId: Uuid | null
+  triggerType: string
+  triggerRef: string | null
+  counterpartyRole: string | null
   status: RunStatus
   attemptCount: number
   availableAt: string
@@ -198,6 +216,17 @@ export interface AiAgentRunEvent {
  * `route` decision into an `ai_agent_runs` row + a worker
  * dispatch; a `skip` decision is the documented no-op path.
  */
+export interface TaskReplyRoutingSignal {
+  runId: Uuid
+  taskId: Uuid
+  taskTargetId: Uuid
+  agentId: Uuid
+  revisionId: Uuid
+  providerConnectionId: Uuid
+  counterpartyRole: string
+  correlationMethod: string
+}
+
 export type RoutingDecision =
   | {
       action: 'route'
@@ -207,6 +236,11 @@ export type RoutingDecision =
       providerConnectionId: Uuid
       reason: string
       routeId: Uuid | null
+      /**
+       * Server-generated task-reply provenance. When present the durable run
+       * already exists and must be reused instead of creating a second row.
+       */
+      taskReply?: TaskReplyRoutingSignal
     }
   | { action: 'skip'; reason: string }
 
@@ -221,6 +255,17 @@ export interface RoutingContext {
   hasHumanAssignee: boolean
   /** Account-level features / flags. */
   multiAgentEnabled: boolean
+  /** Concrete WhatsApp connection/inbox id that received the message. */
+  inboxId?: string | null
+  /** Normalized contact tag NAMES (the route editor stores free text). */
+  tags?: ReadonlyArray<string>
+  /** Conservative runtime language signal; null means unknown. */
+  language?: string | null
+  /**
+   * Server-generated signal from durable Agent Task reply correlation.
+   * Trusted-admin and human-takeover gates still outrank this signal.
+   */
+  taskReply?: TaskReplyRoutingSignal | null
 }
 
 export interface RoutingSnapshot {

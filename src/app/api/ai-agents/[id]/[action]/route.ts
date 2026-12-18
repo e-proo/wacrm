@@ -12,7 +12,7 @@
 // ============================================================
 
 import { NextResponse } from 'next/server'
-import { requireRole, toErrorResponse } from '@/lib/auth/account'
+import { requireAgentCapability, toErrorResponse } from '@/lib/auth/account'
 import {
   checkRateLimit,
   rateLimitResponse,
@@ -21,6 +21,7 @@ import {
 import {
   archiveAgent,
   pauseAgent,
+  PauseError,
   PublishError,
   resumeAgent,
 } from '@/lib/ai/runtime/agents-service'
@@ -30,7 +31,7 @@ export async function POST(
   { params }: { params: Promise<{ id: string; action: string }> },
 ) {
   try {
-    const ctx = await requireRole('admin')
+    const ctx = await requireAgentCapability('agents.pause')
 
     const limit = checkRateLimit(
       `admin:aiAgentState:${ctx.userId}`,
@@ -60,7 +61,7 @@ export async function POST(
         return NextResponse.json({ agent })
       }
     } catch (innerErr) {
-      if (innerErr instanceof PublishError) {
+      if (innerErr instanceof PublishError || innerErr instanceof PauseError) {
         return NextResponse.json(
           { error: innerErr.message, code: innerErr.code },
           { status: innerErr.status },

@@ -1,0 +1,499 @@
+{
+  "schemaVersion": 1,
+  "projectRef": "pqirsnfupofhulmewakq",
+  "reviewSource": "bba99f69593c2607b805a1659c85901210a896fb",
+  "ci": {
+    "application": 49053875153,
+    "migrations": 49053875131,
+    "integrated": 49053875138,
+    "job": 150889091033
+  },
+  "artifact": {
+    "id": 16650432464,
+    "sha256": "3d6b584f21f855ed3a68b72bff79229abc67641028a3c6ab9d54bb8090300e02",
+    "expiresAt": "2026-12-20T02:02:33Z"
+  },
+  "baseLedgerCount": 185,
+  "baseLedgerMd5": "8e4650ff2beba02cec2d8fa183f2a664",
+  "maintenancePrefix": [
+    {
+      "name": "247_sof103_w07_dispatch_and_preclaim_finalizer",
+      "version": "20261213010732"
+    },
+    {
+      "name": "248_sof104_atomic_worker_pause_claim_fence",
+      "version": "20261213010821"
+    },
+    {
+      "name": "249_sof109_openwa_intake_recovery_prefilter",
+      "version": "20261213010831"
+    },
+    {
+      "name": "250_sof109_inbox_filtered_directory_reuse",
+      "version": "20261213010841"
+    },
+    {
+      "name": "251_sof109_inbound_recovery_claim_review",
+      "version": "20261213013416"
+    },
+    {
+      "name": "252_sof109_atomic_recovery_review",
+      "version": "20261213013426"
+    },
+    {
+      "name": "253_sof109_inbound_execution_fencing_review",
+      "version": "20261213013435"
+    },
+    {
+      "name": "254_sof109_task_budget_fencing_review",
+      "version": "20261213013445"
+    },
+    {
+      "name": "255_sof109_outbound_run_fencing_review",
+      "version": "20261213013454"
+    }
+  ],
+  "candidates": [
+    {
+      "stage": "A",
+      "name": "256_sof114_runtime_settings_review",
+      "source": "plans/sof-114/runtime-settings-candidate.sql",
+      "gitBlob": "edd31c4a767492b971b92ab4b685de2a3a76c41a",
+      "cliGenerated": "20261213020111_sof114_runtime_settings_review.sql",
+      "surfaces": [
+        "ai_runtime_policies",
+        "profiles"
+      ]
+    },
+    {
+      "stage": "B",
+      "name": "257_sof114_task_run_control_review",
+      "source": "plans/sof-114/task-run-control-candidate.sql",
+      "gitBlob": "f3f97472cff139fa4e75fe9e33d0e12d15156d36",
+      "cliGenerated": "20261213020208_sof114_task_run_control_review.sql",
+      "surfaces": [
+        "ai_agent_tasks",
+        "ai_agent_runs"
+      ]
+    },
+    {
+      "stage": "D",
+      "name": "258_sof114_task_target_control_review",
+      "source": "plans/sof-114/task-target-control-candidate.sql",
+      "gitBlob": "5b0c7167737583a917fe124a21139ce204b1eb22",
+      "cliGenerated": "20261213020209_sof114_task_target_control_review.sql",
+      "surfaces": [
+        "ai_agent_task_targets"
+      ]
+    }
+  ],
+  "aBodyMd5": "473d025154f819d218375511485ee830",
+  "recovery": [
+    {
+      "owner": "postgres",
+      "present": true,
+      "anon_exec": false,
+      "signature": "public.claim_agent_run(uuid,text,integer)",
+      "service_exec": true,
+      "definition_md5": "2018917e82682a3ee7ea2680ba37fef6",
+      "security_definer": true,
+      "authenticated_exec": false
+    },
+    {
+      "owner": "postgres",
+      "present": true,
+      "anon_exec": false,
+      "signature": "public.claim_inbound_agent_run_v1(uuid,uuid,text,integer)",
+      "service_exec": true,
+      "definition_md5": "545fea300e7972e21fc6f93cdf305f1f",
+      "security_definer": false,
+      "authenticated_exec": false
+    },
+    {
+      "owner": "postgres",
+      "present": true,
+      "anon_exec": false,
+      "signature": "public.claim_outbound_agent_run_v1(uuid,uuid,text,integer)",
+      "service_exec": true,
+      "definition_md5": "d3c71f984b445ea8132def57326f3e91",
+      "security_definer": false,
+      "authenticated_exec": false
+    },
+    {
+      "owner": "postgres",
+      "present": true,
+      "anon_exec": false,
+      "signature": "public.complete_agent_task_reply_turn_fenced_v1(uuid,uuid,text,integer,uuid)",
+      "service_exec": true,
+      "definition_md5": "c1849cc1a4477eaf31cd4079ad0c81ad",
+      "security_definer": false,
+      "authenticated_exec": false
+    },
+    {
+      "owner": "postgres",
+      "present": true,
+      "anon_exec": false,
+      "signature": "public.fail_agent_task_outbound_run_fenced_v1(uuid,uuid,text,integer,text,integer)",
+      "service_exec": true,
+      "definition_md5": "43c7524fe24f301f1acf724bebcc11dc",
+      "security_definer": false,
+      "authenticated_exec": false
+    },
+    {
+      "owner": "postgres",
+      "present": true,
+      "anon_exec": false,
+      "signature": "public.finish_inbound_agent_run_v1(uuid,uuid,text,integer,text,text,uuid,integer,integer)",
+      "service_exec": true,
+      "definition_md5": "873aa45d5d1befae5e2258475df4c956",
+      "security_definer": false,
+      "authenticated_exec": false
+    },
+    {
+      "owner": "postgres",
+      "present": true,
+      "anon_exec": false,
+      "signature": "public.is_inbound_agent_run_claim_current_v1(uuid,uuid,text,integer)",
+      "service_exec": true,
+      "definition_md5": "6de06d5eb207be1fa4ebad507b62cd28",
+      "security_definer": false,
+      "authenticated_exec": false
+    },
+    {
+      "owner": "postgres",
+      "present": true,
+      "anon_exec": false,
+      "signature": "public.is_outbound_agent_run_claim_current_v1(uuid,uuid,text,integer)",
+      "service_exec": true,
+      "definition_md5": "4e14881a73cbfbac02c89ad033c72e86",
+      "security_definer": false,
+      "authenticated_exec": false
+    },
+    {
+      "owner": "postgres",
+      "present": true,
+      "anon_exec": false,
+      "signature": "public.record_agent_task_target_outcome_fenced_v1(uuid,uuid,text,integer,text,text)",
+      "service_exec": true,
+      "definition_md5": "9044660588c94a6ae9ba8d3f917d0aa6",
+      "security_definer": false,
+      "authenticated_exec": false
+    },
+    {
+      "owner": "postgres",
+      "present": true,
+      "anon_exec": false,
+      "signature": "public.recover_expired_agent_run_v1(uuid,uuid,integer,text,timestamptz,timestamptz)",
+      "service_exec": true,
+      "definition_md5": "be2cd7f2a1e2677e8051a785293fa1fd",
+      "security_definer": false,
+      "authenticated_exec": false
+    },
+    {
+      "owner": "postgres",
+      "present": true,
+      "anon_exec": false,
+      "signature": "public.release_agent_run_budget_fenced_v1(uuid,uuid,text,integer,text)",
+      "service_exec": true,
+      "definition_md5": "516ca6879ddcc4bcfc34a847636a8028",
+      "security_definer": false,
+      "authenticated_exec": false
+    },
+    {
+      "owner": "postgres",
+      "present": true,
+      "anon_exec": false,
+      "signature": "public.reserve_agent_run_budget_fenced_v1(uuid,uuid,text,integer,text,integer,integer)",
+      "service_exec": true,
+      "definition_md5": "dd6c483a3450c8b28f603fa54b83b6b4",
+      "security_definer": false,
+      "authenticated_exec": false
+    },
+    {
+      "owner": "postgres",
+      "present": true,
+      "anon_exec": false,
+      "signature": "public.reserve_outbound_agent_run_fenced_v1(uuid,uuid,text,integer,text,text,integer,text,text,text,text,jsonb,integer,integer,integer,boolean,text,uuid,uuid,uuid,bytea)",
+      "service_exec": true,
+      "definition_md5": "e5ac194e39a14c87cb766b588b815685",
+      "security_definer": false,
+      "authenticated_exec": false
+    }
+  ],
+  "controlTables": [
+    "ai_runtime_policies",
+    "ai_agent_tasks",
+    "ai_agent_runs",
+    "ai_agent_task_targets",
+    "ai_outreach_contact_controls"
+  ],
+  "dataTables": [
+    "ai_runtime_policies",
+    "ai_agent_tasks",
+    "ai_agent_runs",
+    "ai_agent_task_targets",
+    "ai_outreach_contact_controls",
+    "ai_agent_task_outbound_messages",
+    "ai_agent_task_trigger_firings",
+    "ai_agent_task_worker_control_events"
+  ],
+  "baselineCatalog": [
+    {
+      "name": "ai_agent_runs",
+      "acl_md5": "b11b8cfcb4878f5a112094a72dc25bbf",
+      "rls_md5": "6a4713e255b3520c9fa8c88b1e936c1f"
+    },
+    {
+      "name": "ai_agent_task_targets",
+      "acl_md5": "8e63031f449268a139f55173b7147a04",
+      "rls_md5": "a286879f14f012298e82de85a9a3fc0c"
+    },
+    {
+      "name": "ai_agent_tasks",
+      "acl_md5": "65a320e7b303ca5630759b72ce1d7f5b",
+      "rls_md5": "a4de932c9fe1d8a1d1848eaf6ec423a5"
+    },
+    {
+      "name": "ai_outreach_contact_controls",
+      "acl_md5": "598cdf2dc4c4f44342c4bc55f1da0042",
+      "rls_md5": "c21bdecb80d1bbdddcc762e61aed9826"
+    },
+    {
+      "name": "ai_runtime_policies",
+      "acl_md5": "43e3a7436758f5f3613d790735056de5",
+      "rls_md5": "ef5c45a7599e038e794d578b42adf5ff"
+    },
+    {
+      "name": "profiles",
+      "acl_md5": "63d03f00f90e235bf2ef9a22be19a2a4",
+      "rls_md5": "fb6987e603b199aa9c9d89617f355550"
+    }
+  ],
+  "baselineData": [
+    {
+      "name": "ai_agent_runs",
+      "rows": 231,
+      "data_md5": "6240205a85b7d5048614e1511fbd7945"
+    },
+    {
+      "name": "ai_agent_task_outbound_messages",
+      "rows": 14,
+      "data_md5": "edeb4c295e0b57016c9fb99cf7f0845a"
+    },
+    {
+      "name": "ai_agent_task_targets",
+      "rows": 18,
+      "data_md5": "7a64004dccb8271b03cf962f5f9130a3"
+    },
+    {
+      "name": "ai_agent_task_trigger_firings",
+      "rows": 1,
+      "data_md5": "1d67d74aa39fba777fb335cf22a98a25"
+    },
+    {
+      "name": "ai_agent_task_worker_control_events",
+      "rows": 6,
+      "data_md5": "e8e43137635a95e21cbc3840f5bd4a25"
+    },
+    {
+      "name": "ai_agent_tasks",
+      "rows": 15,
+      "data_md5": "67b6ced87498897140a45a1c44db1cb3"
+    },
+    {
+      "name": "ai_outreach_contact_controls",
+      "rows": 0,
+      "data_md5": "d41d8cd98f00b204e9800998ecf8427e"
+    },
+    {
+      "name": "ai_runtime_policies",
+      "rows": 1,
+      "data_md5": "60738fc9b88772086c10858201dc2b10"
+    }
+  ],
+  "baselineObservedAt": "2026-12-13T02:09:20.157731+00:00",
+  "status": "REVIEW_ONLY_NOT_APPROVED",
+  "baselineTimezone": "UTC",
+  "baselineControlAcl": [
+    {
+      "rls": true,
+      "name": "ai_agent_runs",
+      "present": true,
+      "role_name": "anon",
+      "can_delete": false,
+      "can_insert": false,
+      "can_select": false,
+      "can_update": false,
+      "can_truncate": false
+    },
+    {
+      "rls": true,
+      "name": "ai_agent_runs",
+      "present": true,
+      "role_name": "authenticated",
+      "can_delete": false,
+      "can_insert": false,
+      "can_select": true,
+      "can_update": true,
+      "can_truncate": false
+    },
+    {
+      "rls": true,
+      "name": "ai_agent_runs",
+      "present": true,
+      "role_name": "service_role",
+      "can_delete": true,
+      "can_insert": true,
+      "can_select": true,
+      "can_update": true,
+      "can_truncate": true
+    },
+    {
+      "rls": true,
+      "name": "ai_agent_task_targets",
+      "present": true,
+      "role_name": "anon",
+      "can_delete": false,
+      "can_insert": false,
+      "can_select": false,
+      "can_update": false,
+      "can_truncate": false
+    },
+    {
+      "rls": true,
+      "name": "ai_agent_task_targets",
+      "present": true,
+      "role_name": "authenticated",
+      "can_delete": false,
+      "can_insert": true,
+      "can_select": true,
+      "can_update": true,
+      "can_truncate": false
+    },
+    {
+      "rls": true,
+      "name": "ai_agent_task_targets",
+      "present": true,
+      "role_name": "service_role",
+      "can_delete": true,
+      "can_insert": true,
+      "can_select": true,
+      "can_update": true,
+      "can_truncate": true
+    },
+    {
+      "rls": true,
+      "name": "ai_agent_tasks",
+      "present": true,
+      "role_name": "anon",
+      "can_delete": false,
+      "can_insert": false,
+      "can_select": false,
+      "can_update": false,
+      "can_truncate": false
+    },
+    {
+      "rls": true,
+      "name": "ai_agent_tasks",
+      "present": true,
+      "role_name": "authenticated",
+      "can_delete": false,
+      "can_insert": true,
+      "can_select": true,
+      "can_update": true,
+      "can_truncate": false
+    },
+    {
+      "rls": true,
+      "name": "ai_agent_tasks",
+      "present": true,
+      "role_name": "service_role",
+      "can_delete": true,
+      "can_insert": true,
+      "can_select": true,
+      "can_update": true,
+      "can_truncate": true
+    },
+    {
+      "rls": true,
+      "name": "ai_outreach_contact_controls",
+      "present": true,
+      "role_name": "anon",
+      "can_delete": false,
+      "can_insert": false,
+      "can_select": false,
+      "can_update": false,
+      "can_truncate": false
+    },
+    {
+      "rls": true,
+      "name": "ai_outreach_contact_controls",
+      "present": true,
+      "role_name": "authenticated",
+      "can_delete": true,
+      "can_insert": true,
+      "can_select": true,
+      "can_update": true,
+      "can_truncate": false
+    },
+    {
+      "rls": true,
+      "name": "ai_outreach_contact_controls",
+      "present": true,
+      "role_name": "service_role",
+      "can_delete": true,
+      "can_insert": true,
+      "can_select": true,
+      "can_update": true,
+      "can_truncate": true
+    },
+    {
+      "rls": true,
+      "name": "ai_runtime_policies",
+      "present": true,
+      "role_name": "anon",
+      "can_delete": true,
+      "can_insert": true,
+      "can_select": true,
+      "can_update": true,
+      "can_truncate": true
+    },
+    {
+      "rls": true,
+      "name": "ai_runtime_policies",
+      "present": true,
+      "role_name": "authenticated",
+      "can_delete": true,
+      "can_insert": true,
+      "can_select": true,
+      "can_update": true,
+      "can_truncate": true
+    },
+    {
+      "rls": true,
+      "name": "ai_runtime_policies",
+      "present": true,
+      "role_name": "service_role",
+      "can_delete": true,
+      "can_insert": true,
+      "can_select": true,
+      "can_update": true,
+      "can_truncate": true
+    }
+  ],
+  "baselinePolicies": {
+    "accounts": 1,
+    "policies": 1,
+    "missing_policies": 0,
+    "worker_not_paused": 0,
+    "outbound_not_disabled": 0
+  },
+  "baselineBlockers": {
+    "active_leases": 0,
+    "unsettled_runs": 1,
+    "unsettled_tasks": 0,
+    "unsettled_firings": 0,
+    "unsettled_outbound": 0
+  },
+  "baselineProfileEffectiveMd5": "37ab4bb5b1742643d3f06654625a039a"
+}

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 // Shared, hoisted state the module mocks close over. Reset per test.
 const h = vi.hoisted(() => ({
@@ -11,8 +11,10 @@ const h = vi.hoisted(() => ({
     // returns the row; a replayed delivery conflicts and returns [].
     messageUpsertResult: [{ id: 'msg-1' }] as { id: string }[],
     priorCustomerMsgCount: 0,
+    scopedInbox: false,
     /** Row `lookupInternalIdByMetaId` resolves for a `context.id`. */
     replyContextParent: null as { id: string } | null,
+    replyLookupFilters: [] as Record<string, unknown>[],
     conversation: { id: 'conv-1', unread_count: 0, account_id: 'acc-1' },
     upsertCalls: [] as { row: Record<string, unknown>; options: unknown }[],
     rpcCalls: [] as { name: string; args: Record<string, unknown> }[],
@@ -31,6 +33,8 @@ const h = vi.hoisted(() => ({
     storageUploadError: null as { message: string } | null,
   },
 }))
+
+vi.mock('@/lib/inbox/scoped-ui-gate', () => ({ scopedInboxEnabled: () => h.state.scopedInbox }))
 
 vi.mock('next/server', () => ({
   after: (cb: () => Promise<void> | void) => {
@@ -60,6 +64,50 @@ vi.mock('@supabase/supabase-js', () => ({
                   ],
                   error: null,
                 }),
+            }),
+          }
+        case 'whatsapp_connections':
+          return {
+            select: () => ({
+              eq: () => ({
+                eq: () => ({
+                  maybeSingle: () =>
+                    Promise.resolve({
+                      data: { id: 'meta-connection-1' },
+                      error: null,
+                    }),
+                }),
+              }),
+            }),
+          }
+        case 'trusted_admin_identities':
+          return {
+            select: () => ({
+              eq: () => ({
+                eq: () => ({
+                  eq: () => ({
+                    is: () => Promise.resolve({ data: [], error: null }),
+                  }),
+                }),
+              }),
+            }),
+          }
+        case 'ai_agent_routes':
+          return {
+            select: () => ({
+              eq: () => ({
+                eq: () => ({
+                  eq: () => Promise.resolve({ data: [], error: null }),
+                }),
+              }),
+            }),
+          }
+        case 'ai_agents':
+          return {
+            select: () => ({
+              eq: () => ({
+                in: () => Promise.resolve({ data: [], error: null }),
+              }),
             }),
           }
         case 'conversations':
@@ -112,18 +160,20 @@ vi.mock('@supabase/supabase-js', () => ({
                         }),
                     }),
                   }
-                : // lookupInternalIdByMetaId: select('id').eq().eq().maybeSingle()
-                  {
-                    eq: () => ({
-                      eq: () => ({
-                        maybeSingle: () =>
-                          Promise.resolve({
-                            data: h.state.replyContextParent,
-                            error: null,
-                          }),
-                      }),
-                    }),
-                  },
+                : (() => {
+                    const filters: Record<string, unknown> = {}
+                    const builder = {
+                      eq: (column: string, value: unknown) => { filters[column] = value; return builder },
+                      is: (column: string, value: unknown) => { filters[column] = value; return builder },
+                      maybeSingle: () => {
+                        h.state.replyLookupFilters.push({ ...filters })
+                        const scoped = filters.provider === 'meta_cloud' && filters.connection_id === 'meta-connection-1'
+                          && filters.conversation_id === 'conv-1' && typeof filters.provider_message_id === 'string'
+                        return Promise.resolve({ data: scoped ? h.state.replyContextParent : null, error: null })
+                      },
+                    }
+                    return builder
+                  })(),
             // Idempotent insert: upsert(...).select('id')
             upsert: (row: Record<string, unknown>, options: unknown) => {
               h.state.upsertCalls.push({ row, options })
@@ -142,7 +192,7 @@ vi.mock('@supabase/supabase-js', () => ({
     },
     rpc: (name: string, args: Record<string, unknown>) => {
       h.state.rpcCalls.push({ name, args })
-      return Promise.resolve({ data: null, error: null })
+      return Promise.resolve({ data: ['inbox_record_meta_signed_ingress', 'sof115_capture_verified_outreach_inbound'].includes(name) ? true : null, error: null })
     },
     // Service-role Storage, used by the inbound-media mirror (#466).
     storage: {
@@ -250,7 +300,9 @@ beforeEach(() => {
   vi.clearAllMocks()
   h.state.messageUpsertResult = [{ id: 'msg-1' }]
   h.state.priorCustomerMsgCount = 0
+  h.state.scopedInbox = false
   h.state.replyContextParent = null
+  h.state.replyLookupFilters = []
   h.state.conversation = { id: 'conv-1', unread_count: 0, account_id: 'acc-1' }
   h.state.upsertCalls = []
   h.state.rpcCalls = []
@@ -280,6 +332,32 @@ beforeEach(() => {
         resolve()
       }, 0)
     })
+  })
+})
+
+afterEach(() => vi.unstubAllEnvs())
+
+describe('SOF-115 Meta signed occurrence capture', () => {
+  it('records proof only from a genuine first inbound signed source with original seconds', async () => {
+    vi.stubEnv('WACRM_SOF115_CAPTURE_VERIFIED_INBOUND', 'true')
+    h.state.scopedInbox = true
+    await runWebhook()
+    const operations = h.state.rpcCalls.map(call => call.name)
+    const index = operations.indexOf('inbox_record_meta_signed_ingress')
+    expect(index).toBeGreaterThanOrEqual(0)
+    expect(operations[index + 1]).toBe('sof115_capture_verified_outreach_inbound')
+    expect(h.state.rpcCalls[index + 1].args).toEqual({
+      p_account: 'acc-1', p_conversation: 'conv-1', p_message: 'msg-1',
+      p_provider: 'meta_cloud', p_connection: 'meta-connection-1', p_native: 'wamid.TEST1',
+      p_at: new Date(1700000000 * 1000).toISOString(), p_original_event: null,
+    })
+  })
+
+  it('never promotes a signed message whose display parser consumed only a timestamp prefix', async () => {
+    vi.stubEnv('WACRM_SOF115_CAPTURE_VERIFIED_INBOUND', 'true')
+    h.state.scopedInbox = true
+    await runWebhook({ ...TEXT_MESSAGE, timestamp: '1700000000-malformed' })
+    expect(h.state.rpcCalls.map(call => call.name)).not.toContain('sof115_capture_verified_outreach_inbound')
   })
 })
 
