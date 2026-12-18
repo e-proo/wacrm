@@ -821,6 +821,8 @@ export async function processNormalizedInboundMessage(
       accountId,
       triggerType,
       contactId: contactRecord.id,
+      ...(canonicalRun && !isInboundReplay && message.provider === 'openwa'
+        ? { verifiedOpenWAInboundMessageId: inboundMessageId } : {}),
       context: {
         message_text: inboundText,
         conversation_id: conversation.id,

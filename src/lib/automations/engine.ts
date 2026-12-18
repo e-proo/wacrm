@@ -57,6 +57,8 @@ export interface DispatchInput {
   triggerType: AutomationTriggerType
   contactId?: string | null
   context?: AutomationContext
+  /** Internal only: a persisted canonical OpenWA source, never request JSON/context. */
+  verifiedOpenWAInboundMessageId?: string
 }
 
 /**
@@ -182,6 +184,17 @@ export async function resumePendingExecution(pending: {
 
 async function executeAutomation(automation: Automation, input: DispatchInput) {
   const db = supabaseAdmin()
+  const sourceMessageId = input.verifiedOpenWAInboundMessageId
+  if (isOutboundPolicyReviewEnabled() && input.triggerType === 'new_message_received' &&
+      sourceMessageId && reviewedAutomationUuid.test(sourceMessageId)) {
+    const parked = await db.rpc('park_reviewed_automation_openwa_occurrence_v1', {
+      p_account_id: automation.account_id, p_rule_id: automation.id, p_source_message_id: sourceMessageId,
+    })
+    // Successful park or canonical replay of a parked occurrence never runs
+    // the rule now. Nothing sent, queued, or granted. Existing non-eligible
+    // rules continue only through their existing review-mode checks.
+    if (!parked.error && typeof parked.data === 'string' && reviewedAutomationUuid.test(parked.data)) return
+  }
 
   const { data: log, error: logErr } = await db
     .from('automation_logs')

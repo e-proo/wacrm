@@ -5,6 +5,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 const h = vi.hoisted(() => ({
   sendReviewed: vi.fn(),
   inspect: vi.fn(),
+  park: vi.fn(),
   state: {
     outboundReview: false,
     enforceStepScope: false,
@@ -113,7 +114,8 @@ vi.mock("./admin-client", () => {
         return builder(t);
       },
       rpc: (name: string, args: unknown) => name === "inspect_reviewed_automation_outbound_attempt_v1"
-        ? h.inspect(args) : Promise.resolve({ error: null }),
+        ? h.inspect(args) : name === "park_reviewed_automation_openwa_occurrence_v1"
+          ? h.park(args) : Promise.resolve({ error: null }),
     }),
   };
 });
@@ -141,6 +143,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   h.inspect.mockReset().mockResolvedValue({ data: null, error: null });
   h.sendReviewed.mockReset();
+  h.park.mockReset().mockResolvedValue({ data: null, error: null });
   h.state.outboundReview = false;
   h.state.enforceStepScope = false;
   h.state.owned = null;
@@ -653,6 +656,30 @@ describe("outbound policy review at the automation execution entrypoint", () => 
     expect(h.state.updateCalls).toContainEqual({
       table: "automation_pending_executions", filters: [["eq", "id", "pending1"], ["eq", "account_id", ACCOUNT]],
     });
+  });
+
+  it("parks the exact verified inbound source without executing or creating a second app log", async () => {
+    const source = "47000000-0000-4000-8000-000000000001";
+    h.state.steps = [sendStep("send_message")];
+    h.park.mockResolvedValue({ data: "47000000-0000-4000-8000-000000000002", error: null });
+    await runAutomationsForTrigger({ accountId: ACCOUNT, triggerType: "new_message_received",
+      contactId: "c1", verifiedOpenWAInboundMessageId: source,
+      context: { vars: { verifiedOpenWAInboundMessageId: "untrusted" } } });
+    expect(h.park).toHaveBeenCalledExactlyOnceWith({
+      p_account_id: ACCOUNT, p_rule_id: "a1", p_source_message_id: source,
+    });
+    expect(h.state.logInserts).toHaveLength(0);
+    expect(h.inspect).not.toHaveBeenCalled();
+    expect(h.sendReviewed).not.toHaveBeenCalled();
+    expect(engineSendText).not.toHaveBeenCalled();
+  });
+
+  it("cannot promote source flags supplied within ordinary trigger context", async () => {
+    h.state.steps = [sendStep("send_message")];
+    await runAutomationsForTrigger({ accountId: ACCOUNT, triggerType: "new_message_received",
+      contactId: "c1", context: { vars: { verifiedOpenWAInboundMessageId: "47000000-0000-4000-8000-000000000001" } } });
+    expect(h.park).not.toHaveBeenCalled();
+    expect(h.sendReviewed).not.toHaveBeenCalled();
   });
 
   it("uses the same stored log and exact grant for initial/reviewed text dispatch", async () => {
