@@ -1,0 +1,24 @@
+name: Engineering checks
+on:
+  push:
+    branches: ['refactor/service-platform-v2']
+  pull_request:
+    branches: ['refactor/service-platform-v2']
+permissions:
+  contents: read
+jobs:
+  engineering:
+    name: Engineering rules and test scope
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Test review tooling
+        run: python3 -B .agents/skills/engineering-quality-gate/scripts/test_gate.py
+      - name: Check committed changes and list review areas
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: python3 -B .agents/skills/engineering-quality-gate/scripts/gate.py --project wacrm --base "$BASE"

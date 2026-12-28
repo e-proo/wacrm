@@ -1,0 +1,4 @@
+interface:
+  display_name: "Reliability and Debugging"
+  short_description: "Reproduce defects and verify recovery, capacity and rollback"
+  default_prompt: "Use $reliability-and-debugging to reproduce the failure, isolate its cause and verify recovery."

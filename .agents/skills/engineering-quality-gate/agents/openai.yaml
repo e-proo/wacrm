@@ -1,0 +1,4 @@
+interface:
+  display_name: "Engineering Quality Gate"
+  short_description: "Review the diff, regression evidence and remaining risks"
+  default_prompt: "Use $engineering-quality-gate to assess this change and report tested scope and remaining blockers."
