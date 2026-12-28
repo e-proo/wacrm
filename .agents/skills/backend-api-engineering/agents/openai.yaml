@@ -1,0 +1,4 @@
+interface:
+  display_name: "Backend and API Engineering"
+  short_description: "Design API contracts, service boundaries and reliable workers"
+  default_prompt: "Use $backend-api-engineering to trace callers and implement a compatible service contract."

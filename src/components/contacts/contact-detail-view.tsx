@@ -4,6 +4,8 @@ import { useState, useEffect, useCallback } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import { addContactTag, deleteContactTag } from '@/lib/contacts/tag-api';
 import { useAuth } from '@/hooks/use-auth';
+import { shouldMountOutreachRelease } from './outreach-release-contract';
+import { OutreachReleasePanel } from './outreach-release-panel';
 import { formatCurrency } from '@/lib/currency';
 import { toast } from 'sonner';
 import type { Contact, Tag, ContactTag, ContactNote, CustomField, ContactCustomValue, Deal, MessageTemplate } from '@/types';
@@ -57,7 +59,11 @@ export function ContactDetailView({
 }: ContactDetailViewProps) {
   const t = useTranslations('Contacts.detailView');
   const supabase = createClient();
-  const { accountId, defaultCurrency } = useAuth();
+  const { accountId, accountRole, user, defaultCurrency } = useAuth();
+  const canReviewOutreachRelease = shouldMountOutreachRelease(
+    process.env.NEXT_PUBLIC_WACRM_OUTREACH_RELEASE_REVIEW,
+    accountRole,
+  );
 
   const [contact, setContact] = useState<Contact | null>(null);
   const [loading, setLoading] = useState(false);
@@ -535,6 +541,9 @@ export function ContactDetailView({
                     {t('saveChangesBtn')}
                   </Button>
                 </div>
+                {canReviewOutreachRelease && open && accountId && user?.id && contactId && contact?.id === contactId && (
+                  <OutreachReleasePanel key={accountId + ':' + user.id + ':' + contactId} contactId={contactId} />
+                )}
               </TabsContent>
 
               {/* Tags Tab */}

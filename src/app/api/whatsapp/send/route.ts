@@ -1,5 +1,13 @@
+import { isOutboundPolicyReviewEnabled } from '@/lib/whatsapp/outbound-policy-review-mode'
 import { NextResponse } from 'next/server'
+
+// Video sends can wait on OpenWA's media fetch/processing. Keep the HTTP
+// function alive beyond the bounded 75s upstream media POST timeout.
+export const maxDuration = 90
 import { createClient } from '@/lib/supabase/server'
+import { supabaseAdmin } from '@/lib/flows/admin-client'
+import { authorizeConversationOpenWASendConnection } from '@/lib/whatsapp/transport/openwa/conversation-connections'
+import { WhatsAppTransportError } from '@/lib/whatsapp/transport/types'
 import { requireRole, toErrorResponse } from '@/lib/auth/account'
 import {
   checkRateLimit,
@@ -11,6 +19,15 @@ import {
   validateSendMessageParams,
   SendMessageError,
 } from '@/lib/whatsapp/send-message'
+
+function safeSendLogCode(error: unknown): string {
+  if (error instanceof WhatsAppTransportError || error instanceof SendMessageError) return error.code
+  if (error && typeof error === 'object' && 'code' in error) {
+    const code = (error as { code?: unknown }).code
+    if (typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code)) return code
+  }
+  return 'internal_error'
+}
 
 // The dashboard's outbound-send endpoint. It owns auth, per-user rate
 // limiting, and the two ways the UI targets a thread — an existing
@@ -33,6 +50,11 @@ export async function POST(request: Request) {
     // failed to record it (surfacing as "sent to Meta but failed to save
     // to DB"). RLS can't un-send that, so the role check belongs here.
     const { supabase, accountId, userId } = await requireRole('agent')
+    const requestKey = request.headers.get('idempotency-key')
+    if (isOutboundPolicyReviewEnabled() &&
+        (!requestKey || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestKey))) {
+      return NextResponse.json({ error: 'A stable Idempotency-Key UUID is required', code: 'invalid_request' }, { status: 400 })
+    }
 
     // Per-user rate limit. Bucket key is scoped to this route so
     // `/broadcast` has an independent budget.
@@ -58,6 +80,7 @@ export async function POST(request: Request) {
       template_message_params,
       interactive_payload,
       reply_to_message_id,
+      connection_id: requestedConnectionId,
     } = body
 
     if ((!conversationIdInput && !contact_id) || !message_type) {
@@ -83,7 +106,7 @@ export async function POST(request: Request) {
       })
     } catch (err) {
       if (err instanceof SendMessageError) {
-        return NextResponse.json({ error: err.message }, { status: err.status })
+        return NextResponse.json({ error: err.message, code: err.code }, { status: err.status })
       }
       throw err
     }
@@ -148,6 +171,28 @@ export async function POST(request: Request) {
       )
     }
 
+    // A human agent may explicitly switch an older OpenWA conversation to
+    // a newer, *same-account / same-phone* session. Revalidate on every
+    // send; never trust the options list alone or allow a provider switch.
+    let selectedConnectionId: string | undefined
+    if (requestedConnectionId !== undefined && requestedConnectionId !== null) {
+      if (!conversationIdInput || typeof requestedConnectionId !== 'string'
+        || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(requestedConnectionId)) {
+        return NextResponse.json({ error: 'A valid conversation OpenWA connection is required', code: 'invalid_request' }, { status: 400 })
+      }
+      try {
+        await authorizeConversationOpenWASendConnection(supabaseAdmin(), accountId, conversationId, requestedConnectionId)
+        selectedConnectionId = requestedConnectionId
+      } catch (error) {
+        if (error instanceof WhatsAppTransportError) {
+          return NextResponse.json({ error: error.message, code: error.code }, {
+            status: error.code === 'connection_restricted' ? 409 : 403,
+          })
+        }
+        throw error
+      }
+    }
+
     // Delegate to the shared send core (validates, sends to Meta with
     // phone-variant retry, persists, pauses active flow runs). Its
     // `SendMessageError` carries a machine code + HTTP status; the
@@ -155,6 +200,10 @@ export async function POST(request: Request) {
     try {
       const result = await sendMessageToConversation(supabase, accountId, {
         conversationId,
+        manualActorId: userId,
+        expectedContactId: contact_id || undefined,
+        ...(isOutboundPolicyReviewEnabled() ? { idempotencyKey: 'manual-action:' + userId + ':' + requestKey } : {}),
+        connectionId: selectedConnectionId,
         messageType: message_type,
         contentText: content_text,
         mediaUrl: media_url,
@@ -175,7 +224,7 @@ export async function POST(request: Request) {
     } catch (err) {
       if (err instanceof SendMessageError) {
         return NextResponse.json(
-          { error: err.message },
+          { error: err.message, code: err.code },
           { status: err.status }
         )
       }
@@ -184,7 +233,7 @@ export async function POST(request: Request) {
   } catch (error) {
     // requireRole throws Unauthorized/Forbidden; toErrorResponse maps
     // those to 401/403 and collapses anything else to a generic 500.
-    console.error('Error in WhatsApp send POST:', error)
+    console.error('Error in WhatsApp send POST:', { code: safeSendLogCode(error) })
     return toErrorResponse(error)
   }
 }
@@ -224,7 +273,7 @@ async function findOrCreateConversation(
     .single()
 
   if (error) {
-    console.error('Error creating conversation for contact send:', error.message)
+    console.error('Error creating conversation for contact send:', { code: safeSendLogCode(error) })
     return null
   }
 

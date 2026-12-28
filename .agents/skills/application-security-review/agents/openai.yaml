@@ -1,0 +1,4 @@
+interface:
+  display_name: "Application Security Review"
+  short_description: "Verify authorization, privacy and safe data handling"
+  default_prompt: "Use $application-security-review to review the changed trust boundaries and verify access controls."

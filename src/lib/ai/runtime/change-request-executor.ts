@@ -1,7 +1,7 @@
 import { supabaseAdmin } from '@/lib/ai/admin-client'
-import { publishExchangeRateVersion } from '@/lib/services/domain-services'
-import { publishPricingRuleRaw } from '@/lib/services/pricing/rules-crud'
-import { readCoverageAttributes } from '@/lib/services/coverage/attributes'
+import { tryExecuteCurrentChangeAction } from '@/lib/services/platform/composition'
+import { DomainChangeExecutionError } from '@/lib/services/platform/change-executor-registry'
+import { finalizeTaskAfterApprovedCoverageOffer } from '@/lib/ai/tasks/approved-coverage-completion'
 
 export class ChangeExecutionError extends Error {
   readonly code: string
@@ -14,155 +14,233 @@ export class ChangeExecutionError extends Error {
   }
 }
 
-/**
- * Executes only registered, deterministic change targets. The
- * model never reaches this function directly; the request must
- * already be approved and its optimistic version must still match.
- */
+interface ClaimedChange {
+  id: string
+  action_key: string | null
+  action_version: number | null
+  target_type: string
+  target_id: string | null
+  intent: string
+  proposed_payload: Record<string, unknown>
+  expected_version: number | null
+  content_digest: string
+  claim_token: string
+}
+
+interface CustomerNotificationDescriptor {
+  intent_id?: string
+  event_type?: string
+  message_text?: string
+  render_from_business_event?: boolean
+}
+
+const BUSINESS_EVENT_RENDER_AT_DELIVERY_MARKER =
+  '__BUSINESS_EVENT_RENDER_AT_DELIVERY__'
+
 export async function executeApprovedChangeRequest(input: {
   accountId: string
   changeRequestId: string
   actorUserId: string | null
 }): Promise<Record<string, unknown>> {
   const db = supabaseAdmin()
-  const { data: request, error } = await db
-    .from('change_requests')
-    .select('id, account_id, target_type, target_id, intent, proposed_payload, expected_version, status, expires_at')
-    .eq('account_id', input.accountId)
-    .eq('id', input.changeRequestId)
-    .maybeSingle()
-  if (error) throw error
-  if (!request) throw new ChangeExecutionError('NOT_FOUND', 'Change request not found.', 404)
-  const row = request as {
-    id: string; account_id: string; target_type: string; target_id: string | null
-    intent: string; proposed_payload: Record<string, unknown>; expected_version: number | null
-    status: string; expires_at: string
+  const { data: claimedRows, error: claimError } = await db.rpc(
+    'claim_change_request_execution_v2',
+    {
+      p_account_id: input.accountId,
+      p_change_request_id: input.changeRequestId,
+    },
+  )
+  if (claimError) {
+    throw new ChangeExecutionError(
+      mapClaimError(claimError.message ?? ''),
+      claimError.message ?? 'Could not claim change request.',
+    )
   }
-  if (row.status === 'executed') return { status: 'executed', id: row.id, idempotent: true }
-  if (row.status !== 'approved') throw new ChangeExecutionError('NOT_APPROVED', 'Change request is not approved.')
-  if (Date.parse(row.expires_at) < Date.now()) throw new ChangeExecutionError('EXPIRED', 'Change request expired.')
-
-  let result: Record<string, unknown>
-  if (row.target_type === 'pricing_rule' && row.intent === 'publish' && row.target_id) {
-    const published = await publishPricingRuleRaw(input.accountId, row.target_id, input.actorUserId)
-    result = { target_type: row.target_type, target_id: row.target_id, operation: 'publish', rule: published }
-  } else if (row.target_type === 'rate_book_version' && row.intent === 'publish' && row.target_id) {
-    const bookId = typeof row.proposed_payload.book_id === 'string' ? row.proposed_payload.book_id : null
-    if (!bookId) throw new ChangeExecutionError('BOOK_ID_REQUIRED', 'book_id is required for rate publication.')
-    const published = await publishExchangeRateVersion({
-      accountId: input.accountId,
-      bookId,
-      versionId: row.target_id,
-      actorUserId: input.actorUserId,
-    })
-    result = { target_type: row.target_type, target_id: row.target_id, operation: 'publish', ...published }
-  } else if (row.target_type === 'service_intent' && row.intent === 'create' && row.target_id) {
-    // Admin decision on an escalated unequipped-service intent.
-    // payload.decision ∈ 'fulfilled' | 'rejected' | 'matched';
-    // 'matched' additionally requires payload.matched_service_id
-    // (a service the admin equipped for this need).
-    const decision = row.proposed_payload.decision as string | undefined
-    const allowed = new Set(['fulfilled', 'rejected', 'matched', 'clarifying'])
-    if (!decision || !allowed.has(decision)) {
-      throw new ChangeExecutionError('DECISION_REQUIRED', `decision must be one of: ${[...allowed].join(', ')}.`)
-    }
-    const db2 = supabaseAdmin()
-    const update: Record<string, unknown> = { status: decision }
-    if (decision === 'matched') {
-      const serviceId = row.proposed_payload.matched_service_id as string | undefined
-      if (!serviceId) {
-        throw new ChangeExecutionError('MATCHED_SERVICE_REQUIRED', 'matched_service_id is required when decision=matched.')
-      }
-      const { data: svc } = await db2
-        .from('services')
-        .select('id')
-        .eq('account_id', input.accountId)
-        .eq('id', serviceId)
-        .maybeSingle()
-      if (!svc) throw new ChangeExecutionError('SERVICE_NOT_FOUND', 'Matched service not found in this account.', 404)
-      update.matched_service_id = serviceId
-    }
-    const { error: intentError } = await db2
-      .from('customer_intents')
-      .update(update)
+  const row = (claimedRows as ClaimedChange[] | null)?.[0]
+  if (!row) {
+    const { data: current, error } = await db
+      .from('change_requests')
+      .select('status, execution_result')
       .eq('account_id', input.accountId)
-      .eq('id', row.target_id)
-    if (intentError) throw intentError
-    result = { target_type: row.target_type, target_id: row.target_id, operation: 'intent_decision', decision }
-  } else if (row.target_type === 'coverage_offer' && row.intent === 'create' && !row.target_id && row.proposed_payload.contact_id) {
-    // Coverage offer proposal approved: create the offer row as
-    // ACTIVE so the marketplace can reserve against it. Fields
-    // come ONLY from the approved payload (never re-read from a
-    // client), and the linked intent (if any) flips to fulfilled.
-    const p = row.proposed_payload as {
-      contact_id?: string
-      service_id?: string
-      total_amount?: string
-      currency?: string
-      attributes?: Record<string, unknown>
-      commission_per_thousand?: string
-      commission_currency?: string
-      deal_date?: string
-      intent_id?: string
+      .eq('id', input.changeRequestId)
+      .maybeSingle()
+    if (error) throw error
+    if (current?.status === 'executed') {
+      return {
+        status: 'executed',
+        id: input.changeRequestId,
+        idempotent: true,
+        ...((current.execution_result as Record<string, unknown> | null) ?? {}),
+      }
     }
-    if (!p.service_id || !p.total_amount || !p.currency) {
-      throw new ChangeExecutionError('OFFER_PAYLOAD_INCOMPLETE', 'Approved payload must carry service_id, total_amount, currency.')
-    }
-    // Validate the coverage legs from the approved payload — the
-    // normalized shape is what lands in the row.
-    const offerAttrs = readCoverageAttributes(p.attributes ?? {})
-    const db2 = supabaseAdmin()
-    const reference = `CHG-${row.id.slice(0, 8).toUpperCase()}`
-    const { data: offer, error: offerError } = await db2
-      .from('coverage_offers')
-      .insert({
-        account_id: input.accountId,
-        service_id: p.service_id,
-        provider_contact_id: p.contact_id,
-        reference_code: reference,
-        total_amount: p.total_amount,
-        currency: p.currency,
-        attributes: offerAttrs,
-        ...(p.commission_per_thousand
-          ? { commission_per_thousand: p.commission_per_thousand }
-          : {}),
-        ...(p.commission_currency
-          ? { commission_currency: p.commission_currency }
-          : {}),
-        ...(p.deal_date ? { deal_date: p.deal_date } : {}),
-        status: 'active',
-        created_by: input.actorUserId,
-      })
-      .select('id, reference_code')
-      .single()
-    if (offerError) throw offerError
-    if (p.intent_id) {
-      await db2
-        .from('customer_intents')
-        .update({ status: 'fulfilled', matched_service_id: p.service_id })
-        .eq('account_id', input.accountId)
-        .eq('id', p.intent_id)
-    }
-    result = { target_type: row.target_type, operation: 'create', offer }
-  } else {
-    throw new ChangeExecutionError('UNSUPPORTED_TARGET', `No deterministic executor for ${row.target_type}/${row.intent}.`)
+    throw new ChangeExecutionError('EXECUTION_CLAIM_LOST', 'Change request could not be claimed.')
   }
 
-  const { error: updateError } = await db
-    .from('change_requests')
-    .update({ status: 'executed', executed_at: new Date().toISOString(), execution_result: result, error_code: null })
-    .eq('account_id', input.accountId)
-    .eq('id', row.id)
-    .eq('status', 'approved')
-  if (updateError) throw updateError
-  await db.rpc('append_service_activity_event', {
-    p_account_id: input.accountId,
-    p_target_type: 'change_request',
-    p_target_id: row.id,
-    p_event_type: 'change_request.executed',
-    p_actor_type: 'user',
-    p_actor_id: input.actorUserId ?? '',
-    p_payload: result,
-  })
-  return { ...result, status: 'executed' }
+  try {
+    const result = await executeClaimedTarget(input, row)
+    const { data: completed, error: completeError } = await db.rpc(
+      'complete_change_request_execution',
+      {
+        p_account_id: input.accountId,
+        p_change_request_id: row.id,
+        p_claim_token: row.claim_token,
+        p_result: result,
+      },
+    )
+    if (completeError) throw completeError
+    if (completed !== true) {
+      throw new ChangeExecutionError(
+        'EXECUTION_COMPLETION_CONFLICT',
+        'The change was applied but completion ownership was lost; reconcile before retrying.',
+        500,
+      )
+    }
+
+    await db.rpc('append_service_activity_event', {
+      p_account_id: input.accountId,
+      p_target_type: 'change_request',
+      p_target_id: row.id,
+      p_event_type: 'change_request.executed',
+      p_actor_type: 'user',
+      p_actor_id: input.actorUserId ?? '',
+      p_payload: result,
+    })
+    try {
+      await enqueueCustomerNotification(db, input.accountId, row.id, result)
+    } catch (notifyErr) {
+      console.error('[change request] could not enqueue customer notification:', notifyErr)
+    }
+    // The approved supplier target is already marked "completed" by the
+    // Coverage executor. Do not wait for the Task orchestrator's previous
+    // five-minute idle backoff before reflecting that durable outcome on the
+    // parent Task. This runs strictly AFTER the Change Request is committed,
+    // and a failure here must NOT undo or re-execute the approved offer.
+    try {
+      await finalizeTaskAfterApprovedCoverageOffer({
+        db,
+        accountId: input.accountId,
+        actionKey: row.action_key,
+        targetType: row.target_type,
+        proposedPayload: row.proposed_payload,
+        evaluate: async (taskId) => {
+          const { evaluateCurrentTaskCompletion } =
+            await import('@/lib/ai/tasks/current-platform')
+          return evaluateCurrentTaskCompletion(taskId)
+        },
+      })
+    } catch (taskCompletionError) {
+      console.error(
+        '[change request] post-approval supplier Task completion deferred to worker:',
+        taskCompletionError instanceof Error
+          ? taskCompletionError.message : 'unknown',
+      )
+    }
+    return { ...result, status: 'executed' }
+  } catch (err) {
+    const code = err instanceof ChangeExecutionError ? err.code : 'EXECUTION_FAILED'
+    const { error: failError } = await db.rpc('fail_change_request_execution', {
+      p_account_id: input.accountId,
+      p_change_request_id: row.id,
+      p_claim_token: row.claim_token,
+      p_error_code: code,
+    })
+    if (failError) console.error('[change request] failed to persist execution failure:', failError)
+    throw err
+  }
+}
+
+async function executeClaimedTarget(
+  input: { accountId: string; changeRequestId: string; actorUserId: string | null },
+  row: ClaimedChange,
+): Promise<Record<string, unknown>> {
+  try {
+    const platformAttempt = await tryExecuteCurrentChangeAction(
+      {
+        accountId: input.accountId,
+        changeRequestId: row.id,
+        actorUserId: input.actorUserId,
+      },
+      {
+        id: row.id,
+        actionKey: row.action_key,
+        actionVersion: row.action_version,
+        targetType: row.target_type,
+        targetId: row.target_id,
+        intent: row.intent,
+        proposedPayload: row.proposed_payload,
+        expectedVersion: row.expected_version,
+        contentDigest: row.content_digest,
+        claimToken: row.claim_token,
+      },
+    )
+    if (platformAttempt.matched) return platformAttempt.result
+  } catch (error) {
+    if (error instanceof DomainChangeExecutionError) {
+      throw new ChangeExecutionError(error.code, error.message, error.status)
+    }
+    throw error
+  }
+
+  throw new ChangeExecutionError(
+    'UNSUPPORTED_TARGET',
+    `No deterministic executor for ${row.target_type}/${row.intent}.`,
+  )
+}
+
+async function enqueueCustomerNotification(
+  db: ReturnType<typeof supabaseAdmin>,
+  accountId: string,
+  changeRequestId: string,
+  result: Record<string, unknown>,
+): Promise<void> {
+  const notification = result.customer_notification as CustomerNotificationDescriptor | undefined
+  if (!notification?.intent_id || !notification.event_type) return
+
+  const { data: intent, error: intentError } = await db
+    .from('customer_intents')
+    .select('id, contact_id, conversation_id')
+    .eq('account_id', accountId)
+    .eq('id', notification.intent_id)
+    .maybeSingle()
+  if (intentError) throw intentError
+  if (!intent?.conversation_id || !intent.contact_id) return
+
+  const explicitMessageText = notification.message_text?.trim() || null
+  const messageText =
+    explicitMessageText ??
+    (notification.render_from_business_event
+      ? BUSINESS_EVENT_RENDER_AT_DELIVERY_MARKER
+      : null)
+  if (!messageText) return
+
+  const { error } = await db
+    .from('customer_intent_notifications')
+    .upsert(
+      {
+        account_id: accountId,
+        intent_id: notification.intent_id,
+        change_request_id: changeRequestId,
+        contact_id: intent.contact_id,
+        conversation_id: intent.conversation_id,
+        event_type: notification.event_type,
+        message_text: messageText,
+        status: 'pending',
+      },
+      {
+        onConflict: 'account_id,intent_id,change_request_id,event_type',
+        ignoreDuplicates: true,
+      },
+    )
+  if (error) throw error
+}
+
+function mapClaimError(message: string): string {
+  const known = [
+    'CHANGE_REQUEST_NOT_FOUND',
+    'CHANGE_REQUEST_NOT_APPROVED',
+    'CHANGE_REQUEST_EXPIRED',
+    'CHANGE_REQUEST_CONTENT_CHANGED',
+    'CHANGE_REQUEST_EXECUTION_RACE',
+  ]
+  return known.find((code) => message.includes(code)) ?? 'EXECUTION_CLAIM_FAILED'
 }

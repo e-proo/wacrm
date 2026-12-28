@@ -1,0 +1,4 @@
+interface:
+  display_name: "Product UX Architect"
+  short_description: "Simplify user journeys and verify safe, accessible workflows"
+  default_prompt: "Use $product-ux-architect to simplify this workflow and verify the outcome on mobile and desktop."

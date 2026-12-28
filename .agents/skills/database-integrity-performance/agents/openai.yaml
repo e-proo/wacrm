@@ -1,0 +1,4 @@
+interface:
+  display_name: "Database Integrity and Performance"
+  short_description: "Protect transaction invariants and validate query performance"
+  default_prompt: "Use $database-integrity-performance to review this transaction, migration or query with evidence."

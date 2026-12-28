@@ -1,5 +1,9 @@
 import { supabaseAdmin } from '@/lib/ai/admin-client'
 import { ServiceError } from '@/lib/services/domain-services'
+import {
+  CURRENCY_CODE_PATTERN,
+  normalizeCurrencyCode,
+} from '@/lib/services/shared/currencies/currency-code'
 
 export { ServiceError }
 
@@ -7,12 +11,9 @@ export { ServiceError }
 // Currency catalog CRUD (Phase 2 completion).
 //
 // Reads are account-scoped via RLS; writes are admin+ gated at
-// the API layer. Currencies are immutable in the sense that you
-// cannot DELETE a row that has historical rate references —
-// the schema doesn't enforce this today (Phase 2 has no FK from
-// exchange_rates to currencies yet) but the service refuses to
-// deactivate a currency while it has live rate rows in the
-// current published version of any book.
+// the API layer. A currency cannot be disabled while any FX V2
+// pair references it because published rate history remains
+// attached to that pair.
 // ============================================================
 
 export interface CurrencyRow {
@@ -39,11 +40,11 @@ export interface CurrencyInput {
   symbol?: string | null
 }
 
-const CODE_PATTERN = /^[A-Z_]{3,8}$/
+export { CURRENCY_CODE_PATTERN, normalizeCurrencyCode }
 const VALID_KIND = new Set<CurrencyInput['kind']>(['iso_4217', 'historical', 'local'])
 
 function validateInput(input: CurrencyInput): void {
-  if (!input.code || !CODE_PATTERN.test(input.code)) {
+  if (!input.code || !CURRENCY_CODE_PATTERN.test(input.code)) {
     throw new ServiceError(
       'INVALID_CODE',
       'code must be 3-8 uppercase letters (e.g. SAR, YER_OLD).',
@@ -102,6 +103,47 @@ export async function getCurrency(
   return (data as unknown as CurrencyRow | null) ?? null
 }
 
+export async function findCurrencyByCode(
+  accountId: string,
+  code: string,
+  options: { includeDisabled?: boolean } = {},
+): Promise<CurrencyRow | null> {
+  const normalized = normalizeCurrencyCode(code)
+  if (!normalized) return null
+
+  let query = supabaseAdmin()
+    .from('currencies')
+    .select(
+      'id, account_id, code, display_name, notes, status, kind, decimal_digits, symbol, created_at, updated_at',
+    )
+    .eq('account_id', accountId)
+    .eq('code', normalized)
+
+  if (!options.includeDisabled) query = query.eq('status', 'active')
+
+  const { data, error } = await query.maybeSingle()
+  if (error) throw error
+  return (data as unknown as CurrencyRow | null) ?? null
+}
+
+export async function getCurrenciesByIds(
+  accountId: string,
+  ids: readonly string[],
+): Promise<CurrencyRow[]> {
+  const unique = [...new Set(ids.filter(Boolean))]
+  if (unique.length === 0) return []
+
+  const { data, error } = await supabaseAdmin()
+    .from('currencies')
+    .select(
+      'id, account_id, code, display_name, notes, status, kind, decimal_digits, symbol, created_at, updated_at',
+    )
+    .eq('account_id', accountId)
+    .in('id', unique)
+  if (error) throw error
+  return (data ?? []) as unknown as CurrencyRow[]
+}
+
 // ------------------------------------------------------------
 // Write
 // ------------------------------------------------------------
@@ -148,7 +190,7 @@ export async function updateCurrency(
   input: Partial<CurrencyInput> & { status?: 'active' | 'disabled' },
   actorUserId: string | null,
 ): Promise<CurrencyRow> {
-  if (input.code !== undefined && !CODE_PATTERN.test(input.code)) {
+  if (input.code !== undefined && !CURRENCY_CODE_PATTERN.test(input.code)) {
     throw new ServiceError(
       'INVALID_CODE',
       'code must be 3-8 uppercase letters or underscores.',
@@ -169,11 +211,11 @@ export async function updateCurrency(
     if (!existing) {
       throw new ServiceError('NOT_FOUND', 'Currency not found.', 404)
     }
-    const inUse = await isCurrencyInUse(accountId, existing.code)
+    const inUse = await isCurrencyInUse(accountId, existing.id)
     if (inUse) {
       throw new ServiceError(
         'CURRENCY_IN_USE',
-        'Cannot disable a currency that is referenced by active rate rows.',
+        'Cannot disable a currency that is referenced by an FX pair.',
         409,
       )
     }
@@ -208,33 +250,20 @@ export async function updateCurrency(
 }
 
 /**
- * True when the currency code appears in any `exchange_rates`
- * row whose parent version is the current published version of
- * its book. Historical rows are ignored.
+ * True when the currency is referenced by any FX V2 pair. Disabled pairs
+ * still retain immutable rate history and therefore remain references.
  */
 async function isCurrencyInUse(
   accountId: string,
-  code: string,
+  currencyId: string,
 ): Promise<boolean> {
-  const { data, error } = await supabaseAdmin()
-    .from('exchange_rate_books')
-    .select('id, current_published_version_id')
-    .eq('account_id', accountId)
-    .not('current_published_version_id', 'is', null)
-  if (error) throw error
-  const liveVersionIds = (data ?? [])
-    .map((b) => (b as { current_published_version_id: string | null }).current_published_version_id)
-    .filter((v): v is string => Boolean(v))
-  if (liveVersionIds.length === 0) return false
-  const { data: rateRows, error: rateErr } = await supabaseAdmin()
-    .from('exchange_rates')
+  const { count, error } = await supabaseAdmin()
+    .from('exchange_rate_pairs')
     .select('id', { head: true, count: 'exact' })
     .eq('account_id', accountId)
-    .in('version_id', liveVersionIds)
-    .or(`base_currency.eq.${code},quote_currency.eq.${code}`)
-    .limit(1)
-  if (rateErr) throw rateErr
-  return ((rateRows as unknown as { length?: number })?.length ?? 0) > 0
+    .or(`base_currency_id.eq.${currencyId},quote_currency_id.eq.${currencyId}`)
+  if (error) throw error
+  return (count ?? 0) > 0
 }
 
 // ------------------------------------------------------------

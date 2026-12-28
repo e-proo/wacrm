@@ -1,0 +1,4 @@
+interface:
+  display_name: "Principal Software Engineer"
+  short_description: "Plan small, compatible changes and review engineering tradeoffs"
+  default_prompt: "Use $principal-software-engineer to plan and implement the smallest safe change, then verify it."

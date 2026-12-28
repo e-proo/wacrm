@@ -21,6 +21,7 @@ import {
   MessageSquare,
   ChevronDown,
   UserPlus,
+  Link2,
   Check,
   Clock,
   ArrowLeft,
@@ -49,11 +50,28 @@ import {
   type SendMediaPayload,
 } from "./message-composer";
 import { deleteAccountMedia } from "@/lib/storage/upload-media";
+import { markConversationNotificationsRead } from "@/lib/inbox/notification-read";
 import { TemplatePicker } from "./template-picker";
 import { AiThreadBanner } from "./ai-thread-banner";
 import { buildReplyPreview } from "./reply-quote";
 import { renderTemplateBody } from "@/lib/whatsapp/template-body";
 import { toast } from "sonner";
+import Link from "next/link";
+import { useWhatsAppLabels } from "@/components/settings/whatsapp-labels";
+
+interface OpenWAConnectionChoice {
+  id: string;
+  display_name: string;
+  status: string;
+  gateway_host: string;
+}
+interface ConversationSendConnections {
+  current_connection_id: string | null;
+  options: OpenWAConnectionChoice[];
+  unavailable_options: OpenWAConnectionChoice[];
+  identity_unavailable?: boolean;
+  can_refresh?: boolean;
+}
 
 interface ReplyDraft {
   id: string;
@@ -167,6 +185,7 @@ export function MessageThread({
   const t = useTranslations("Inbox.messageThread");
   const tTimer = useTranslations("Inbox.sessionTimer");
   const tQuote = useTranslations("Inbox.replyQuote");
+  const w = useWhatsAppLabels();
 
   const { user } = useAuth();
   const { getPresence, getRow, now } = usePresence();
@@ -271,6 +290,69 @@ export function MessageThread({
   });
 
   const conversationId = conversation?.id;
+  const [openWAConnectionChoices, setOpenWAConnectionChoices] = useState<{ conversationId: string; data: ConversationSendConnections } | null>(null);
+  const [connectionChoicesError, setConnectionChoicesError] = useState<string | null>(null);
+  const [choiceRefreshToken, setChoiceRefreshToken] = useState(0);
+  const [checkingConnectionId, setCheckingConnectionId] = useState<string | null>(null);
+  const activeOpenWAChoices = openWAConnectionChoices && openWAConnectionChoices.conversationId === conversationId ? openWAConnectionChoices.data : null;
+  const [manualConnection, setManualConnection] = useState<{ conversationId: string; connectionId: string } | null>(null);
+  const selectedConnectionId = manualConnection && manualConnection.conversationId === conversationId &&
+    activeOpenWAChoices?.options.some((option) => option.id === manualConnection.connectionId)
+    ? manualConnection.connectionId : undefined;
+  // Never allow an archived or stale selected sender to fall back silently.
+  const requiresOpenWAConnectionChoice = Boolean(activeOpenWAChoices?.current_connection_id &&
+    !activeOpenWAChoices.options.some((option) => option.id === activeOpenWAChoices.current_connection_id) &&
+    !selectedConnectionId);
+
+  useEffect(() => {
+    if (!conversationId) return;
+    let cancelled = false;
+    void fetch(`/api/whatsapp/conversations/send-connections?conversation_id=${encodeURIComponent(conversationId)}`, {
+      cache: "no-store",
+    }).then(async (response) => {
+      if (!response.ok) throw new Error("connection options unavailable");
+      return await response.json() as ConversationSendConnections;
+    }).then((data) => {
+      if (!cancelled) {
+        setOpenWAConnectionChoices({ conversationId, data });
+        setConnectionChoicesError(null);
+      }
+    }).catch(() => {
+      // Keep a visible recovery path; do not guess an OpenWA session.
+      if (!cancelled) {
+        setOpenWAConnectionChoices(null);
+        setConnectionChoicesError(conversationId);
+      }
+    });
+    return () => { cancelled = true; };
+  }, [conversationId, resyncToken, choiceRefreshToken]);
+
+  async function checkOpenWAConnection(connectionId: string) {
+    if (!conversationId || checkingConnectionId) return;
+    setCheckingConnectionId(connectionId);
+    try {
+      const response = await fetch("/api/whatsapp/conversations/send-connections", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ conversation_id: conversationId, connection_id: connectionId }),
+        cache: "no-store",
+      });
+      const result = await response.json() as { status?: string; error?: string };
+      if (!response.ok) throw new Error(result.error || w("conversationConnectionRefreshFailed"));
+      if (result.status === "ready" || result.status === "connected") {
+        toast.success(w("conversationConnectionNowReady"));
+      } else {
+        toast.warning(w("conversationConnectionStillUnavailable"));
+      }
+    } catch {
+      toast.error(w("conversationConnectionRefreshFailed"));
+    } finally {
+      setCheckingConnectionId(null);
+      setChoiceRefreshToken((value) => value + 1);
+    }
+  }
+
+
   const hasUnread = (conversation?.unread_count ?? 0) > 0;
 
   const mediaMessageId =
@@ -455,6 +537,58 @@ export function MessageThread({
       });
   }, [conversationId, hasUnread]);
 
+  // New customer messages can arrive while the thread is already open.
+  // Re-acknowledge only when its latest incoming identity changes, not for
+  // outbound messages or unrelated UI renders.
+  const lastVisibleInboundId = useMemo(
+    () => [...messages].reverse().find((m) => m.sender_type === "customer")?.id ?? null,
+    [messages],
+  );
+
+  // Opening an OpenWA conversation should also mark it read on WhatsApp,
+  // not merely clear WACRM's unread_count. The server verifies agent role,
+  // tenant, connection and the signed inbound 1:1 JID before any write.
+  useEffect(() => {
+    if (!conversationId || !user?.id || !lastVisibleInboundId || requiresOpenWAConnectionChoice) return;
+    void fetch("/api/whatsapp/openwa/read", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        conversation_id: conversationId,
+        ...(selectedConnectionId ? { connection_id: selectedConnectionId } : {}),
+      }),
+    }).then(async (response) => {
+      if (!response.ok && response.status !== 403) {
+        // A JSON 404 means the conversation is outside the current account;
+        // an HTML 404 means the local Next.js API route was not served.
+        // Log only a bounded error code, never provider payloads/credentials.
+        const json = response.headers.get("content-type")?.includes("json");
+        const payload = json ? await response.json().catch(() => null) : null;
+        const reason = typeof payload?.code === "string" && /^[a-z_]{1,48}$/.test(payload.code)
+          ? payload.code
+          : !json ? "non_json_api_response" : "api_rejected";
+        console.warn("[openwa-read] WhatsApp read acknowledgement unavailable", response.status, reason);
+      }
+    }).catch(() => {
+      console.warn("[openwa-read] WhatsApp read acknowledgement request failed");
+    });
+  }, [conversationId, user?.id, lastVisibleInboundId, selectedConnectionId, requiresOpenWAConnectionChoice]);
+
+  // Opening a thread is also viewing its assignment/request notifications.
+  // The conversation unread_count and the notifications.read_at badge are
+  // separate DB states; clearing one must not leave the other as "unread".
+  // Explicit account + user + conversation filters backstop notification RLS.
+  useEffect(() => {
+    if (!conversationId || !conversation?.account_id || !user?.id) return;
+    void markConversationNotificationsRead(createClient(), {
+      accountId: conversation.account_id,
+      conversationId,
+      userId: user.id,
+    }).catch((error: unknown) => {
+      console.error("Failed to mark conversation notifications read:", error);
+    });
+  }, [conversationId, conversation?.account_id, user?.id]);
+
   // Auto-scroll to bottom on new messages
   useEffect(() => {
     if (scrollRef.current) {
@@ -466,6 +600,10 @@ export function MessageThread({
   const handleSend = useCallback(
     async (text: string, replyToId?: string) => {
       if (!conversation) return;
+      if (requiresOpenWAConnectionChoice) {
+        toast.error(w("conversationConnectionMustSelect"));
+        return;
+      }
 
       const tempId = `temp-${Date.now()}`;
 
@@ -489,6 +627,7 @@ export function MessageThread({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             conversation_id: conversation.id,
+            ...(selectedConnectionId ? { connection_id: selectedConnectionId } : {}),
             message_type: "text",
             content_text: text,
             reply_to_message_id: replyToId,
@@ -499,10 +638,23 @@ export function MessageThread({
 
         if (!res.ok) {
           const reason = payload?.error || `HTTP ${res.status}`;
-          console.error("Failed to send message:", reason);
-          toast.error(`Failed to send: ${reason}`);
-          // Mark the optimistic bubble as failed so the user sees what happened
-          onUpdateMessage(tempId, { status: "failed" });
+          const unknownOutcome = res.status === 409 && payload?.code === "ambiguous_outcome";
+          if (unknownOutcome) {
+            console.warn("OpenWA text send outcome uncertain; reconcile before retrying");
+            toast.warning("Message delivery is uncertain. Check WhatsApp before sending again.");
+          } else if (payload?.code === "connection_restricted" &&
+            typeof reason === "string" && reason.includes("pilot cohort")) {
+            toast.error(w("conversationPilotApprovalRequired"));
+          } else if (payload?.code === "whatsapp_not_configured" &&
+            typeof reason === "string" && reason.includes("OpenWA connection")) {
+            toast.error(w("conversationConnectionMustSelect"));
+          } else {
+            console.error("Failed to send message:", reason);
+            toast.error(`Failed to send: ${reason}`);
+          }
+          // A transport timeout may occur after WhatsApp accepts the text.
+          // Do not present a confirmed failure or encourage blind resend.
+          onUpdateMessage(tempId, { status: unknownOutcome ? "sending" : "failed" });
           return;
         }
 
@@ -511,13 +663,12 @@ export function MessageThread({
         // flip status to 'sent' so the UI stops showing "sending".
         onUpdateMessage(tempId, { status: "sent" });
       } catch (err) {
-        console.error("Failed to send message:", err);
-        const reason = err instanceof Error ? err.message : "network error";
-        toast.error(`Failed to send: ${reason}`);
-        onUpdateMessage(tempId, { status: "failed" });
+        console.error("Text send request outcome uncertain:", err);
+        toast.warning("Network error. The message may have been delivered; check WhatsApp before retrying.");
+        onUpdateMessage(tempId, { status: "sending" });
       }
     },
-    [conversation, onNewMessage, onUpdateMessage]
+    [conversation, onNewMessage, onUpdateMessage, selectedConnectionId, requiresOpenWAConnectionChoice, w]
   );
 
   const handleSendMedia = useCallback(
@@ -553,6 +704,7 @@ export function MessageThread({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             conversation_id: conversation.id,
+            ...(selectedConnectionId ? { connection_id: selectedConnectionId } : {}),
             message_type: payload.kind,
             media_url: payload.mediaUrl,
             content_text: contentText,
@@ -565,25 +717,35 @@ export function MessageThread({
 
         if (!res.ok) {
           const reason = data?.error || `HTTP ${res.status}`;
-          console.error("Failed to send media:", reason);
-          toast.error(`Failed to send: ${reason}`);
-          onUpdateMessage(tempId, { status: "failed" });
-          // The upload never reached the recipient — GC the orphaned
-          // object rather than leaving it in the public bucket forever.
-          void deleteAccountMedia(CHAT_MEDIA_BUCKET, payload.path).catch(() => {});
+          const unknownOutcome = res.status === 409 && data?.code === "ambiguous_outcome";
+          if (unknownOutcome) {
+            console.warn("OpenWA send outcome uncertain; do not resend automatically");
+            toast.warning("The attachment may have been delivered. Check WhatsApp before sending it again.");
+          } else {
+            console.error("Failed to send media:", reason);
+            toast.error(`Failed to send: ${reason}`);
+          }
+          // A 409 ambiguous_outcome is NOT proof of failure. Keep the
+          // uploaded bytes available for reconciliation, never blind resend.
+          onUpdateMessage(tempId, { status: unknownOutcome ? "sending" : "failed" });
+          // Delete only when the server explicitly reports a pre-send error.
+          // Provider/network/500 outcomes may have sent the attachment.
+          if (["bad_request", "not_found", "whatsapp_not_configured", "unsupported_capability"].includes(data?.code)) {
+            void deleteAccountMedia(CHAT_MEDIA_BUCKET, payload.path).catch(() => {});
+          }
           return;
         }
 
         onUpdateMessage(tempId, { status: "sent" });
       } catch (err) {
-        console.error("Failed to send media:", err);
-        const reason = err instanceof Error ? err.message : "network error";
-        toast.error(`Failed to send: ${reason}`);
-        onUpdateMessage(tempId, { status: "failed" });
-        void deleteAccountMedia(CHAT_MEDIA_BUCKET, payload.path).catch(() => {});
+        console.error("Media request outcome uncertain:", err);
+        toast.error("Network error. The attachment may have been sent; verify before retrying.");
+        // The request may have reached OpenWA before the browser lost its
+        // connection. Preserve the media and optimistic pending state.
+        onUpdateMessage(tempId, { status: "sending" });
       }
     },
-    [conversation, onNewMessage, onUpdateMessage],
+    [conversation, onNewMessage, onUpdateMessage, selectedConnectionId],
   );
 
   const handleSendInteractive = useCallback(
@@ -1078,6 +1240,95 @@ export function MessageThread({
           </DropdownMenu>
         </div>
       </div>
+
+      {/* Per-conversation OpenWA sender picker lives on its own row: no
+          narrow-header clipping. Non-ready same-phone sessions remain visible
+          for diagnostics but are NEVER selectable for sending. */}
+      {activeOpenWAChoices?.current_connection_id && (
+        <div className="flex flex-wrap items-center gap-2 border-b border-border bg-card/95 px-3 py-2 text-xs sm:px-4">
+          <span className="text-muted-foreground">{w("conversationConnectionLabel")}</span>
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              aria-label={w("conversationConnectionChoose")}
+              className="inline-flex min-w-0 max-w-full items-center gap-2 rounded-md border border-border bg-background px-3 py-2 text-foreground hover:bg-muted"
+            >
+              <span className="max-w-56 truncate">
+                {selectedConnectionId
+                  ? (activeOpenWAChoices.options.find((option) => option.id === selectedConnectionId)?.display_name
+                    ?? w("conversationConnectionAlternative"))
+                  : activeOpenWAChoices.options.some((option) => option.id === activeOpenWAChoices.current_connection_id)
+                    ? w("conversationConnectionAutomatic")
+                    : w("conversationConnectionChoose")}
+              </span>
+              <ChevronDown className="h-4 w-4 shrink-0" />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" className="w-[min(22rem,90vw)] border-border bg-popover">
+              {!requiresOpenWAConnectionChoice && (
+                <DropdownMenuItem onClick={() => setManualConnection(null)}>
+                  {w("conversationConnectionAutomatic")}
+                </DropdownMenuItem>
+              )}
+              {activeOpenWAChoices.options.map((option) => (
+                <DropdownMenuItem
+                  key={option.id}
+                  onClick={() => setManualConnection({ conversationId: conversationId!, connectionId: option.id })}
+                  className="flex flex-col items-start gap-0.5"
+                >
+                  <span className="w-full truncate text-xs font-medium">{option.display_name} · {option.gateway_host}</span>
+                  <span className="text-[10px] text-muted-foreground">{option.status}</span>
+                </DropdownMenuItem>
+              ))}
+              {activeOpenWAChoices.options.length === 0 && (
+                <DropdownMenuItem disabled>{w("conversationConnectionNoReady")}</DropdownMenuItem>
+              )}
+              {activeOpenWAChoices.unavailable_options.length > 0 && <DropdownMenuSeparator />}
+              {activeOpenWAChoices.unavailable_options.map((option) => (
+                <DropdownMenuItem key={option.id} disabled className="flex flex-col items-start gap-0.5">
+                  <span className="w-full truncate text-xs">{option.display_name} · {option.gateway_host}</span>
+                  <span className="text-[10px]">{option.status} · {w("conversationConnectionUnavailable")}</span>
+                </DropdownMenuItem>
+              ))}
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onClick={() => setChoiceRefreshToken((value) => value + 1)}>
+                <RefreshCw className="mr-2 h-3.5 w-3.5" />{w("conversationConnectionReload")}
+              </DropdownMenuItem>
+              <Link href="/settings?tab=whatsapp"
+                className="flex cursor-pointer items-center rounded-sm px-2 py-1.5 text-sm outline-none hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent"
+              >
+                <Link2 className="mr-2 h-3.5 w-3.5" />{w("conversationConnectionManage")}
+              </Link>
+            </DropdownMenuContent>
+          </DropdownMenu>
+          {activeOpenWAChoices.can_refresh && activeOpenWAChoices.unavailable_options.map((option) => (
+            <button type="button" key={option.id}
+              disabled={checkingConnectionId !== null}
+              onClick={() => void checkOpenWAConnection(option.id)}
+              className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1.5 text-muted-foreground hover:text-foreground disabled:opacity-50"
+              title={w("conversationConnectionRefreshStatus")}
+            >
+              <RefreshCw className={cn("h-3.5 w-3.5", checkingConnectionId === option.id && "animate-spin")} />
+              {w("conversationConnectionRefreshStatus")} · {option.display_name}
+            </button>
+          ))}
+          {requiresOpenWAConnectionChoice && (
+            <span role="status" className="w-full text-amber-600 dark:text-amber-300">
+              {activeOpenWAChoices.identity_unavailable
+                ? w("conversationConnectionIdentityMissing")
+                : activeOpenWAChoices.options.length === 0
+                  ? w("conversationConnectionNoReadyHint")
+                  : w("conversationConnectionMustSelect")}
+            </span>
+          )}
+        </div>
+      )}
+      {connectionChoicesError === conversationId && (
+        <div role="alert" className="flex items-center gap-2 border-b border-border bg-card px-3 py-2 text-xs text-amber-600">
+          {w("conversationConnectionsLoadFailed")}
+          <button type="button" className="underline" onClick={() => setChoiceRefreshToken((value) => value + 1)}>
+            {w("conversationConnectionReload")}
+          </button>
+        </div>
+      )}
 
       {/* Messages Area */}
       <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-4">

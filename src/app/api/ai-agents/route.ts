@@ -14,13 +14,19 @@
 
 import { NextResponse } from 'next/server'
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { requireRole, toErrorResponse } from '@/lib/auth/account'
+import {
+  assertAgentCapability,
+  requireAgentCapability,
+  toErrorResponse,
+} from '@/lib/auth/account'
+import { hasAgentManagementCapability } from '@/lib/auth/roles'
 import {
   checkRateLimit,
   rateLimitResponse,
   RATE_LIMITS,
 } from '@/lib/rate-limit'
 import { publishAgentRevision } from '@/lib/ai/runtime/agents-service'
+import { getCurrentPlatformTool } from '@/lib/ai/tools/platform/current-domain-registry'
 import {
   SLUG_PATTERN_BUILDER,
   deriveSlugFromName,
@@ -28,7 +34,7 @@ import {
 
 export async function GET() {
   try {
-    const ctx = await requireRole('admin')
+    const ctx = await requireAgentCapability('agents.read')
 
     const limit = checkRateLimit(
       `admin:aiAgentsList:${ctx.userId}`,
@@ -105,7 +111,11 @@ interface CreateRevisionBody {
 // ------------------------------------------------------------
 async function createAgentFromTemplate(
   db: SupabaseClient,
-  ctx: { accountId: string; userId: string },
+  ctx: {
+    accountId: string
+    userId: string
+    canGrantProposalTools: boolean
+  },
   body: CreateRevisionBody,
 ): Promise<NextResponse> {
   if (!body.templateId || !body.name) {
@@ -253,32 +263,32 @@ async function createAgentFromTemplate(
   }
   const revisionId = (revRow as { id: string }).id
 
-  // Copy the template's suggested tool keys into read-only
-  // grants — intersected with the registry so unknown keys are
-  // dropped (Phase 4 §5 step 5).
-  const { getRegisteredTool } = await import('@/lib/ai/runtime/tool-registry')
+  // Copy the template's suggested tool keys into grants using the
+  // current platform registry. Native business-domain manifests are the only
+  // source of truth; the compact API/UI shape is projected from them separately.
   const suggested = Array.isArray(
     (tpl as { suggested_tool_keys: unknown }).suggested_tool_keys,
   )
     ? ((tpl as { suggested_tool_keys: unknown[] }).suggested_tool_keys as string[])
     : []
   const grants = suggested
-    .map((key) => getRegisteredTool(key))
-    .filter((t): t is NonNullable<typeof t> => Boolean(t))
+    .map((key) => getCurrentPlatformTool(key))
+    .filter(
+      (tool): tool is NonNullable<typeof tool> =>
+        tool !== null &&
+        tool.modelExposed &&
+        !tool.serverOnly &&
+        tool.permission !== 'execute' &&
+        (tool.permission !== 'propose' || ctx.canGrantProposalTools),
+    )
   if (grants.length > 0) {
     await db.from('ai_agent_tool_grants').insert(
-      grants.map((t) => ({
+      grants.map((tool) => ({
         account_id: ctx.accountId,
         agent_revision_id: revisionId,
-        tool_key: t.key,
-        tool_version: t.version,
-        // Read tools get 'read'; propose-class tools (intents.record,
-        // coverage.propose_offer) MUST get 'propose' — seeding them
-        // as 'read' would fail publish validation with
-        // PERMISSION_NOT_ALLOWED.
-        permission: (t.grantPermissions.includes('read')
-          ? 'read'
-          : t.grantPermissions[0]) as 'read' | 'propose' | 'execute',
+        tool_key: tool.key,
+        tool_version: tool.version,
+        permission: tool.permission as 'read' | 'propose' | 'execute',
         constraints: {},
         granted_by: ctx.userId,
       })),
@@ -298,7 +308,7 @@ async function createAgentFromTemplate(
 
 export async function POST(request: Request) {
   try {
-    const ctx = await requireRole('admin')
+    const ctx = await requireAgentCapability('agents.create')
 
     const limit = checkRateLimit(
       `admin:aiAgentRevise:${ctx.userId}`,
@@ -317,10 +327,21 @@ export async function POST(request: Request) {
     if (body.templateId) {
       return await createAgentFromTemplate(
         ctx.supabase,
-        { accountId: ctx.accountId, userId: ctx.userId },
+        {
+          accountId: ctx.accountId,
+          userId: ctx.userId,
+          canGrantProposalTools: hasAgentManagementCapability(
+            ctx.role,
+            'agents.grant_proposal_tools',
+          ),
+        },
         body,
       )
     }
+
+    // The legacy existing-agent path auto-publishes the new revision, so it
+    // must not bypass the explicit publish capability.
+    assertAgentCapability(ctx, 'agents.publish')
 
     if (!body.agentId) {
       return NextResponse.json(
