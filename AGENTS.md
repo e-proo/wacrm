@@ -26,3 +26,7 @@ Rules:
 - When a task matches a phase, read that phase document fully and implement exactly its scope.
 - Treat these docs as authoritative; if code and docs conflict, surface the conflict instead of silently diverging.
 - Do not edit or delete knowledge-base documents unless explicitly asked.
+
+## Product UX for user-facing workflows
+
+For user-facing features, redesigns and usability reviews, apply [Product UX Architect](.agents/skills/product-ux-architect/SKILL.md) to the affected journey. For operations, consult the matching sections of [OPS-SIMPLE](plans/OPS_SIMPLE_UNIFIED_OPERATIONS_UX_PERFORMANCE.md). Keep required policy checks, consent, permissions and explicit confirmation intact. Verify the ordinary path and a meaningful exception on mobile and desktop, and report untested states. A design review never authorizes live sends or rollout.
